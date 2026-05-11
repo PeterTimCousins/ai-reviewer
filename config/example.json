@@ -1,0 +1,8 @@
+{
+  "repoPath": "/Volumes/Example/your-repo",
+  "reportsPath": "tmp_docs/reviews",
+  "maxParallelReviews": 3,
+  "pollIntervalSeconds": 10,
+  "codexHome": "~/.codex",
+  "reviewCachePath": "~/Library/Caches/com.ai-reviewer"
+}
