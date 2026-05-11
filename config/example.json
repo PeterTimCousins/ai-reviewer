@@ -1,8 +1,9 @@
 {
-  "repoPath": "/Volumes/Example/your-repo",
+  "repoPath": "/path/to/your/git/repo",
   "reportsPath": "tmp_docs/reviews",
-  "maxParallelReviews": 3,
+  "maxParallelReviews": 1,
   "pollIntervalSeconds": 10,
   "codexHome": "~/.codex",
-  "reviewCachePath": "~/Library/Caches/com.ai-reviewer"
+  "reviewCachePath": "~/Library/Caches/com.ai-reviewer",
+  "maxSnapshotBytes": 200000
 }
