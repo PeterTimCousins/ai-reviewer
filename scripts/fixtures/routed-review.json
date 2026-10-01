@@ -1,0 +1,105 @@
+{
+  "schemaVersion": 1,
+  "name": "Routed review",
+  "description": "For the checks: agents with their own models, some of which run only for certain folders.",
+  "maxDiffBytes": 409600,
+  "ignorePaths": [
+    "reviews/**",
+    "dist/**",
+    "coverage/**"
+  ],
+  "globalInstructions": "Report concrete problems in this commit.",
+  "defaultModel": null,
+  "agents": [
+    {
+      "id": "compliance",
+      "title": "Project rules",
+      "category": "compliance",
+      "model": "gpt-6-luna",
+      "instructions": "Check the change against the rules the project states.",
+      "alwaysRun": true
+    },
+    {
+      "id": "bug",
+      "title": "Bugs",
+      "category": "correctness",
+      "model": "gpt-6.1-sol",
+      "instructions": "Look for things that do not work.",
+      "alwaysRun": true
+    },
+    {
+      "id": "impact",
+      "title": "Knock-on effects",
+      "category": "impact",
+      "model": "gpt-6.1-sol",
+      "instructions": "Look for what else the change affects.",
+      "alwaysRun": true
+    },
+    {
+      "id": "quality",
+      "title": "Code quality",
+      "category": "quality",
+      "model": "gpt-6-luna",
+      "instructions": "Look for code that is hard to keep working.",
+      "alwaysRun": true
+    },
+    {
+      "id": "security",
+      "title": "Security",
+      "category": "security",
+      "model": "gpt-6.1-sol",
+      "instructions": "Look for access that should not be possible.",
+      "alwaysRun": true
+    },
+    {
+      "id": "architecture",
+      "title": "Architecture",
+      "category": "architecture",
+      "model": "gpt-6.1-sol",
+      "instructions": "Look for parts that reach where they should not.",
+      "alwaysRun": true
+    },
+    {
+      "id": "integrator",
+      "title": "Provider connections",
+      "category": "integrator",
+      "model": "gpt-6.1-sol",
+      "instructions": "Look at how other services are called.",
+      "alwaysRun": false,
+      "runIfPathPrefixes": [
+        "src/providers/",
+        "src/modules/channels/"
+      ]
+    },
+    {
+      "id": "workflow",
+      "title": "Background jobs",
+      "category": "workflow",
+      "model": "gpt-6.1-sol",
+      "instructions": "Look at jobs, retries and what is done twice.",
+      "alwaysRun": false,
+      "runIfPathPrefixes": [
+        "src/modules/orders/",
+        "src/modules/channels/"
+      ]
+    },
+    {
+      "id": "ui",
+      "title": "Interface",
+      "category": "ui",
+      "model": "gpt-6.1-sol",
+      "alwaysRun": false,
+      "runIfPathPrefixes": [
+        "app/"
+      ],
+      "instructions": "Look at what somebody using it sees and does."
+    }
+  ],
+  "contextRules": [
+    {
+      "paths": [
+        "README.md"
+      ]
+    }
+  ]
+}
