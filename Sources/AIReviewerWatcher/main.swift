@@ -4282,6 +4282,8 @@ func runCodexExecution(
         "--sandbox", "read-only",
         "--ephemeral",
         "--color", "never",
+        // Codex 0.174+ no longer applies the global --ask-for-approval flag to exec.
+        "-c", "approval_policy=\"never\"",
         "-c", "shell_environment_policy.inherit=none"
     ]
 

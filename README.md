@@ -365,6 +365,7 @@ Codex subprocesses run from local bundles with:
   full Codex home
 - minimal `PATH`
 - `codex --ask-for-approval never exec`
+- `-c approval_policy="never"` (required by Codex 0.174+, which ignores the global flag for `exec`)
 - `--sandbox read-only`
 - `--ephemeral`
 - `--ignore-user-config`
