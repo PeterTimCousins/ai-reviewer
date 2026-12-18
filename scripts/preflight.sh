@@ -4,7 +4,7 @@ set -euo pipefail
 usage() {
   cat <<'USAGE'
 Usage:
-  scripts/preflight.sh [--build|--install|--provider codex|cursor|openrouter]
+  scripts/preflight.sh [--build|--install|--provider codex|cursor|openrouter|claude|antigravity]
 
 Checks the tools required to build, install, or run the selected review provider.
 USAGE
@@ -76,6 +76,16 @@ case "$provider" in
     ;;
   openrouter)
     [[ -n "${OPENROUTER_API_KEY:-}" ]] || { echo "OPENROUTER_API_KEY is not set." >&2; exit 1; }
+    ;;
+  claude)
+    find_executable "Claude Code CLI (install Claude Code, then run \`claude setup-token\`)" \
+      "$HOME/.local/bin/claude" /opt/homebrew/bin/claude /usr/local/bin/claude >/dev/null
+    ;;
+  antigravity)
+    find_executable "Antigravity CLI (brew install --cask antigravity-cli, then sign in by running \`agy\`)" \
+      "$HOME/.local/bin/agy" /opt/homebrew/bin/agy /usr/local/bin/agy >/dev/null
+    security find-generic-password -s gemini -a antigravity >/dev/null 2>&1 || {
+      echo "Antigravity is not signed in. Run \`agy\` once and sign in with your Google account." >&2; exit 1; }
     ;;
   *)
     echo "Unsupported provider: $provider" >&2

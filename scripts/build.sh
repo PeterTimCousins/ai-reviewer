@@ -35,8 +35,8 @@ mkdir -p "$app_root/Contents/MacOS"
 mkdir -p "$app_root/Contents/Resources"
 cp "$binary_path/$binary_name" "$app_root/Contents/MacOS/$binary_name"
 mkdir -p "$app_root/Contents/Resources/profiles"
-cp "$repo_root/profiles/default-review.json" "$app_root/Contents/Resources/profiles/default-review.json"
-cp "$repo_root/profiles/default-review-cursor.json" "$app_root/Contents/Resources/profiles/default-review-cursor.json"
+# Every profile travels with the app, so an installed app never has to read one from a source checkout.
+cp "$repo_root"/profiles/*.json "$app_root/Contents/Resources/profiles/"
 cp "$repo_root/Assets/AppIcon.icns" "$app_root/Contents/Resources/AppIcon.icns"
 
 cat > "$app_root/Contents/Info.plist" <<PLIST

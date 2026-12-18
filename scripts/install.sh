@@ -9,6 +9,7 @@ Usage:
 Builds a release app and installs it to ~/Applications. If --config is supplied,
 copies and validates that config at
 ~/Library/Application Support/com.ai-reviewer/config.json.
+If ~/.local/bin exists, also installs the short command `ai-reviewer` there.
 USAGE
 }
 
@@ -93,6 +94,27 @@ if [[ -e "$previous_app" ]]; then
 fi
 
 echo "Installed $target_app"
+
+# A short command for agents and shells, where the usual per-user bin folder already exists.
+bin_dir="$HOME/.local/bin"
+launcher="$bin_dir/ai-reviewer"
+if [[ -d "$bin_dir" ]]; then
+  if [[ ! -e "$launcher" ]] || grep -q "ai-reviewer-watcher" "$launcher" 2>/dev/null; then
+    cat > "$launcher.installing.$$" <<'LAUNCHER'
+#!/bin/sh
+# Installed by AI Reviewer's scripts/install.sh. Run with no arguments it prints the usage.
+if [ "$#" -eq 0 ]; then
+  set -- --help
+fi
+exec "$HOME/Applications/AI Reviewer.app/Contents/MacOS/ai-reviewer-watcher" "$@"
+LAUNCHER
+    chmod 755 "$launcher.installing.$$"
+    mv -f "$launcher.installing.$$" "$launcher"
+    echo "Installed command $launcher"
+  else
+    echo "Left $launcher alone: it was not put there by AI Reviewer." >&2
+  fi
+fi
 
 if [[ -n "$config_source" ]]; then
   mkdir -p "$(dirname "$config_target")"

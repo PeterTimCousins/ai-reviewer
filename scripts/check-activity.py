@@ -1,0 +1,142 @@
+"""Exercise the `activity` command: how errors are classified, counted, resolved and cleared."""
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+binary = str(Path(sys.argv[1]).resolve())
+root = Path(__file__).resolve().parent.parent
+now = datetime.now(timezone.utc)
+
+
+def stamp(minutes_ago):
+    return (now - timedelta(minutes=minutes_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+with tempfile.TemporaryDirectory(prefix="ai-reviewer-activity-") as temporary:
+    # A private home keeps the watcher log, the cleared-errors marker and the locks away from the real ones.
+    home = Path(temporary).resolve()
+    environment = dict(os.environ, CFFIXED_USER_HOME=str(home), HOME=str(home))
+    repo = home / "repo"
+    repo.mkdir()
+    git = ["git", "-C", str(repo), "-c", "user.name=check", "-c", "user.email=check@example.com"]
+    subprocess.run([*git, "init", "-q", "-b", "main"], check=True)
+    shas = []
+    for name in ("one", "two", "three", "four"):
+        (repo / f"{name}.txt").write_text(name)
+        subprocess.run([*git, "add", "."], check=True)
+        subprocess.run([*git, "commit", "-q", "-m", f"feat: {name}"], check=True)
+        shas.append(subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip())
+
+    state_path = home / "state.json"
+    config = json.loads((root / "config/local.example.json").read_text())
+    config.update(repoPath=str(repo), statePath=str(state_path), reviewCachePath=str(home / "cache"), codexHome=str(home))
+    config_path = home / "config.json"
+    config_path.write_text(json.dumps(config))
+    log_path = home / "Library/Logs/com.ai-reviewer/watcher.log"
+    log_path.parent.mkdir(parents=True)
+
+    def write_state(reviewed=(), failed=()):
+        state_path.write_text(json.dumps({
+            "schemaVersion": 1,
+            "reviewed": {sha: {
+                "sha": sha, "shortSha": sha[:9], "worktreeID": "main", "reviewedAt": stamp(minutes),
+                "bundlePath": "", "localReviewPath": "", "copiedReportPath": "",
+            } for sha, minutes in reviewed},
+            "failed": {sha: {
+                "sha": sha, "shortSha": sha[:9], "worktreeID": "main", "failedAt": stamp(minutes), "error": error,
+            } for sha, minutes, error in failed},
+            "skipped": {},
+        }))
+
+    def write_log(*entries):
+        log_path.write_text("".join(
+            f"{stamp(minutes)} status={status} running=true head={shas[0]} review= error={error}\n"
+            for minutes, status, error in entries
+        ))
+
+    def activity(expected_exit=0):
+        result = subprocess.run(
+            [binary, "activity", "--config", str(config_path), "--json", "--check"],
+            capture_output=True, text=True, env=environment,
+        )
+        assert result.returncode == expected_exit, (result.returncode, result.stdout + result.stderr)
+        return json.loads(result.stdout)
+
+    # Nothing has happened: healthy, but nothing is watching, so new commits will not be reviewed.
+    write_state()
+    write_log()
+    report = activity()
+    assert report["health"] == "ok" and report["errors"] == [], report
+    assert report["watcher"]["running"] is False and report["willReviewNewCommits"] is False, report
+    assert report["watcher"]["worktrees"] == 1, report
+
+    # A worktree deleted mid-check is noise: grouped across paths, counted, and never a reason to stop.
+    write_state(reviewed=[(shas[0], 5)])
+    write_log(*[
+        (minutes, "Review failed", f"fatal: cannot change to '/worktrees/gone-{minutes}': No such file or directory")
+        for minutes in (300, 200, 100)
+    ])
+    report = activity()
+    assert report["health"] == "ok", report
+    [error] = report["errors"]
+    assert (error["kind"], error["severity"], error["count"], error["needsAction"]) == ("worktree-removed", "transient", 3, False), error
+    assert report["errorCounts"] == {"blocking": 0, "needsAction": 0, "transient": 3, "resolved": 0}, report
+
+    # One review that did not finish asks for a rerun and names the commit; everything else carries on.
+    write_log()
+    write_state(reviewed=[(shas[0], 5)], failed=[(shas[1], 30, "claude exited with status 1")])
+    report = activity(expected_exit=10)
+    [error] = report["errors"]
+    assert report["health"] == "attention" and error["severity"] == "attention" and error["sha"] == shas[1], report
+    assert f"reviews rerun {shas[1][:12]}" in error["advice"] and "feat: two" in error["title"], error
+
+    # Three failures in a row with no success since means the engine itself is broken.
+    write_state(reviewed=[(shas[0], 500)], failed=[(sha, minutes, "claude exited with status 1") for sha, minutes in zip(shas[1:], (30, 20, 10))])
+    report = activity(expected_exit=20)
+    assert report["health"] == "blocked" and report["consecutiveFailedReviews"] == 3, report
+
+    # A sign-in failure blocks every review until a review succeeds again; then only the rerun is left.
+    write_state(failed=[(shas[1], 30, "Claude Code is not authenticated for sandboxed reviews.")])
+    report = activity(expected_exit=20)
+    assert report["health"] == "blocked" and report["errors"][0]["kind"] == "sign-in", report
+    assert report["errors"][0]["severity"] == "blocking" and "Providers" in report["summary"], report
+    write_state(reviewed=[(shas[0], 5)], failed=[(shas[1], 30, "Claude Code is not authenticated for sandboxed reviews.")])
+    report = activity(expected_exit=10)
+    assert report["errors"][0]["severity"] == "attention" and "looks fixed" in report["errors"][0]["advice"], report
+
+    # A watcher-level blocker is resolved once a review has succeeded after it.
+    license = "You have not agreed to the Xcode license agreements."
+    write_state(reviewed=[(shas[0], 500)])
+    write_log((60, "Watcher poll failed", license), (50, "Watching 1 worktree", license))
+    report = activity(expected_exit=20)
+    assert report["errors"][0]["kind"] == "xcode-license" and report["errors"][0]["count"] == 1, report
+    write_state(reviewed=[(shas[0], 5)])
+    report = activity()
+    assert report["health"] == "ok" and report["errors"][0]["resolved"] is True, report
+
+    # Clearing hides what was recorded so far and nothing after it.
+    write_state(reviewed=[(shas[0], 500)], failed=[(shas[1], 30, "claude exited with status 1")])
+    activity(expected_exit=20)
+    cleared = subprocess.run(
+        [binary, "activity", "--config", str(config_path), "dismiss-errors"],
+        capture_output=True, text=True, env=environment,
+    )
+    assert cleared.returncode == 0, cleared.stdout + cleared.stderr
+    assert (home / "Library/Application Support/com.ai-reviewer/activity.json").exists()
+    report = activity()
+    assert report["health"] == "ok" and report["errors"] == [] and report["errorsDismissedBefore"], report
+    write_state(reviewed=[(shas[0], 500)], failed=[(shas[1], 30, "old"), (shas[2], -1, "claude timed out after 900 seconds")])
+    report = activity(expected_exit=10)
+    [error] = report["errors"]
+    assert error["sha"] == shas[2] and error["kind"] == "timeout", report
+
+    text = subprocess.run(
+        [binary, "activity", "--config", str(config_path)], capture_output=True, text=True, env=environment,
+    ).stdout
+    assert "health: attention" in text and "action: " in text and "watcher: stopped" in text, text
+
+print("Activity checks passed (classification, grouping, resolution, health exit codes, clearing).")

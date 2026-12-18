@@ -95,7 +95,7 @@ with tempfile.TemporaryDirectory(prefix='ai-reviewer-context-') as temporary:
         + declaration('struct ReviewProfile:', 'struct ReviewContextRule:')
         + declaration('struct ReviewContextRule:', 'struct ReviewContextFile:')
         + 'enum AIProvider: String { case codex }\n'
-        + declaration('func runnableAgents(', 'func requiredFindings(') + '''
+        + declaration('func runnableAgents(', 'func profileReviewText(') + '''
 let decoder = JSONDecoder()
 let profile = try decoder.decode(ReviewProfile.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
 func ids(_ path: String, old: String? = nil, diff: String = "") -> Set<String> {
@@ -108,6 +108,24 @@ precondition(ids("src/modules/orders/public.ts").contains("workflow"))
 precondition(!ids("docs/architecture/example.md").contains("ui"))
 precondition(ids("other.ts", old: "app/routes/links.tsx").contains("ui"))
 print("Specialist routing passed")
+
+// Findings: the whole 10-100 scale is kept, labelled by specialist, ordered by score; only 80 and up moves the verdict.
+func agent(_ id: String, _ category: String) -> ReviewAgentProfile {
+    try! decoder.decode(ReviewAgentProfile.self, from: Data("{\\"id\\":\\"\\(id)\\",\\"title\\":\\"\\(id)\\",\\"category\\":\\"\\(category)\\",\\"instructions\\":\\"x\\"}".utf8))
+}
+let minor = requiredFindings(from: [
+    (agent("quality", "quality"), "[20|naming nit] a.ts:3 - name differs from its sibling\\n[55|Duplication] b.ts:9 - third copy of the digest\\nNO_ISSUES"),
+    (agent("bug", "correctness"), "[5|x] c.ts:1 - below the scale\\n[40|whatever] a.ts:3 - same line, scored higher"),
+])
+precondition(minor == ["[55|quality] b.ts:9 - third copy of the digest", "[40|correctness] a.ts:3 - same line, scored higher", "[10|correctness] c.ts:1 - below the scale"], "\\(minor)")
+precondition(reviewVerdict(findings: minor) == "PASS")
+let mixed = requiredFindings(from: [
+    (agent("quality", "quality"), "[30|q] a.ts:3 - small\\n[80|q] d.ts:4 - real risk"),
+    (agent("security", "security"), "[120|sec] e.ts:7 - leaks a token\\n[80|sec] f.ts:2 - second at eighty"),
+])
+precondition(mixed.map { findingScore($0) ?? 0 } == [100, 80, 80, 30] && mixed[1].contains("d.ts:4") && mixed[0].hasPrefix("[100|security] "), "\\(mixed)")
+precondition(reviewVerdict(findings: mixed) == "FAIL" && reviewVerdict(findings: Array(mixed.dropFirst())) == "WARN" && reviewVerdict(findings: []) == "PASS")
+print("Finding scale passed")
 ''')
     executable = home/'routing'
     subprocess.run(['swiftc',str(harness),'-o',str(executable)],check=True)
