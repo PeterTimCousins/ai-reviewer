@@ -9201,9 +9201,10 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         providerHealthChecking = true
         updateProvidersSummary()
 
+        // Each hop to the main queue takes its own weak reference: Swift 6.0 rejects one capture shared by two.
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let local = AIProvider.allCases.map { inspectProvider($0, config: config) }
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [weak self] in
                 MainActor.assumeIsolated {
                     guard let self else {
                         return
@@ -9228,7 +9229,7 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                 latest[health.provider] = fetchLatestProviderVersion(health.provider)
             }
             let fetched = latest
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [weak self] in
                 MainActor.assumeIsolated {
                     guard let self else {
                         return
