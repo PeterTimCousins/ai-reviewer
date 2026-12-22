@@ -30,6 +30,10 @@ const click = async (what, within) => {
 };
 const type = async (selector, text) => { const box = await until(() => $(selector), selector); box.focus(); box.value = text; box.dispatchEvent(new Event('input', { bubbles: true })) };
 const text = (selector) => $(selector)?.innerText.trim() ?? '';
+// The window shows a choice before it is saved, so a script ends only when everything it asked for is done.
+let asked = 0;
+const send = ask;
+ask = async (request) => { asked++; try { return await send(request) } finally { asked-- } };
 document.head.insertAdjacentHTML('beforeend', '<style>* { animation: none !important; transition: none !important }</style>');
 await until(() => data.status && data.reviews && all('.row, .blank').length, 'the first reviews');
 """
@@ -135,7 +139,7 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-window-") as temporary:
         """Runs a script in the window. It lists what it found wrong in `wrong`. The size is always given, because a small
         screen makes the window smaller. The rest still runs after a failure, so one run shows everything that is wrong."""
         file = home / "script.js"
-        file.write_text(HELPERS + script + "\nreturn wrong.length ? wrong.join('\\n') : 'ok'")
+        file.write_text(HELPERS + script + "\nawait until(() => !asked, 'the last save');\nreturn wrong.length ? wrong.join('\\n') : 'ok'")
         for look in appearances:
             result = subprocess.run(
                 [binary, "window-check", str(path), str(file), look, size], capture_output=True, text=True, env=environment, timeout=60, cwd=root
@@ -772,6 +776,8 @@ await click('[data-a="restoreAgent:' + gone + '"]');
 await until(() => data.agents.removed.map((a) => a.id).join() === 'our-tests', 'it to be back');
 
 await click('[data-a="editShared"]');
+await click('.rules summary');
+check('the rules of the app', $('.rules').open && text('.rules pre').startsWith('What you have:') && text('.rules pre').includes('What is worth reporting:'), text('.rules'));
 await type('#shared', 'This is a shop.');
 await click('Save', '.side footer');
 await until(() => data.agents.shared === 'This is a shop.', 'the shared text');

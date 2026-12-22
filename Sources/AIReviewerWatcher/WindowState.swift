@@ -89,6 +89,8 @@ struct WindowAgents: Encodable, Equatable {
     /// The agent behind each category that reports name.
     var owners: [String: String] = [:]
     var shared = ""
+    /// What the app itself tells every agent before that. It is only shown.
+    var rules = ""
     var standard: WindowModel?
 }
 
@@ -485,6 +487,7 @@ final class WindowStateBuilder: @unchecked Sendable {
         let addedAgents = config.instructionSet?.addedAgents ?? []
         var result = WindowAgents()
         result.shared = profile.globalInstructions
+        result.rules = builtInReviewRules(category: "category")
         result.standard = WindowModel(config.modelChoice(for: nil, in: profile))
         for agent in original + addedAgents + profile.agents {
             result.titles[agent.category] = agent.title

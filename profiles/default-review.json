@@ -14,7 +14,7 @@
     "tmp/**",
     "*.lock"
   ],
-  "globalInstructions": "You are Codex running a precise, read-only post-commit review for an enterprise software project. Review only changes introduced by the commit represented in the bundle. Do not report pre-existing issues unless this diff clearly makes them worse. Prefer high-signal findings over broad commentary. Report concrete risks in correctness, security, data integrity, authorization, API compatibility, migrations, concurrency, operational resilience, observability, user-facing behavior, and tests. Do not flag style preferences, naming preferences, or speculative rewrites unless they create a clear maintenance or correctness risk. When the codebase context is incomplete, state only issues that are directly supported by the diff and included snapshots.",
+  "globalInstructions": "This is an enterprise software project. Review only changes introduced by the commit. Do not report pre-existing issues unless this diff clearly makes them worse. Prefer high-signal findings over broad commentary. Report concrete risks in correctness, security, data integrity, authorization, API compatibility, migrations, concurrency, operational resilience, observability, user-facing behavior, and tests. Do not suggest speculative rewrites.",
   "defaultModel": null,
   "agents": [
     {

@@ -1205,6 +1205,7 @@ func runWindowSnapshot(outputPath: String) {
         ("mark-all", NSSize(width: 1290, height: 820), "act('open:' + data.reviews.find((r) => r.must + r.look).key); act('tab:check'); act('askAllDone')"),
         ("agents", NSSize(width: 1290, height: 820), "goTo('agents')"),
         ("agent", NSSize(width: 1290, height: 820), "goTo('agents'); act('edit:' + data.agents.list.at(-1).id)"),
+        ("told", NSSize(width: 1290, height: 820), "goTo('agents'); act('editShared'); document.querySelector('.rules').open = true"),
         ("model", NSSize(width: 1290, height: 820), "goTo('agents'); document.querySelector('[data-a=\"pop:standard\"]').click()"),
         ("providers", NSSize(width: 1290, height: 820), "goTo('providers')"),
         ("project", NSSize(width: 1290, height: 820), "goTo('settings'); act('set:project')"),

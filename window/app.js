@@ -4,7 +4,7 @@
 // All text that came from a commit, a report or a model goes through `esc` or `rich`.
 
 const bridge = window.webkit?.messageHandlers?.reviewer
-const data = { reviews: null, agents: { list: [], removed: [], titles: {}, owners: {}, shared: '', standard: null }, providers: [], status: null, settings: {}, checked: null }
+const data = { reviews: null, agents: { list: [], removed: [], titles: {}, owners: {}, shared: '', rules: '', standard: null }, providers: [], status: null, settings: {}, checked: null }
 const fresh = () => ({
   page: 'reviews', open: null, tab: 'all', search: '', agent: null, expanded: new Set(),
   over: null, settings: 'providers', draft: null, connect: null, pop: null, toast: null, sure: null, busy: new Set(),
@@ -389,7 +389,8 @@ function editorPanel() {
   `${d.id ? `<button class="btn ghost bad first" data-a="removeAgent">${icon('trash-2')}Remove agent</button>` : ''}<button class="btn" data-a="shut">Cancel</button><button class="btn main" data-a="saveAgent" ${busy}>${d.id ? 'Save' : 'Add agent'}</button>`)
 }
 
-const sharedPanel = () => sidePanel('What every agent is told', 'file-text', `<div class="fld tall"><label for="shared" class="quiet">What the project is, and what matters in it</label><textarea id="shared" class="in-t">${esc(ui.draft.text)}</textarea></div>`,
+const sharedPanel = () => sidePanel('What every agent is told', 'file-text', `<div class="fld tall"><label for="shared" class="quiet">What the project is, and what matters in it</label><textarea id="shared" class="in-t">${esc(ui.draft.text)}</textarea></div>
+    <details class="rules"><summary>Rules built into the app</summary><p class="quiet hint">Every agent gets these first, in every project. They change only with the app.</p><pre>${esc(data.agents.rules)}</pre></details>`,
   `<button class="btn" data-a="shut">Cancel</button><button class="btn main" data-a="saveShared" ${ui.busy.has('save') ? 'disabled' : ''}>Save</button>`)
 
 // ---------- How things stand

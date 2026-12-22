@@ -292,12 +292,17 @@ the same selection as `reviews show`.
 ### How findings are scored
 
 Every finding is one line, `[score|category] path:line - explanation`. The app
-sets the scale and the verdict; the instruction set only decides what is worth
-reporting.
+sets the scale, the verdict and what counts as a finding in any project; the
+instruction set says what matters in yours. The Agents page shows the app's own
+rules under "What every agent is told".
+
+A finding names something that can go wrong. Style, naming and repetition are not
+findings by themselves; upkeep counts only when a later change can go wrong while
+every check still passes, and by itself stays below 60.
 
 | Score | Meaning |
 | --- | --- |
-| 10-30 | A small thing worth knowing, with no risk on its own: an inconsistency, a loose end, a slip in naming or duplication. |
+| 10-30 | A small thing worth fixing, with little risk on its own: a comment that is no longer true, a loose end. |
 | 40-70 | A minor issue: real, but low impact. |
 | 80 | A real risk. |
 | 90 | A clear defect. |

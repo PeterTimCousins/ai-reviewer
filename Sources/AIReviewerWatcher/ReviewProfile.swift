@@ -368,10 +368,10 @@ func defaultReviewProfile(config: AppConfig) -> ReviewProfile {
         maxDiffBytes: 200_000,
         ignorePaths: [],
         globalInstructions: """
-        You are \(reviewAgentIdentity(config: config)) running a precise, read-only post-commit review for an enterprise software project.
-        Review only changes introduced by the commit represented in the bundle.
+        This is an enterprise software project.
+        Review only changes introduced by the commit.
         Do not report pre-existing issues unless this diff clearly makes them worse.
-        Report only concrete correctness, security, data integrity, authorization, API compatibility, migration, concurrency, resilience, observability, user-facing behavior, or test issues visible from the diff and included snapshots.
+        Report only concrete correctness, security, data integrity, authorization, API compatibility, migration, concurrency, resilience, observability, user-facing behavior, or test issues.
         """,
         defaultModel: nil,
         agents: [

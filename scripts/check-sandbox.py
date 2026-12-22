@@ -1,11 +1,14 @@
 """Verify the production sandbox's preference IPC and isolation without an API call."""
 from pathlib import Path
+import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 
 root = Path(__file__).resolve().parent.parent
+binary = str(Path(sys.argv[1]).resolve())
 source = "".join(file.read_text() for file in sorted((root / "Sources/AIReviewerWatcher").glob("*.swift")))
 
 def function(name):
@@ -26,15 +29,16 @@ try "Unknown error with sensitive content".write(to: log, atomically: true, enco
 precondition(sanitizedCodexLogTail(logURL: log) == nil)
 print(sandboxProfile(projectURL: URL(fileURLWithPath: CommandLine.arguments[2]), runURL: directory,
                     authHomeURL: directory, outputURL: directory,
-                    logURL: directory))
+                    logURL: directory, extraReadSubpaths: [CommandLine.arguments[3]]))
 """)
     # The copy of the project, which a run shares with others and may only read.
     project = Path(tempfile.mkdtemp(prefix="ai-reviewer-project-")).resolve()
     (project / "file.txt").write_text("from the commit")
+    (project / "large.txt").write_text("the same line many times over\n" * 40_000)
     generator = directory / "profile"
     subprocess.run(["swiftc", str(swift), "-o", str(generator)], check=True)
     profile = directory / "sandbox.sb"
-    profile.write_text(subprocess.check_output([str(generator), str(directory), str(project)], text=True))
+    profile.write_text(subprocess.check_output([str(generator), str(directory), str(project), str(Path(binary).parents[2])], text=True))
     native = directory / "shm.c"
     native.write_text("""
 #include <fcntl.h>
@@ -82,9 +86,23 @@ int main(int argc, char **argv) {
         for command in (("/usr/bin/open", "-g", str(directory)), ("/bin/ls", str(Path.home() / "Library")),
                         ("/usr/bin/security", "find-generic-password", "-s", "com.ai-reviewer")):
             assert not attempt(*command), command
+        # A search that finds too much is cut short, and the next call still works.
+        def call(number, pattern):
+            return json.dumps({"jsonrpc": "2.0", "id": number, "method": "tools/call",
+                               "params": {"name": "search_files", "arguments": {"pattern": pattern}}}) + "\n"
+        tools = subprocess.run(["/usr/bin/sandbox-exec", "-f", str(profile), binary, "project-tools", str(project)],
+                               input=call(1, "same line") + call(2, "from the"), capture_output=True, text=True, timeout=20)
+        broad, narrow = [json.loads(line)["result"]["content"][0]["text"] for line in tools.stdout.splitlines()]
+        assert broad.startswith("large.txt:1:") and "There is more" in broad[-200:], broad[-200:]
+        assert narrow == "file.txt:1:from the commit", narrow
+        # What a run started it can stop, and nothing else.
+        assert attempt("/bin/sh", "-c", "sleep 30 & kill $!"), "A run must be able to stop what it started"
+        with subprocess.Popen(["/bin/sleep", "30"]) as other:
+            assert not attempt("/bin/kill", str(other.pid)), "Other processes must be out of reach"
+            other.kill()
     finally:
         shutil.rmtree(project)
         for name in created:
             subprocess.run([str(helper), "delete", name], check=True)
 
-print("Sandbox checks passed (preferences IPC read, denied IPC write, unrelated IPC, live repository, shared temporary folders, keychain, other apps).")
+print("Sandbox checks passed (preferences IPC read, denied IPC write, unrelated IPC, live repository, shared temporary folders, keychain, other apps, broad search, signals).")
