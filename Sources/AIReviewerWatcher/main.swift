@@ -4086,7 +4086,12 @@ func cursorAuthMaterialExists(at path: String) -> Bool {
         let data = try? Data(contentsOf: folder.appendingPathComponent(name))
         return data.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] } ?? [:]
     }
-    return !saved("auth.json").isEmpty || (saved("cli-config.json")["authInfo"] as? [String: Any])?.isEmpty == false
+    func holds(_ names: [String], _ values: Any?) -> Bool {
+        let values = values as? [String: Any] ?? [:]
+        return names.contains { (values[$0] as? String)?.isEmpty == false }
+    }
+    return holds(["accessToken", "refreshToken", "apiKey"], saved("auth.json"))
+        || holds(["authId", "userId", "email"], saved("cli-config.json")["authInfo"])
 }
 
 func resolvedCursorAPIKey(config: AppConfig) -> String? {
@@ -4462,14 +4467,16 @@ func runCursorExecution(
         try? logHandle.close()
     }
 
-    var environment = ProcessInfo.processInfo.environment
-    environment["HOME"] = usesAPIKeyAuth ? homeURL.path : NSHomeDirectory()
-    environment["CURSOR_HOME"] = runCursorHomeURL.path
-    environment["TMPDIR"] = tmpURL.path
-    environment["PATH"] = reviewPath
-    environment["USER"] = NSUserName()
-    environment["LOGNAME"] = NSUserName()
-    environment["SHELL"] = environment["SHELL"] ?? "/bin/bash"
+    // Like the other engines it gets what it needs and nothing else, so no key for another provider.
+    var environment = [
+        "HOME": usesAPIKeyAuth ? homeURL.path : NSHomeDirectory(),
+        "CURSOR_HOME": runCursorHomeURL.path,
+        "TMPDIR": tmpURL.path,
+        "PATH": reviewPath,
+        "USER": NSUserName(),
+        "LOGNAME": NSUserName(),
+        "SHELL": "/bin/bash"
+    ]
     if let cursorAPIKey {
         // Only through the environment: command-line arguments show up in `ps`.
         environment["CURSOR_API_KEY"] = cursorAPIKey

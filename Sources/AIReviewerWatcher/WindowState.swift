@@ -71,6 +71,7 @@ struct WindowAgent: Encodable, Equatable {
     var hasOtherRules: Bool
     var on: Bool
     var model: WindowModel
+    /// Chosen for this agent, so it stays when the shared one changes, even while the two are the same.
     var ownModel: Bool
 }
 
@@ -353,7 +354,8 @@ final class WindowStateBuilder: @unchecked Sendable {
                     }
                 }
             }
-            review.version = [item.reviewPath ?? "", review.state.rawValue, "\(review.must + review.look + (review.settled ? 0 : 1_000))"].joined(separator: "|")
+            let report = [item.reviewPath, item.localReviewPath].compactMap { $0 }.map { "\($0) \(fileStamp(URL(fileURLWithPath: $0)))" }
+            review.version = (report + [review.state.rawValue, "\(review.must + review.look + (review.settled ? 0 : 1_000))"]).joined(separator: "|")
             return review
         }
     }
@@ -437,7 +439,7 @@ final class WindowStateBuilder: @unchecked Sendable {
                 folders: agent.runIfPathPrefixes ?? [],
                 hasOtherRules: !agent.shouldAlwaysRun
                     && (agent.runIfPathContains?.isEmpty == false || agent.runIfDiffContains?.isEmpty == false),
-                on: agent.isOn, model: model, ownModel: model != result.standard
+                on: agent.isOn, model: model, ownModel: agent.ownProvider != nil || model != result.standard
             )
         }
         return result

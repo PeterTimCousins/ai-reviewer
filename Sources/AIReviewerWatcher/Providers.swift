@@ -171,7 +171,9 @@ func captureCommandOutput(
     let process = Process()
     process.executableURL = URL(fileURLWithPath: executable)
     process.arguments = arguments
-    process.environment = ProcessInfo.processInfo.environment.merging(environment) { _, added in added }
+    let keys = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CURSOR_API_KEY", "OPENROUTER_API_KEY"]
+    process.environment = ProcessInfo.processInfo.environment.filter { !keys.contains($0.key) }
+        .merging(environment) { _, added in added }
     process.standardInput = FileHandle.nullDevice
     process.standardOutput = outputHandle
     process.standardError = FileHandle.nullDevice

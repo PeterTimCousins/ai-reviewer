@@ -132,6 +132,17 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-models-") as temporary:
 
     write_agent("printf 'Available models\\n\\ncomposer-9 - Composer 9 (current)\\ngrok-9-fast - Grok\\ngpt-9 - GPT\\n'")
     assert "composer-2.5" in run("list", "cursor").split() and not calls.exists(), "a signed-out engine was asked"
+    # Cursor's own settings are there without a sign-in too.
+    cursor_home = home / ".cursor"
+    cursor_home.mkdir(exist_ok=True)
+    for name, content in (("auth.json", '{"version": 1}'), ("auth.json", '{"accessToken": ""}'), ("cli-config.json", '{"version": 1, "authInfo": {}}')):
+        (cursor_home / name).write_text(content)
+        run("list", "cursor")
+        assert not calls.exists(), f"{name} {content} is not a sign-in"
+    (cursor_home / "cli-config.json").write_text('{"authInfo": {"authId": "someone"}}')
+    assert "composer-9" in run("list", "cursor") and calls.read_text() == "models key=\n", calls.read_text()
+    for leftover in (calls, cursor_home / "cli-config.json", cursor_home / "auth.json", *home.glob("Library/Application Support/com.ai-reviewer/model-lists.json")):
+        leftover.unlink()
     environment["CURSOR_API_KEY"] = "check-key"
     assert run("list", "cursor").split() == ["composer-9", "grok-9-fast"]
     assert run("list", "cursor").split() == ["composer-9", "grok-9-fast"]

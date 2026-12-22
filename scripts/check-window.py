@@ -6,6 +6,8 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 binary = str(Path(sys.argv[1]).resolve())
 root = Path(__file__).resolve().parent.parent
@@ -234,6 +236,37 @@ await until(() => text('.one').includes('The report is no longer on this Mac') &
 """)
     (home / "aside.md").rename(report)
 
+    # A report that is replaced, deleted or put back while it is open is shown as it is, also with as many findings.
+    report = home / f"{shas['Newest commit'][:9]}.md"
+    original = report.read_text()
+
+    def change_when_asked():
+        steps = [lambda: report.write_text(original.replace("Refunds are paid twice", "Refunds are never paid")),
+                 report.unlink, lambda: report.write_text(original)]
+        for number, step in enumerate(steps, 1):
+            for _ in range(300):
+                if f"step{number}" in done.read_text():
+                    break
+                time.sleep(0.05)
+            step()
+
+    changing = threading.Thread(target=change_when_asked, daemon=True)
+    changing.start()
+    run("a report that changes while open", """
+await click('.row');
+await until(() => text('.f h4') === 'Refunds are paid twice.', 'the report');
+const step = async (n, test, what) => {
+  await bridge.postMessage({ do: 'done', ids: ['step' + n], done: true });
+  for (let tries = 0; tries < 40 && !test(); tries++) { await new Promise((r) => setTimeout(r, 50)); await bridge.postMessage({ do: 'done', ids: [], done: true }) }
+  check(what, test(), text('.one').slice(0, 300));
+};
+await step(1, () => text('.f h4') === 'Refunds are never paid.', 'replaced');
+await step(2, () => text('.one').includes('The report is no longer on this Mac') && result(data.reviews[0]) === 'Report missing', 'deleted');
+await step(3, () => text('.f h4') === 'Refunds are paid twice.', 'put back');
+""")
+    changing.join(5)
+    done.write_text(json.dumps({"since": stamp(timedelta(minutes=2)), "done": []}))
+
     # What could not be saved is not left looking as if it was.
     done.chmod(0o400)
     support.chmod(0o500)
@@ -340,6 +373,20 @@ check('the rest', data.agents.list.filter((a) => a.ownModel).length === 1 && tex
     after = saved()
     assert after["instructionSet"]["agents"]["security"]["provider"] == "codex", after["instructionSet"]
     assert all(d.startswith(("instructionSet.agents", "instructionSet.engineModels.codex")) for d in difference(before, after)), difference(before, after)
+
+    # It stays its own when the shared one happens to become the same, and the window says so.
+    before = path.read_text()
+    run("the same by chance", """
+goTo('agents');
+const security = () => data.agents.list.find((a) => a.id === 'security');
+await bridge.postMessage({ do: 'setModel', agent: null, choice: security().model });
+await until(() => data.agents.standard.provider === 'codex', 'the shared model');
+check('its own', security().ownModel && data.agents.list.filter((a) => a.ownModel).length === 1 && text('.model h2').startsWith('Every agent uses'), [security(), text('.model h2')]);
+await click('[data-a="pop:agent-security"]');
+await click('Use the same', '.pop');
+await until(() => !security().ownModel, 'it to follow the others');
+""")
+    path.write_text(before)
 
     run("every agent's model", """
 goTo('agents');
@@ -449,6 +496,8 @@ await act('shut');
 await act('fix:replaceProvider:claude:codex');
 await until(() => data.agents.standard.provider === 'codex', 'the other provider');
 check('its own model', data.agents.standard.model === 'gpt-6.3-astra', data.agents.standard);
+await act('open:' + data.reviews.find((r) => r.state === 'failed').key);
+check('tried again at once', text('.one').includes('It is tried again by itself at the next check.'), text('.one'));
 """)
     assert saved()["aiProvider"] == "codex" and "throwaway" not in path.read_text()
 

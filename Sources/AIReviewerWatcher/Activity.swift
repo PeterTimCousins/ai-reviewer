@@ -600,6 +600,7 @@ func buildActivitySnapshot(config: AppConfig, targets listed: Result<[WorktreeTa
         if let record = failure.failure {
             switch retryDecision(record, retryAfterSeconds: config.failedReviewRetrySeconds, inUse: inUse, now: now) {
             case .at(let due) where due <= now:
+                retryAt = due
                 diagnosis.advice += " The watcher tries it again at its next check."
             case .at(let due):
                 retryAt = due

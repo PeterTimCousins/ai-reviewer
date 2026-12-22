@@ -232,10 +232,11 @@ def agents_on_two_engines(home):
         "addedAgents": [{"id": "extra", "title": "Extra", "category": "extra", "instructions": "Look closer."}],
     })
     cursor = s.home / ".local/bin/agent"
-    cursor.write_text(f"#!/bin/bash\necho \"two $(basename \"$PWD\") cursor\" >> '{s.control}/calls'\n"
+    cursor.write_text(f"#!/bin/bash\n[ -n \"$CLAUDE_CODE_OAUTH_TOKEN$OPENROUTER_API_KEY\" ] && {{ echo 'got the key of another provider' >&2; exit 1; }}\n"
+                      f"echo \"two $(basename \"$PWD\") cursor\" >> '{s.control}/calls'\n"
                       f"[ -e '{s.control}/cursor-fails' ] && {{ echo 'you have hit your usage limit' >&2; exit 1; }}\necho '[85|x] file.txt:1 - from the other engine'\n")
     cursor.chmod(0o755)
-    s.environment["CURSOR_API_KEY"] = "pretend"
+    s.environment.update(CURSOR_API_KEY="pretend", OPENROUTER_API_KEY="pretend")
     (s.control / "cursor-fails").touch()
     s.commit("0")
     s.start()

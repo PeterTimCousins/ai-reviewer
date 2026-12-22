@@ -325,7 +325,7 @@ const modelWords = (m) => `${m.effort ? `${effortName(m.effort)} effort, on ` : 
 function agentsPage() {
   const { list, standard, shared } = data.agents
   const agents = inOrder(list.map((a) => a.id)).map((id) => list.find((a) => a.id === id))
-  const some = list.some((a) => a.ownModel)
+  const some = list.some((a) => a.model.provider !== standard?.provider || a.model.model !== standard?.model || a.model.effort !== standard?.effort)
   return `<div class="head" data-drag><h1>Agents</h1><div class="grow"></div><button class="btn main" data-a="pop:add" aria-haspopup="menu">${icon('plus')}Add agent</button></div>
     ${strip()}<div class="page" data-key="agents">
     <div class="card">
@@ -509,7 +509,7 @@ function modelPicker(box) {
       const on = m.id === chosen.model && shown.id === chosen.provider
       return `<button class="mi ${on ? 'on' : ''}" data-key="${esc(m.id)}" aria-pressed="${on}" data-a="model:${shown.id}:${esc(m.id)}"><span class="cut">${esc(m.id)}</span>${on ? icon('check') : ''}</button>`
     }).join('') : `<div class="none"><p class="quiet">${shown.installed ? `Sign in to ${esc(shown.name)} to use its models.` : `${esc(shown.name)} is not installed on this Mac.`}</p><button class="btn" data-a="set:providers">Open providers</button></div>`}</div>
-    ${agent ? `<div class="ef"><span>${agent.ownModel ? 'Different from the other agents' : 'Same as the other agents'}</span>${agent.ownModel ? '<button class="btn small" data-a="sameModel">Use the same</button>' : ''}</div>` : ''}
+    ${agent ? `<div class="ef"><span>${agent.ownModel ? 'Chosen for this agent only' : 'Same as the other agents'}</span>${agent.ownModel ? '<button class="btn small" data-a="sameModel">Use the same</button>' : ''}</div>` : ''}
     ${efforts.length ? `<div class="ef"><b>Effort</b>${segments(efforts.map((e) => [e, effortName(e)]), chosen.effort, 'effort')}</div>` : ''}`)
 }
 
