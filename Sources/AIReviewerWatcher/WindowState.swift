@@ -148,6 +148,8 @@ struct WindowStatus: Encodable, Equatable {
         var over: Bool
         /// It has passed, whether or not there was anything to review since.
         var passed: Bool
+        /// It was only reviewing something again, and the review from before is still there.
+        var kept: Bool
     }
     var needsProject = false
     var watching = false
@@ -593,7 +595,7 @@ final class WindowStateBuilder: @unchecked Sendable {
         if let latest = snapshot.problems.filter({ $0.severity != .transient }).max(by: { $0.date < $1.date }) {
             status.lastProblem = WindowStatus.Past(
                 text: plainProblem(latest.kind, engine: latest.engine, message: latest.message),
-                at: iso.string(from: latest.date), over: snapshot.lastSuccess.map { $0 > latest.date } ?? false, passed: latest.resolved
+                at: iso.string(from: latest.date), over: snapshot.lastSuccess.map { $0 > latest.date } ?? false, passed: latest.resolved, kept: latest.keepsReview
             )
         }
         status.unfinished = snapshot.problems.filter { $0.sha != nil && $0.needsAction && $0.severity != .blocking }.count

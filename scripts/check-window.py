@@ -380,6 +380,9 @@ await until(() => data.reviews[0].must === 0, 'it to be done');
         "sha": shas["Newest commit"], "shortSha": shas["Newest commit"][:9], "worktreeID": "main", "worktreeBranch": "main",
         "failedAt": stamp(timedelta(seconds=5)), "engine": "claude", "attempts": 1, "error": "claude exited with status 1\nIt stumbled",
     }
+    kept["failed"].pop(f"main:{shas['Failed commit']}")
+    for subject in ("Clean commit", "Old commit"):
+        kept["failed"][f"main:{shas[subject]}"] = dict(kept["failed"][f"main:{shas['Newest commit']}"], sha=shas[subject], shortSha=shas[subject][:9])
     (home / "state.json").write_text(json.dumps(kept))
     run("reviewed again without a report", """
 check('still to fix', result(data.reviews[0]) === '1 to fix, 1 to check', result(data.reviews[0]));
@@ -390,6 +393,10 @@ check('says so', text('.tried').includes('Reviewing it again did not finish') &&
 const ends = (s) => { const box = $(s).getBoundingClientRect(); return [box.left, box.right].map(Math.round).join() };
 check('lines up', ends('.tried') === ends('.f'), [ends('.tried'), ends('.f')]);
 check('no promise', !text('.tried').includes('by itself'), text('.tried'));
+check('no warning about the last ones', !data.status.problem && data.status.lastProblem.kept, [data.status.problem, data.status.lastProblem]);
+await act('status');
+check('the last problem', text('.side').includes('The review from before is kept.') && !text('.side').includes('has worked since'), text('.side'));
+await act('shut');
 await click('Show what was reported', '.tried');
 check('the error itself', text('.tried pre').includes('It stumbled'), text('.tried'));
 """, appearances=("light", "dark"))

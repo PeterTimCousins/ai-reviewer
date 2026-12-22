@@ -55,6 +55,8 @@ struct ActivityProblem: Sendable, Equatable {
     var retryAt: Date?
     /// A review has succeeded since, so whatever caused this is no longer in the way.
     var resolved = false
+    /// It was a commit that was reviewed again, and the review from before is still there.
+    var keepsReview = false
 
     var needsAction: Bool {
         severity != .transient && !resolved
@@ -563,6 +565,10 @@ func buildActivitySnapshot(config: AppConfig, targets listed: Result<[WorktreeTa
             snapshot.lastSuccess = date
             break
         }
+        // Whoever asked for another review of the same commit was told, and nothing is missing.
+        guard !entry.hasReview else {
+            continue
+        }
         if countingFailures, dismissedBefore.map({ date > $0 }) ?? true {
             snapshot.consecutiveFailures += 1
         } else {
@@ -639,7 +645,8 @@ func buildActivitySnapshot(config: AppConfig, targets listed: Result<[WorktreeTa
             advice: diagnosis.advice,
             sha: failure.sha,
             place: failure.place.isEmpty ? nil : failure.place,
-            engine: failedOn, retryAt: retryAt, resolved: failure.hasReview && diagnosis.severity != .blocking
+            engine: failedOn, retryAt: retryAt, resolved: failure.hasReview && diagnosis.severity != .blocking,
+            keepsReview: failure.hasReview
         ))
     }
 

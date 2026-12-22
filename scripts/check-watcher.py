@@ -670,6 +670,27 @@ def provider_that_repeats_a_key(home):
     assert any("(key removed)" in file.read_text() for file in (s.home / "cache").rglob("*.md")), "the finding is still there"
 
 
+def sign_in_renewed_while_running(home):
+    """A plan sign-in is renewed by the provider itself, so the new one is kept out of what is left behind too."""
+    s = Setup(home, aiProvider="codex")
+    (s.home / "auth.json").write_text(json.dumps({"tokens": {"access_token": "first-token", "refresh_token": "next"}}))
+    codex = s.home / ".local/bin/codex"
+    codex.write_text(
+        "#!/bin/bash\ncat > /dev/null\necho \"was $(cat \"$CODEX_HOME/auth.json\")\" >&2\n"
+        "echo '{\"tokens\": {\"access_token\": \"renewed-token\"}}' > \"$CODEX_HOME/auth.json\"\n"
+        "echo 'codex' >&2\necho 'now renewed-token, no longer first-token' >&2\nexit 1\n"
+    )
+    codex.chmod(0o755)
+    sha = s.commit("a")
+    s.start()
+    error = s.failed(sha)["error"]
+    s.stop()
+    logs = [file for file in (s.home / "cache/bundles").rglob("agent-*.log")]
+    assert logs and all("now (key removed), no longer (key removed)" in file.read_text() for file in logs), [file.read_text() for file in logs]
+    left = [file for file in s.home.rglob("*") if file.is_file() and file.parent != s.home and b"-token" in file.read_bytes() and file != codex]
+    assert not left and "-token" not in error, (left, error)
+
+
 def key_printed_before_a_hang(home):
     """Not even while the provider is still busy, not for a short key, and not after everything was killed."""
     s = Setup(home)
@@ -802,7 +823,7 @@ def unreadable_ledger(home):
 scenarios = [
     waiting_commit_whose_branch_moves, waiting_commit_after_a_restart, result_that_cannot_be_saved, outage_with_docs_commits, what_the_model_says,
     commit_nobody_reads, cursor_sign_in, asked_for_and_failed, cursor_takes_its_time, first_start_with_worktrees, fresh_start_with_damaged_project,
-    failed_again, key_printed_before_a_hang, provider_that_repeats_a_key, interrupted_command, helper_that_will_not_stop, renamed_branch, damaged_worktree, repaired_worktree, unreadable_ledger,
+    sign_in_renewed_while_running, failed_again, key_printed_before_a_hang, provider_that_repeats_a_key, interrupted_command, helper_that_will_not_stop, renamed_branch, damaged_worktree, repaired_worktree, unreadable_ledger,
     incomplete_review, unusable_answer, engine_quits_early, engine_hangs, usage_limit, moved_to_another_engine, agents_on_two_engines, shared_commit,
     stopped_midway, removed_worktree, commits_during_a_review, quiet_when_idle,
 ]

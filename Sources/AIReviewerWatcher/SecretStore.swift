@@ -251,37 +251,32 @@ func readSecretFromStandardInput(named name: String) -> String {
 
 // MARK: Keeping keys out of what providers write
 
-/// What the provider in use is given to sign in with. It could turn up in anything that provider writes.
-func suppliedSecrets(config: AppConfig) -> [String] {
-    func strings(in value: Any?) -> [String] {
-        switch value {
-        case let text as String: return [text]
-        case let object as [String: Any]: return object.values.flatMap(strings)
-        default: return []
-        }
+/// What one run was given to sign in with. It could turn up in anything the provider writes. Each key is noted where it is
+/// handed over, so this can never be another one than the provider got.
+final class SuppliedKeys {
+    private var keys: Set<String> = []
+    private var signIns: [URL] = []
+
+    func add(_ key: String) {
+        keys.insert(key)
     }
-    func tokens(_ data: Data?) -> [String] {
-        let saved = data.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] } ?? [:]
-        return strings(in: saved["tokens"] ?? ["accessToken", "refreshToken"].compactMap { saved[$0] as? String }.joined(separator: "\n"))
+
+    /// A sign-in file that the provider can read, and renew while it runs.
+    func add(signIn: URL) {
+        signIns.append(signIn)
+        keys.formUnion(tokens(in: signIn))
     }
-    let secrets: [String]
-    switch config.resolvedAIProvider {
-    case .claude:
-        switch resolvedClaudeCredential(config: config) {
-        case .oauthToken(let secret), .apiKey(let secret): secrets = [secret]
-        case nil: secrets = []
-        }
-    case .openrouter:
-        secrets = [resolvedOpenRouterAPIKey(config: config)].compactMap { $0 }
-    case .cursor:
-        secrets = [resolvedCursorAPIKey(config: config)].compactMap { $0 }
-            + tokens(try? Data(contentsOf: URL(fileURLWithPath: expandedPath(config.resolvedCursorHome + "/auth.json"))))
-    case .codex:
-        secrets = tokens(codexPlanSignIn(home: config.codexHome))
-    case .antigravity:
-        secrets = []
+
+    /// The longest first, in case one is part of another.
+    var all: [String] {
+        keys.union(signIns.flatMap(tokens)).filter { !$0.isEmpty }.sorted { $0.count > $1.count }
     }
-    return secrets.flatMap { $0.components(separatedBy: "\n") }.filter { !$0.isEmpty }.sorted { $0.count > $1.count }
+
+    private func tokens(in file: URL) -> [String] {
+        let saved = (try? Data(contentsOf: file)).flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] } ?? [:]
+        let tokens = saved["tokens"] as? [String: Any] ?? saved.filter { ["accessToken", "refreshToken"].contains($0.key) }
+        return tokens.values.compactMap { $0 as? String }
+    }
 }
 
 func removing(_ secrets: [String], from text: String) -> String {
@@ -290,8 +285,8 @@ func removing(_ secrets: [String], from text: String) -> String {
 
 /// Runs a provider so that no key it was given can be read in the files it leaves, or in the error it ends with. It writes
 /// inside `folder`, which is removed after the run and holds its sign-in anyway. What is kept is a copy without the keys.
-func keepingSecrets(
-    _ secrets: [String], in folder: URL, log: URL, output: URL, _ run: (_ log: URL, _ output: URL) throws -> Void
+func keepingKeysOut(
+    in folder: URL, log: URL, output: URL, _ run: (_ log: URL, _ output: URL, _ keys: SuppliedKeys) throws -> Void
 ) throws {
     let written = folder.appendingPathComponent("written", isDirectory: true)
     try? FileManager.default.removeItem(at: written)
@@ -300,7 +295,9 @@ func keepingSecrets(
     // An agent with a log is shown as reading.
     try writeData(Data(), to: log)
 
+    let keys = SuppliedKeys()
     func publish() throws {
+        let secrets = keys.all
         for (kept, written) in pairs {
             if let data = try? Data(contentsOf: written) {
                 try writeData(Data(removing(secrets, from: String(decoding: data, as: UTF8.self)).utf8), to: kept)
@@ -308,14 +305,14 @@ func keepingSecrets(
         }
     }
     do {
-        try run(pairs[0].written, pairs[1].written)
+        try run(pairs[0].written, pairs[1].written, keys)
     } catch {
         try? publish()
         if case AIReviewerError.interrupted = error {
             throw error
         }
         let message = "\(error)"
-        let cleaned = pairs.reduce(removing(secrets, from: message)) {
+        let cleaned = pairs.reduce(removing(keys.all, from: message)) {
             $0.replacingOccurrences(of: $1.written.path, with: $1.kept.path)
         }
         throw cleaned == message ? error : AIReviewerError.commandFailed(cleaned)

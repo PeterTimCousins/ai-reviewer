@@ -4113,7 +4113,7 @@ func runCodex(config: AppConfig, bundleURL: URL) throws -> URL {
         model = config.codexModel
     }
 
-    try keepingSecrets(suppliedSecrets(config: config), in: runURL, log: logURL, output: outputURL) { logURL, outputURL in
+    try keepingKeysOut(in: runURL, log: logURL, output: outputURL) { logURL, outputURL, keys in
         try runReviewExecution(
             config: config,
             bundleURL: bundleURL,
@@ -4123,7 +4123,8 @@ func runCodex(config: AppConfig, bundleURL: URL) throws -> URL {
             outputURL: outputURL,
             logURL: logURL,
             homeURL: homeURL,
-            tmpURL: tmpURL
+            tmpURL: tmpURL,
+            keys: keys
         )
     }
 
@@ -4466,7 +4467,8 @@ func runCodexExecution(
     outputURL: URL,
     logURL: URL,
     homeURL: URL,
-    tmpURL: URL
+    tmpURL: URL,
+    keys: SuppliedKeys
 ) throws {
     let reviewPath = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
     let codexExecutable = try resolveCodexExecutable()
@@ -4477,6 +4479,7 @@ func runCodexExecution(
     let runURL = homeURL.deletingLastPathComponent()
     let runCodexHomeURL = runURL.appendingPathComponent("codex-home", isDirectory: true)
     try copyCodexAuthMaterial(from: config.codexHome, to: runCodexHomeURL)
+    keys.add(signIn: runCodexHomeURL.appendingPathComponent("auth.json"))
     let sandboxURL = runURL.appendingPathComponent("codex.sb")
     try writeData(
         Data(sandboxProfile(
@@ -4556,7 +4559,8 @@ func runCursorExecution(
     outputURL: URL,
     logURL: URL,
     homeURL: URL,
-    tmpURL: URL
+    tmpURL: URL,
+    keys: SuppliedKeys
 ) throws {
     let cursorAPIKey = resolvedCursorAPIKey(config: config)
     let sourceCursorHomePath = expandedPath(config.resolvedCursorHome)
@@ -4578,6 +4582,9 @@ func runCursorExecution(
             _ = try storedSecret(.cursorAPIKey)
         }
         try copyCursorAuthMaterial(from: sourceCursorHomePath, to: runCursorHomeURL)
+        keys.add(signIn: runCursorHomeURL.appendingPathComponent("auth.json"))
+        // It runs in the real home, so the account's own file is within its reach too.
+        keys.add(signIn: URL(fileURLWithPath: sourceCursorHomePath).appendingPathComponent("auth.json"))
     }
 
     let logHandle = try engineOutputFile(logURL)
@@ -4598,6 +4605,7 @@ func runCursorExecution(
     if let cursorAPIKey {
         // Only through the environment: command-line arguments show up in `ps`.
         environment["CURSOR_API_KEY"] = cursorAPIKey
+        keys.add(cursorAPIKey)
     }
 
     var arguments = [
@@ -4797,7 +4805,8 @@ func runClaudeExecution(
     outputURL: URL,
     logURL: URL,
     homeURL: URL,
-    tmpURL: URL
+    tmpURL: URL,
+    keys: SuppliedKeys
 ) throws {
     guard let credential = resolvedClaudeCredential(config: config) else {
         // A locked keychain is not the same as not being signed in; this says which one it is.
@@ -4850,8 +4859,10 @@ func runClaudeExecution(
     switch credential {
     case .oauthToken(let token):
         environment["CLAUDE_CODE_OAUTH_TOKEN"] = token
+        keys.add(token)
     case .apiKey(let key):
         environment["ANTHROPIC_API_KEY"] = key
+        keys.add(key)
     }
 
     let exitStatus = try runEngineProcess(
@@ -5177,7 +5188,8 @@ func runOpenRouterExecution(
     prompt: String,
     model: String?,
     outputURL: URL,
-    logURL: URL
+    logURL: URL,
+    keys: SuppliedKeys
 ) throws {
     guard let apiKey = resolvedOpenRouterAPIKey(config: config) else {
         // As for Claude: says so when it is the keychain that is locked.
@@ -5186,6 +5198,7 @@ func runOpenRouterExecution(
             "OpenRouter API key not configured. Set OPENROUTER_API_KEY before launching AI Reviewer, or add an OpenRouter API key under Settings, Providers."
         )
     }
+    keys.add(apiKey)
 
     let resolvedModel = model?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
         ? model!.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -5280,7 +5293,8 @@ func runReviewExecution(
     outputURL: URL,
     logURL: URL,
     homeURL: URL,
-    tmpURL: URL
+    tmpURL: URL,
+    keys: SuppliedKeys
 ) throws {
     print("runReviewExecution: provider=\(config.resolvedAIProvider.rawValue)")
     switch config.resolvedAIProvider {
@@ -5294,7 +5308,8 @@ func runReviewExecution(
             outputURL: outputURL,
             logURL: logURL,
             homeURL: homeURL,
-            tmpURL: tmpURL
+            tmpURL: tmpURL,
+            keys: keys
         )
     case .cursor:
         try runCursorExecution(
@@ -5305,7 +5320,8 @@ func runReviewExecution(
             outputURL: outputURL,
             logURL: logURL,
             homeURL: homeURL,
-            tmpURL: tmpURL
+            tmpURL: tmpURL,
+            keys: keys
         )
     case .openrouter:
         try runOpenRouterExecution(
@@ -5314,7 +5330,8 @@ func runReviewExecution(
             prompt: prompt,
             model: model,
             outputURL: outputURL,
-            logURL: logURL
+            logURL: logURL,
+            keys: keys
         )
     case .claude:
         try runClaudeExecution(
@@ -5326,7 +5343,8 @@ func runReviewExecution(
             outputURL: outputURL,
             logURL: logURL,
             homeURL: homeURL,
-            tmpURL: tmpURL
+            tmpURL: tmpURL,
+            keys: keys
         )
     case .antigravity:
         try runAntigravityExecution(

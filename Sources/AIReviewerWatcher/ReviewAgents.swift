@@ -206,11 +206,11 @@ private func runProfileAgent(
     func attempt() throws -> String {
         try? FileManager.default.removeItem(at: outputURL)
         let logURL = bundleURL.appendingPathComponent("agent-\(name).log")
-        try keepingSecrets(suppliedSecrets(config: config), in: agentURL, log: logURL, output: outputURL) { logURL, outputURL in
+        try keepingKeysOut(in: agentURL, log: logURL, output: outputURL) { logURL, outputURL, keys in
             try runReviewExecution(
                 config: config, bundleURL: bundleURL, prompt: prompt,
                 model: selection.model, reasoningEffort: selection.effort, outputURL: outputURL, logURL: logURL,
-                homeURL: agentURL.appendingPathComponent("home"), tmpURL: agentURL.appendingPathComponent("tmp")
+                homeURL: agentURL.appendingPathComponent("home"), tmpURL: agentURL.appendingPathComponent("tmp"), keys: keys
             )
         }
         let output = String(decoding: try Data(contentsOf: outputURL), as: UTF8.self)
