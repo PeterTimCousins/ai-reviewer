@@ -52,7 +52,8 @@ all see the same, and what they can reach is decided in one place and not by the
    that a provider can reuse what it has read. For Claude the first agent goes a moment ahead of the others: they then pay a
    twentieth for that text, which is most of what a review costs. Codex only reuses text within a session, and a fork is a new
    one. So one session reads the text first, and each agent continues its own copy of that session. When this fails, the
-   agents send everything themselves.
+   agents send everything themselves. Antigravity cannot do this: it puts the agent's folder and the conversation's id in
+   front of the text, so no two agents start the same, forks included. Each one reuses only what it sent itself.
 5. Their findings are merged in the profile's order into one report, which is copied to the reports folder.
 6. The result is recorded in the ledger as reviewed, skipped or failed.
 

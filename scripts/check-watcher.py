@@ -1056,8 +1056,10 @@ echo written >> "$file"; echo NO_ISSUES > "$out"
         found = [line.split() for line in calls.read_text().splitlines()]
         return [(*call[:3], base64.b64decode(call[3]).decode()) for call in found]
 
-    s.commit("before")
+    (s.control / "reader").write_text("breaks")
+    before = s.commit("before")
     s.start()
+    s.reviewed(before)
     reader, *agents = review("the text to review")
     assert reader[:3] == ("yes", "none", "nothing") and "the text to review" in reader[3], reader
     assert len(agents) == 3 and all(call[:3] == ("no", session, "has-read") for call in agents), agents

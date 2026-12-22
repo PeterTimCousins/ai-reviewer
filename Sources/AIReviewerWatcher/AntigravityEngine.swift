@@ -262,6 +262,7 @@ func runAntigravityExecution(
         "numTurns: \((result["num_turns"] as? NSNumber)?.intValue ?? 0)",
         "durationSeconds: \(Int((result["duration_seconds"] as? NSNumber)?.doubleValue ?? 0))",
         "inputTokens: \((usage["input_tokens"] as? NSNumber)?.intValue ?? 0)",
+        "reusedTokens: \((usage["cache_read_tokens"] as? NSNumber)?.intValue ?? 0)",
         "outputTokens: \((usage["output_tokens"] as? NSNumber)?.intValue ?? 0)",
         "blockedToolCalls: \(parsed.toolErrors)",
         "autoDeniedActions: \(deniedActions.isEmpty ? "none" : deniedActions.joined(separator: ","))"
