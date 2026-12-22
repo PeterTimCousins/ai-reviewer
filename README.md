@@ -712,6 +712,9 @@ Codex subprocesses run from local bundles with:
 - `--ephemeral`
 - `--ignore-user-config`
 - `--ignore-rules`
+- `-c features.<name>=false` for the apps, plugins, browser and other features that
+  come with the ChatGPT account and run outside the sandbox, and
+  `-c web_search="disabled"`
 
 The outer macOS sandbox permits read-only access to CFPreferences shared-memory
 segments so Codex can load managed configuration. It does not permit shared-memory
@@ -747,8 +750,8 @@ from the bundle directory, with:
   home is readable.
 - `--no-server`: an embedded language server inside the sandbox, rather than
   attaching to a shared server outside it
-- `--settings` with session-only permissions: `read_file` allowed (the sandbox
-  confines it to the bundle); `write_file`, `command`, `read_url`,
+- `--settings` with session-only permissions: `read_file` allowed for the
+  bundle only, and denied for the keychain folder; `write_file`, `command`, `read_url`,
   `execute_url`, `download_url`, and `mcp` denied. Headless print mode
   auto-denies anything else that would prompt.
 - `--disable-slash-commands`, and the prompt sent as one NDJSON message on stdin
@@ -761,9 +764,8 @@ Subagents can be created, but they inherit the deny rules. In testing, reads out
 the bundle, shell commands, file edits (also through a subagent), and URL
 fetches were all blocked, and the bundle was left unchanged.
 
-All engines can also read and write the system's temporary folders (`/tmp` and
-`/private/var/folders`), which their command line tools need. Do not keep
-anything there that a review should not see.
+No run can use the system's shared temporary folders, where other apps keep files.
+Each has a temporary folder of its own.
 
 Provider keys are in the login keychain, not in the config. The config still
 names private projects and holds your prompts, so the app writes it and its

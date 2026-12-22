@@ -153,6 +153,35 @@ check('nothing asked', data.reviews.every((r) => r.must + r.look === 0) && resul
     assert datetime.fromisoformat(since.replace("Z", "+00:00")) >= now.replace(microsecond=0), since
     done.write_text(json.dumps({"since": stamp(timedelta(minutes=2)), "done": []}))
 
+    # Everything the window shows can come from a commit or a model. None of it may become part of the page.
+    run("injection", r"""
+const evil = `"'><b class=pwn data-a="dropKey:claude" onclick="window.hacked=1">x</b><img class=pwn src=x onerror="window.hacked=1">`;
+const keep = new Set(['id','key','state','provider','kind','tone','at','look','action','inUse','checked','failure','since','lastReview','retryAt','version','newer','day']);
+const spoil = (v, k) => typeof v === 'string' ? (keep.has(k) ? v : v + evil) : Array.isArray(v) ? v.map((x) => spoil(x, k)) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([a, b]) => [a, spoil(b, a)])) : v;
+await act('open:' + data.reviews[0].key);
+await until(() => all('.f').length === 2, 'findings');
+let seen = 0, screens = 0; const errors = [];
+const look = (name) => { try { draw() } catch (e) { errors.push(name + ': ' + e) } screens++; if (document.body.innerText.includes('class=pwn')) seen++; const bad = all('.pwn, [onclick], [onerror]'); if (bad.length || window.hacked) wrong.push(name + ' let it in: ' + bad[0]?.parentElement?.outerHTML.slice(0, 200)); };
+const clean = structuredClone(data), found = [...details];
+Object.assign(data, spoil(clean, ''));
+for (const [k, v] of found) details.set(k, spoil(v, ''));
+look('review'); ui.open = null; look('list');
+for (const tab of Object.keys(TABS)) { ui.tab = tab; look('tab ' + tab); }
+for (const r of data.reviews) { ui.open = r.key; look('review of ' + r.state); }
+ui.open = null; ui.page = 'agents'; look('agents');
+for (const page of ['project', 'providers', 'app']) { ui.over = 'settings'; ui.settings = page; look('settings ' + page); }
+ui.over = null;
+for (const a of data.agents.list) { try { ACTIONS.edit(a.id) } catch (e) { errors.push('edit ' + e) } look('edit ' + a.id); ui.draft = null; ui.over = null; }
+ACTIONS.new('<b class=pwn>'); look('new'); ui.draft = null; ui.over = null;
+ACTIONS.editShared(); look('shared'); ui.draft = null; ui.over = null;
+for (const p of data.providers) { for (const key of p.keys) { ui.over = 'settings'; ui.settings = 'providers'; ui.connect = { provider: p.id, key }; look('key ' + p.id); } ui.connect = null; }
+ui.over = null;
+for (const name of ['standard', 'add', 'agent-' + data.agents.list[0].id, ...data.providers.map((p) => 'provider-' + p.id)]) { ui.pop = { name, right: 500, top: 100, bottom: 130, from: '' }; look('menu ' + name); }
+ui.pop = null; say(evil); look('toast');
+ui.over = 'status'; look('status'); ui.over = null;
+check('every screen was drawn with it', !errors.length && screens > 35 && seen > screens / 2, [errors, screens, seen]);
+""")
+
     # What there is to see. Nothing here may change the settings.
     run("reviews", """
 check('order', all('.row .t').map((r) => r.innerText).join('|') === data.reviews.map((r) => r.subject).join('|') && data.reviews[0].subject === 'Newest commit', all('.row .t').map((r) => r.innerText));

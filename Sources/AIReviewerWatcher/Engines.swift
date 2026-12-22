@@ -123,6 +123,12 @@ func runPlainReview(config: AppConfig, bundleURL: URL) throws -> URL {
     return outputURL
 }
 
+/// A path for a sandbox rule. Foundation leaves the `/private` off, and the sandbox does not.
+func sandboxPath(_ path: String) -> String {
+    let isShort = ["/tmp/", "/var/", "/etc/"].contains { path.hasPrefix($0) }
+    return sandboxString(isShort ? "/private" + path : path)
+}
+
 func sandboxString(_ value: String) -> String {
     value
         .replacingOccurrences(of: "\\", with: "\\\\")
@@ -144,6 +150,8 @@ func copyFiles(_ names: [String], from sourcePath: String, to destinationURL: UR
     }
 }
 
+/// What a run may touch: itself, its bundle and the system. Not the shared temporary folders, where other apps keep files:
+/// a run has one of its own.
 func sandboxProfile(
     bundleURL: URL,
     runURL: URL,
@@ -154,21 +162,21 @@ func sandboxProfile(
     extraReadLiterals: [String] = [],
     extraWriteSubpaths: [String] = []
 ) -> String {
-    let bundlePath = sandboxString(bundleURL.resolvingSymlinksInPath().standardizedFileURL.path)
-    let runPath = sandboxString(runURL.resolvingSymlinksInPath().standardizedFileURL.path)
-    let authHomePath = sandboxString(authHomeURL.resolvingSymlinksInPath().standardizedFileURL.path)
-    let outputPath = sandboxString(outputURL.resolvingSymlinksInPath().standardizedFileURL.path)
-    let logPath = sandboxString(logURL.resolvingSymlinksInPath().standardizedFileURL.path)
+    let bundlePath = sandboxPath(bundleURL.resolvingSymlinksInPath().standardizedFileURL.path)
+    let runPath = sandboxPath(runURL.resolvingSymlinksInPath().standardizedFileURL.path)
+    let authHomePath = sandboxPath(authHomeURL.resolvingSymlinksInPath().standardizedFileURL.path)
+    let outputPath = sandboxPath(outputURL.resolvingSymlinksInPath().standardizedFileURL.path)
+    let logPath = sandboxPath(logURL.resolvingSymlinksInPath().standardizedFileURL.path)
     let extraReadRules = extraReadSubpaths
-        .map { sandboxString($0) }
+        .map { sandboxPath($0) }
         .map { "      (subpath \"\($0)\")" }
         .joined(separator: "\n")
     let extraReadLiteralRules = extraReadLiterals
-        .map { sandboxString($0) }
+        .map { sandboxPath($0) }
         .map { "      (literal \"\($0)\")" }
     let extraReadText = ([extraReadRules].filter { !$0.isEmpty } + extraReadLiteralRules).joined(separator: "\n")
     let extraWriteRules = extraWriteSubpaths
-        .map { sandboxString($0) }
+        .map { sandboxPath($0) }
         .map { "      (subpath \"\($0)\")" }
         .joined(separator: "\n")
 
@@ -194,10 +202,7 @@ func sandboxProfile(
       (subpath "/sbin")
       (subpath "/opt/homebrew")
       (subpath "/usr/local")
-      (subpath "/tmp")
-      (subpath "/private/tmp")
       (subpath "/private/etc")
-      (subpath "/private/var/folders")
       (subpath "/private/var/db/timezone")
       (subpath "\(bundlePath)")
       (subpath "\(runPath)")
@@ -205,9 +210,6 @@ func sandboxProfile(
     \(extraReadText))
     (allow file-write*
       (subpath "/dev")
-      (subpath "/tmp")
-      (subpath "/private/tmp")
-      (subpath "/private/var/folders")
       (subpath "\(bundlePath)")
       (subpath "\(runPath)")
       (subpath "\(authHomePath)")

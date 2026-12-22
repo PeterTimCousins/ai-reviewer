@@ -9,7 +9,9 @@ import json
 import os
 from pathlib import Path
 import signal
+import socketserver
 import subprocess
+import threading
 import sys
 import tempfile
 import time
@@ -23,7 +25,9 @@ ENGINE = r"""#!/bin/bash
 control='@CONTROL@'
 agent=$(basename "$(dirname "$TMPDIR")"); agent=${agent#*-}
 mode=$(cat "$control/mode-$agent" 2>/dev/null || cat "$control/mode" 2>/dev/null || echo ok)
-echo "$agent $(basename "$PWD") $mode" >> "$control/calls"
+# It runs in the app's sandbox, which lets it write nothing outside its own folder. What it has to say goes to the check.
+tell() { exec 9<>/dev/tcp/127.0.0.1/@PORT@; echo "$*" >&9; read -r <&9; exec 9>&-; }
+tell calls "$agent $(basename "$PWD") $mode"
 result() { printf '{"type":"result","subtype":"success","is_error":%s,"result":"%s"}\n' "$1" "$2"; }
 case "$mode" in
   early) exit 3 ;;
@@ -33,7 +37,7 @@ case "$mode" in
   slow*) cat > /dev/null; sleep "${mode#slow}"; result false NO_ISSUES ;;
   limit) cat > /dev/null; result true "You've hit your session limit, resets 5pm" ;;
   unsure) cat > /dev/null; result false 'I could not read the diff.\nNO_ISSUES' ;;
-  blurts) echo "using $CLAUDE_CODE_OAUTH_TOKEN"; echo "with $CLAUDE_CODE_OAUTH_TOKEN" >&2; touch "$control/blurted"; (exec -a "@MARK@" sleep 300) & cat > /dev/null; wait ;;
+  blurts) echo "using $CLAUDE_CODE_OAUTH_TOKEN"; echo "with $CLAUDE_CODE_OAUTH_TOKEN" >&2; tell blurted; (exec -a "@MARK@" sleep 300) & cat > /dev/null; wait ;;
   garbage) cat > /dev/null; result false "I could not open the diff." ;;
   tells) cat > /dev/null; echo "cannot sign in with $CLAUDE_CODE_OAUTH_TOKEN" >&2; exit 3 ;;
   repeats) cat > /dev/null; echo "using $CLAUDE_CODE_OAUTH_TOKEN" >&2; result false "[85] file.txt:1 the token is $CLAUDE_CODE_OAUTH_TOKEN" ;;
@@ -47,11 +51,11 @@ class Setup:
     def __init__(self, home, **settings):
         self.home = Path(home).resolve()
         self.mark = f"pretend-engine-{self.home.name}"
-        self.control = self.home / "control"
+        # Where a provider may read, like the rest of its own program.
+        self.control = self.home / ".local/bin/control"
         self.control.mkdir(parents=True)
         engine = self.home / ".local/bin/claude"
-        engine.parent.mkdir(parents=True)
-        engine.write_text(ENGINE.replace("@CONTROL@", str(self.control)).replace("@MARK@", self.mark))
+        engine.write_text(ENGINE.replace("@CONTROL@", str(self.control)).replace("@MARK@", self.mark).replace("@PORT@", str(self.listen())))
         engine.chmod(0o755)
         self.environment = dict(
             os.environ, CFFIXED_USER_HOME=str(self.home), HOME=str(self.home), AI_REVIEWER_DISABLE_APP_COMMANDS="1",
@@ -81,6 +85,22 @@ class Setup:
         config.update(settings)
         self.config_path.write_text(json.dumps(config))
         self.watcher = None
+
+    def listen(self):
+        control = self.control
+
+        class Told(socketserver.StreamRequestHandler):
+            def handle(self):
+                file, _, line = self.rfile.readline().decode().strip().partition(" ")
+                with lock, open(control / file, "a") as record:
+                    record.write(line + "\n")
+                self.wfile.write(b"noted\n")
+
+        lock = threading.Lock()
+        server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Told)
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return server.server_address[1]
 
     def git(self, *arguments, cwd=None):
         return subprocess.run(
@@ -733,6 +753,10 @@ def sign_in_that_ends_soon(home):
         "#!/bin/bash\nif [ \"$1\" = app-server ]; then\n"
         "  while read -r line; do case \"$line\" in *'\"refreshToken\":true'*)\n"
         f"    echo asked >> '{asked}'; sleep 0.5; echo '{renewed}' > \"$CODEX_HOME/auth.json\"; echo '{{\"id\":2,\"result\":{{}}}}';; esac; done\n  exit 0\nfi\n"
+        # Nothing of the ChatGPT account comes along that could be used by a commit. It refuses names it does not know.
+        "if [ \"$1\" = features ]; then printf 'apps  stable  true\\nhooks  stable  true\\n'; exit 0; fi\n"
+        "case \"$*\" in *features.plugins*) echo 'ERROR: unknown configuration field' >&2; exit 1;; esac\n"
+        "case \"$*\" in *features.apps=false*features.hooks=false*'web_search=\"disabled\"'*) ;; *) echo 'ERROR: apps came along' >&2; exit 1;; esac\n"
         "cat > /dev/null\n"
         f"if grep -q works-once \"$CODEX_HOME/auth.json\" || ! grep -qF '{access}' \"$CODEX_HOME/auth.json\"; then\n"
         "  echo 'ERROR: not the renewed sign-in alone' >&2; exit 1\nfi\n"

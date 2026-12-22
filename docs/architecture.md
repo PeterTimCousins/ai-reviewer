@@ -21,6 +21,7 @@ commit's details, its diff and the changed files, each up to a size limit.
 | OpenRouter | An HTTPS request from the app |
 
 - The app's `sandbox-exec` profile keeps a run away from the repository and from the provider's own home folder.
+- Codex runs without the apps, plugins and web search of the ChatGPT account: those work outside the sandbox.
 - A run's folder is removed afterwards. Folders of runs that were cut short are removed at the next start.
 - Providers do not read agent files, rules or scripts from the repository. All instructions come from the review profile and
   the settings.

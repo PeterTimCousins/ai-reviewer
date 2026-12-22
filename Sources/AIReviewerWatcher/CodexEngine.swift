@@ -99,6 +99,20 @@ func sanitizedCodexLogTail(logURL: URL, maxLines: Int = 12) -> String? {
     return usefulTail.joined(separator: "\n")
 }
 
+/// Codex brings the apps and plugins of the ChatGPT account, such as mail and GitHub, and those run outside the sandbox. A
+/// review needs none of it, and a commit could hold instructions that use it. Codex refuses names it does not know.
+func codexIsolationArguments(executable: String) -> [String] {
+    let unwanted = [
+        "apps", "plugins", "remote_plugin", "browser_use", "browser_use_external", "in_app_browser", "computer_use",
+        "image_generation", "hooks", "memories", "goals", "tool_suggest"
+    ]
+    let known = Set((captureCommandOutput(executable, ["features", "list"]) ?? "").split(separator: "\n")
+        .compactMap { $0.split(separator: " ").first.map(String.init) })
+    // Without the list all are named: a run that does not start is better than one that can read the owner's mail.
+    return unwanted.filter { known.isEmpty || known.contains($0) }.flatMap { ["-c", "features.\($0)=false"] }
+        + ["-c", "web_search=\"disabled\""]
+}
+
 func runCodexExecution(
     config: AppConfig,
     bundleURL: URL,
@@ -168,7 +182,7 @@ func runCodexExecution(
         // Codex 0.174+ no longer applies the global --ask-for-approval flag to exec.
         "-c", "approval_policy=\"never\"",
         "-c", "shell_environment_policy.inherit=none"
-    ]
+    ] + codexIsolationArguments(executable: codexExecutable)
 
     if let model, !model.isEmpty {
         arguments += ["--model", model]

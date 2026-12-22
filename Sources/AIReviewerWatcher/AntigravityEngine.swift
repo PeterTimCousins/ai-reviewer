@@ -66,18 +66,21 @@ func antigravitySandboxSubpaths(for executable: String) -> [String] {
     }
 }
 
-/// Session-only settings: file reads are allowed (the macOS sandbox confines them to the bundle), while edits,
-/// shell commands, URL fetches, downloads and MCP are denied. Headless print mode auto-denies anything else that
-/// would ask for permission.
-let antigravityReviewSettings = """
-{"permissions":{"allow":["read_file(*)"],"deny":["write_file(*)","command(*)","read_url(*)","execute_url(*)","download_url(*)","mcp(*)"]}}
-"""
+/// Session-only settings. It may read its bundle, and nothing else: the sandbox has to let the tool itself reach the login
+/// keychain, but not the model. Edits, shell commands, URL fetches, downloads and MCP are denied too, and headless print
+/// mode denies whatever else would ask for permission. Rules take whole folders by their full path, not patterns.
+func antigravityReviewSettings(bundlePath: String, keychainPaths: [String]) throws -> String {
+    let denied = keychainPaths.map { "read_file(\($0))" }
+        + ["write_file(*)", "command(*)", "read_url(*)", "execute_url(*)", "download_url(*)", "mcp(*)"]
+    let settings = ["permissions": ["allow": ["read_file(\(bundlePath))"], "deny": denied]]
+    return String(decoding: try JSONSerialization.data(withJSONObject: settings, options: [.sortedKeys, .withoutEscapingSlashes]), as: UTF8.self)
+}
 
-func antigravityReviewArguments(model: String?, timeoutSeconds: Int) -> [String] {
+func antigravityReviewArguments(settings: String, model: String?, timeoutSeconds: Int) -> [String] {
     var arguments = [
         // Embedded language server, so the agent runs inside this process's sandbox rather than a shared server.
         "--no-server",
-        "--settings", antigravityReviewSettings,
+        "--settings", settings,
         "--disable-slash-commands",
         // The prompt is sent as one NDJSON message on stdin; review prompts are too large for argv.
         "--input-format", "stream-json",
@@ -214,10 +217,13 @@ func runAntigravityExecution(
         "AGY_CLI_DISABLE_AUTO_UPDATE": "true"
     ]
 
+    let settings = try antigravityReviewSettings(
+        bundlePath: bundleURL.path, keychainPaths: [realKeychainsURL.path, scratchKeychainsURL.path]
+    )
     let exitStatus = try runEngineProcess(
         "antigravity", executable: "/usr/bin/sandbox-exec",
         arguments: ["-f", sandboxURL.path, executable]
-            + antigravityReviewArguments(model: model, timeoutSeconds: config.runTimeoutSeconds),
+            + antigravityReviewArguments(settings: settings, model: model, timeoutSeconds: config.runTimeoutSeconds),
         environment: environment, directory: bundleURL,
         input: try antigravityPromptMessage(prompt), scratch: runURL, output: resultHandle, errors: logHandle,
         timeoutSeconds: config.runTimeoutSeconds

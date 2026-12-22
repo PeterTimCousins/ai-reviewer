@@ -458,7 +458,7 @@ function connectForm(p) {
   const steps = key === 'claudeOAuthToken'
     ? `<li><span>Get a token from Claude. Terminal opens and asks you to sign in with your plan.</span><button class="btn" data-a="terminal:signIn:claude">Open Terminal</button></li><li><span>Paste the token it shows you here.</span></li>`
     : key === 'openRouterAPIKey' ? `<li><span>Create a key on the OpenRouter website.</span><button class="btn" data-a="openKeyPage">Open the page</button></li><li><span>Paste it here.</span></li>` : ''
-  return `<div class="connect" data-key="${key}">${steps ? `<ol>${steps}</ol>` : ''}<div class="line"><input id="key" class="in-t" type="password" autocomplete="off" spellcheck="false" placeholder="${KEYS[key]}" aria-label="${KEYS[key]}">
+  return `<div class="connect" data-key="${esc(key)}">${steps ? `<ol>${steps}</ol>` : ''}<div class="line"><input id="key" class="in-t" type="password" autocomplete="off" spellcheck="false" placeholder="${KEYS[key]}" aria-label="${KEYS[key]}">
     <button class="btn" data-a="cancelKey">Cancel</button><button class="btn main" data-a="saveKey" ${ui.busy.has('key') ? 'disabled' : ''}>Save</button></div><p class="quiet">Kept in your Mac’s keychain, never in a file.${key.startsWith('claude') && p.hasSavedKey ? ` It replaces the Claude ${key === 'claudeAPIKey' ? 'token' : 'token or key'} that is saved now.` : ''}</p></div>`
 }
 

@@ -212,6 +212,8 @@ func runClaudeExecution(
     var environment = [
         "HOME": homeURL.path,
         "TMPDIR": tmpURL.path,
+        // Claude uses `/tmp` otherwise, which a run cannot reach.
+        "CLAUDE_CODE_TMPDIR": tmpURL.path,
         "PATH": reviewPath,
         "USER": NSUserName(),
         "LOGNAME": NSUserName(),
