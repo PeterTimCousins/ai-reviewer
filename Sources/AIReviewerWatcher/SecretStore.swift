@@ -220,7 +220,12 @@ func removeSecretsFromConfigBackups(configURL: URL) {
 /// Reads a key without showing it or taking it as an argument, which would leave it in the shell history.
 func readSecretFromStandardInput(named name: String) -> String {
     if isatty(STDIN_FILENO) == 1 {
-        return getpass("Paste \(name) (it will not be shown): ").map { String(cString: $0) } ?? ""
+        // Not getpass, which silently cuts anything longer than 128 characters.
+        var typed = [CChar](repeating: 0, count: 2048)
+        guard readpassphrase("Paste \(name) (it will not be shown): ", &typed, typed.count, RPP_ECHO_OFF) != nil else {
+            return ""
+        }
+        return typed.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
     }
     return readLine() ?? ""
 }

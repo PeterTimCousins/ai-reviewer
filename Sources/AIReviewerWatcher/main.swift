@@ -4901,6 +4901,8 @@ func runClaudeExecution(
     tmpURL: URL
 ) throws {
     guard let credential = resolvedClaudeCredential(config: config) else {
+        // A locked keychain is not the same as not being signed in; this says which one it is.
+        _ = try storedSecret(.claudeOAuthToken)
         throw AIReviewerError.invalidConfig(claudeAuthMissingMessage)
     }
     let claudeExecutable = try resolveClaudeExecutable()
@@ -6257,7 +6259,8 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private enum MenuBadgeState {
         case healthy
         case reviewing
-        case problem
+        case attention
+        case blocked
         case paused
     }
 
@@ -6727,7 +6730,7 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         let badges: [Badge] = [
             (false, .ok, [], .paused), (false, .attention, [], .paused),
             (true, .ok, [], .healthy), (true, .ok, ["a"], .reviewing),
-            (true, .attention, [], .problem), (true, .attention, ["a"], .reviewing), (true, .blocked, ["a"], .problem)
+            (true, .attention, [], .attention), (true, .attention, ["a"], .reviewing), (true, .blocked, ["a"], .blocked)
         ]
         for badge in badges {
             (watcherRunning, watcherHealth, watcherCommits) = (badge.running, badge.health, badge.reviewing)
@@ -6953,11 +6956,11 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         updateWatcherControls(status: "Not watching")
     }
 
-    /// Blue while anything is being reviewed, grey while not watching, red while the Activity page has something that
-    /// needs a look, otherwise green. When no review can run at all, red wins over blue.
+    /// The same verdict and colours as the Activity page: red when no review can run, orange when something needs a
+    /// look, green when nothing does. Blue while anything is being reviewed, and grey while not watching.
     private func currentMenuBadgeState() -> MenuBadgeState {
         if watcherRunning, watcherHealth == .blocked {
-            return .problem
+            return .blocked
         }
         if !runningCommits.isEmpty || !queuedManualCommits.isEmpty {
             return .reviewing
@@ -6965,7 +6968,7 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         guard watcherRunning else {
             return .paused
         }
-        return watcherHealth == .ok ? .healthy : .problem
+        return watcherHealth == .ok ? .healthy : .attention
     }
 
     private func updateStatusItemIcon() {
@@ -6982,7 +6985,8 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         switch state {
         case .healthy: return "watching, nothing needs attention"
         case .reviewing: return "reviewing"
-        case .problem: return "something needs a look"
+        case .attention: return "something needs a look"
+        case .blocked: return "reviews cannot run"
         case .paused: return "not watching"
         }
     }
@@ -6994,7 +6998,8 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         switch state {
         case .healthy: (color, symbol) = (.systemGreen, "checkmark")
         case .reviewing: (color, symbol) = (.systemBlue, "ellipsis")
-        case .problem: (color, symbol) = (.systemRed, "xmark")
+        case .attention: (color, symbol) = (.systemOrange, "exclamationmark")
+        case .blocked: (color, symbol) = (.systemRed, "xmark")
         case .paused: (color, symbol) = (.systemGray, "pause.fill")
         }
         let glyph = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(
@@ -7455,6 +7460,8 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = false
         scroll.autohidesScrollers = true
+        // A scroller that takes up width would shift the centred column between short and long pages.
+        scroll.scrollerStyle = .overlay
         scroll.borderType = .noBorder
         scroll.drawsBackground = false
         scroll.translatesAutoresizingMaskIntoConstraints = false
@@ -7799,7 +7806,8 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                 stretch: false
             )
             timing.addRow(
-                title: "Review pending commits when the watcher starts",
+                title: "Start with the recent history",
+                hint: "First run only: review what is already there, not just new commits.",
                 controls: [reviewStartupCheckbox],
                 stretch: false
             )
@@ -8856,10 +8864,10 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         ListRowView()
     }
 
-    /// Worktree, commit and time on one quiet line; the commit hash is the only part set in mono.
+    /// Time, commit and worktree on one quiet line. A long worktree name is what gets cut, never the time.
     private func reviewMetaText(for item: ReviewHistoryItem, time: String) -> NSAttributedString {
         let meta = NSMutableAttributedString()
-        meta.append(NSAttributedString(string: item.worktreeID, attributes: [
+        meta.append(NSAttributedString(string: time, attributes: [
             .font: Theme.text(11.5),
             .foregroundColor: Theme.inkMuted
         ]))
@@ -8867,10 +8875,13 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             .font: Theme.mono(11),
             .foregroundColor: Theme.inkSubtle
         ]))
-        meta.append(NSAttributedString(string: "   \(time)", attributes: [
+        meta.append(NSAttributedString(string: "   \(item.worktreeID)", attributes: [
             .font: Theme.text(11.5),
             .foregroundColor: Theme.inkSubtle
         ]))
+        let line = NSMutableParagraphStyle()
+        line.lineBreakMode = .byTruncatingTail
+        meta.addAttribute(.paragraphStyle, value: line, range: NSRange(location: 0, length: meta.length))
         return meta
     }
 
@@ -10434,6 +10445,7 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         watcherErrorLabel.stringValue = problem ?? ""
         watcherErrorLabel.toolTip = problem
         watcherErrorLabel.isHidden = problem == nil
+        watcherErrorLabel.textColor = watcherRunning && watcherHealth == .attention ? Theme.warn : Theme.fail
         let firstLine = problem?.split(separator: "\n").first.map(String.init) ?? ""
         watcherProblemMenuItem?.title = firstLine.count > 90 ? "\(firstLine.prefix(88))…" : firstLine
         watcherProblemMenuItem?.toolTip = problem
@@ -10459,7 +10471,8 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         switch currentMenuBadgeState() {
         case .healthy: watcherDot.fill = Theme.pass
         case .reviewing: watcherDot.fill = Theme.accent
-        case .problem: watcherDot.fill = Theme.fail
+        case .attention: watcherDot.fill = Theme.warn
+        case .blocked: watcherDot.fill = Theme.fail
         case .paused: watcherDot.fill = Theme.inkSubtle
         }
     }

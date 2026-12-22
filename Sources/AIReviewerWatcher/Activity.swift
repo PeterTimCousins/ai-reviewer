@@ -133,6 +133,13 @@ func diagnoseReviewerError(_ message: String, sha: String?) -> ActivityDiagnosis
             advice: "The review engine is not signed in. Fix it on the Providers page (or run the engine's login command), then the failed reviews are tried again."
         )
     }
+    if has("keychain could not be read", "keychain did not answer") {
+        return ActivityDiagnosis(
+            kind: "keychain-locked",
+            severity: .blocking,
+            advice: "The login keychain is locked, so the saved key cannot be read. Unlock it in Keychain Access; reviews then carry on."
+        )
+    }
     if has("cli not found", "not found. install") {
         return ActivityDiagnosis(
             kind: "engine-missing",

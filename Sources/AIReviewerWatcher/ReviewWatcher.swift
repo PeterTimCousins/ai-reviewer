@@ -26,6 +26,7 @@ final class EnginePauses: @unchecked Sendable {
         switch diagnoseReviewerError(error, sha: "").kind {
         case "usage-limit": reason = "usage limit reached"
         case "sign-in": reason = "not signed in"
+        case "keychain-locked": reason = "the login keychain is locked"
         case "engine-missing": reason = "not installed"
         case "xcode-license": reason = "the Xcode license needs accepting"
         default: return

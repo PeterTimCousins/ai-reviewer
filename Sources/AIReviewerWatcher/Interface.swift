@@ -32,12 +32,12 @@ enum Theme {
     static let selection = adaptive(light: hex(0x000000, alpha: 0.065), dark: hex(0xFFFFFF, alpha: 0.085))
     static let edge = adaptive(light: hex(0xE4E4E7), dark: hex(0xFFFFFF, alpha: 0.09))
     static let ink = adaptive(light: hex(0x18181B), dark: hex(0xF4F4F5))
-    static let inkMuted = adaptive(light: hex(0x6B6B74), dark: hex(0xA1A1AA))
-    static let inkSubtle = adaptive(light: hex(0xA1A1AA), dark: hex(0x6E6E77))
+    static let inkMuted = adaptive(light: hex(0x5C5C66), dark: hex(0xAAAAB3))
+    static let inkSubtle = adaptive(light: hex(0x73737D), dark: hex(0x8E8E98))
     static let accent = adaptive(light: hex(0x2F5BEA), dark: hex(0x6C93FF))
-    static let onAccent = hex(0xFFFFFF)
-    static let pass = adaptive(light: hex(0x0E9F6E), dark: hex(0x34D399))
-    static let warn = adaptive(light: hex(0xC27803), dark: hex(0xFBBF24))
+    static let onAccent = adaptive(light: hex(0xFFFFFF), dark: hex(0x0B1229))
+    static let pass = adaptive(light: hex(0x0A7A54), dark: hex(0x34D399))
+    static let warn = adaptive(light: hex(0x9A5B00), dark: hex(0xFBBF24))
     static let fail = adaptive(light: hex(0xDC2626), dark: hex(0xF87171))
 
     static func tint(_ color: NSColor, _ amount: CGFloat = 0.12) -> NSColor {
@@ -447,7 +447,10 @@ final class ReviewRowCell: NSTableCellView {
         trailingLabel.alignment = .right
         trailingLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         trailingLabel.setContentHuggingPriority(.required, for: .horizontal)
-        metaLabel.lineBreakMode = .byTruncatingMiddle
+        metaLabel.maximumNumberOfLines = 1
+        metaLabel.cell?.usesSingleLineMode = true
+        metaLabel.lineBreakMode = .byTruncatingTail
+        metaLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         addSubview(iconView)
         addSubview(subjectLabel)
@@ -643,6 +646,10 @@ final class FormCard: SurfaceView {
         controlStack.translatesAutoresizingMaskIntoConstraints = false
         for control in controls {
             control.translatesAutoresizingMaskIntoConstraints = false
+            // Without this, VoiceOver reads a field or a switch without saying what it is for.
+            if !(control is NSButton) {
+                control.setAccessibilityLabel(control.accessibilityLabel() ?? title)
+            }
         }
         if stretch, let first = controls.first {
             first.setContentHuggingPriority(.defaultLow, for: .horizontal)

@@ -489,8 +489,7 @@ your account, such as `claude-opus-5-6`, so reviews stay on a pinned version. `c
 default model is used. Effort levels also come from Claude Code's list, usually
 `low` to `max`, defaulting to `high` in the picker. Claude Code's print mode can exit with status
 0 while reporting an error, so AI Reviewer checks `is_error` in the JSON result.
-Usage-limit errors fail the review, and it is retried after
-`retryFailedAfterSeconds`.
+A usage limit pauses reviews on that engine until it works again.
 
 Set `aiProvider` to `antigravity` (or choose **Antigravity (Gemini)** in the
 Review Engine menu) to run the specialist passes through Google's Antigravity
@@ -521,6 +520,21 @@ Use **Start** and **Stop** in the manager window to run the watcher inside the
 app process. Closing the window leaves an active watcher running; reopen the
 window from the app menu, status item, or Dock icon
 when the Dock icon is enabled.
+
+The menu bar icon shows one of five things, with the same verdict as the Activity
+page:
+
+| Icon | Meaning |
+| --- | --- |
+| Green tick | Watching, and nothing needs attention. |
+| Blue dots | Reviewing, or a rerun is waiting for its turn. |
+| Orange exclamation mark | A review did not finish or something else needs a look. Other commits are still reviewed. |
+| Red cross | No review can run until something is fixed. |
+| Grey pause | Not watching. |
+
+Orange and red stay until the cause is gone or you clear the errors, and the menu
+says what it is. Blue covers orange while a review runs, but never red.
+
 Enable **Watch all local worktrees for this repository** to have the watcher
 poll every checkout returned by `git worktree list` for the configured
 repository. Worktrees are local-only checkout directories; the review ledger is
@@ -595,20 +609,35 @@ profile against that bundle.
 `review.md` back to the configured reports path, and records the SHA in
 local state. Already reviewed SHAs are skipped.
 
-`watch` runs in the foreground and reviews pending commits when HEAD changes.
-Pending commits are discovered by walking up to `sweepDepth` recent commits,
-skipping already reviewed SHAs, merge commits, and commit messages containing
-`[skip-review]` or `[no-review]`. Commits that deterministically exceed the
-profile diff limit are recorded as skipped instead of retried forever. Startup
-always reconciles the current HEAD if it has no completed, failed, or skipped
-ledger entry. Full pending-commit catch-up on startup only runs when
-`reviewCurrentHeadOnStartup` is enabled in config.
-Failed reviews are retried after `retryFailedAfterSeconds`; the default is one
-hour. The watcher also checks for due failed-review retries while HEAD is
-stable.
+`watch` runs in the foreground and does what the app does. Every
+`pollIntervalSeconds` it looks at the last `sweepDepth` commits of each watched
+worktree and reviews, oldest first, the ones that have no result yet. That
+includes commits made while the reviewer was not running. Checking carries on
+while reviews run. Merge commits and commits whose message contains
+`[skip-review]` or `[no-review]` are recorded as skipped, as are commits over the
+diff limit. On the very first run only the current HEAD onwards is reviewed;
+`reviewCurrentHeadOnStartup` starts with the whole `sweepDepth` instead.
 
-Codex runs are terminated after `codexTimeoutSeconds`; the default is 30
-minutes. File snapshots are capped individually by `maxSnapshotBytes` during
+A commit has one result, whichever worktree it is found in. If its worktree is
+removed, it is still reviewed from the main repository as long as a branch
+holds it.
+
+A review is finished only when every specialist has answered. One that stumbles
+is asked once more; if it still does not answer, the review is recorded as failed
+with the names of the ones that are missing, never as a pass. What the others
+found is kept, so the next try asks only the missing ones.
+
+Failed reviews are tried again after `retryFailedAfterSeconds` (one hour by
+default), and each further failure doubles the wait. After five attempts or
+seven days a commit is left for you to rerun. When a usage limit is reached, the
+engine is signed out, or its tool is missing, the other commits wait instead of
+failing one by one, with a new try at least every 15 minutes until it works.
+
+Quitting stops the engines that are running. A review cut short by that, or by a
+crash, is not a failure and starts again at the next launch.
+
+Every engine run, whichever engine it is, is ended after `codexTimeoutSeconds`;
+the default is 30 minutes. File snapshots are capped individually by `maxSnapshotBytes` during
 bundle materialization, with Git output bounded before buffering. Diff output
 is also bounded before buffering by the active `maxDiffBytes` value: the app
 setting overrides the review profile default when present. Snapshot content is
@@ -724,9 +753,13 @@ Subagents can be created, but they inherit the deny rules. In testing, reads out
 the bundle, shell commands, file edits (also through a subagent), and URL
 fetches were all blocked, and the bundle was left unchanged.
 
-The app config can hold provider tokens and API keys, so the app writes it and
-its backups with owner-only permissions (`0600`) and tightens older copies on
-launch.
+All engines can also read and write the system's temporary folders (`/tmp` and
+`/private/var/folders`), which their command line tools need. Do not keep
+anything there that a review should not see.
+
+Provider keys are in the login keychain, not in the config. The config still
+names private projects and holds your prompts, so the app writes it and its
+backups with owner-only permissions (`0600`) and tightens older copies on launch.
 
 Deny unrelated macOS permission prompts such as Media Library, Photos, Contacts,
 Calendar, Camera, and Microphone.
@@ -821,6 +854,13 @@ or your repository. It runs when the page opens and from **Check again**.
 `ai-reviewer-watcher ui-snapshot <directory>` renders every page to PNG files in
 light and dark from a private copy of the settings, without starting the
 watcher. It is there to check the interface after a change.
+
+Each page saves only what you changed on it, when you press **Save changes** or
+leave the page, on top of whatever the config file holds at that moment. So a
+setting changed in Terminal while the window is open is kept. A value that makes
+no sense is named and keeps its saved setting. Keys are saved or removed only
+after you confirm it. A config file that cannot be read is never replaced: the
+app says what is wrong with it and offers to put it aside.
 
 ## Review Profiles
 
