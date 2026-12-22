@@ -32,11 +32,33 @@ struct OpenRouterChatResponse: Codable {
 
 struct OpenRouterChatChoice: Codable {
     let message: OpenRouterChatMessage?
+    let finish_reason: String?
 }
 
 struct OpenRouterAPIError: Codable {
     let message: String?
     let code: String?
+}
+
+/// The answer in a response. One that was cut short is not an answer: what is missing could be the worst of it.
+func openRouterAnswer(in response: Data) throws -> String {
+    let decoded = try JSONDecoder().decode(OpenRouterChatResponse.self, from: response)
+    if let error = decoded.error {
+        throw AIReviewerError.commandFailed("OpenRouter error: \(error.message ?? error.code ?? "unknown error")")
+    }
+    let choice = decoded.choices?.first
+    if let reason = choice?.finish_reason, reason != "stop" {
+        throw AIReviewerError.commandFailed("OpenRouter ended the answer before it was complete (\(reason))")
+    }
+    guard let content = choice?.message?.content, !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        throw AIReviewerError.commandFailed("OpenRouter response did not include a review message")
+    }
+    return content
+}
+
+/// The start of a response, for the log. The key goes first, because half of one could not be recognised later.
+func openRouterPreview(of response: Data, without key: String) -> String {
+    String(removing([key], from: String(decoding: response, as: UTF8.self)).prefix(4_000))
 }
 
 func runOpenRouterExecution(
@@ -114,9 +136,8 @@ func runOpenRouterExecution(
     let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
     logLines.append("status: \(statusCode)")
     if !responseData.isEmpty {
-        let bodyPreview = String(data: responseData, encoding: .utf8) ?? ""
         logLines.append("responseBytes: \(responseData.count)")
-        logLines.append(String(bodyPreview.prefix(4_000)))
+        logLines.append(openRouterPreview(of: responseData, without: apiKey))
     }
     try writeData(Data(logLines.joined(separator: "\n").utf8), to: logURL)
 
@@ -126,16 +147,7 @@ func runOpenRouterExecution(
         throw AIReviewerError.commandFailed("OpenRouter exited with HTTP \(statusCode)\n\(tail)")
     }
 
-    let decoded = try JSONDecoder().decode(OpenRouterChatResponse.self, from: responseData)
-    if let error = decoded.error {
-        throw AIReviewerError.commandFailed("OpenRouter error: \(error.message ?? error.code ?? "unknown error")")
-    }
-    guard let content = decoded.choices?.first?.message?.content,
-          !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-        throw AIReviewerError.commandFailed("OpenRouter response did not include a review message")
-    }
-
-    try writeData(Data(content.utf8), to: outputURL)
+    try writeData(Data(openRouterAnswer(in: responseData).utf8), to: outputURL)
     guard FileManager.default.fileExists(atPath: outputURL.path) else {
         throw AIReviewerError.missingPath(outputURL.path)
     }

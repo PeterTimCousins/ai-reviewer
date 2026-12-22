@@ -7,7 +7,7 @@ const bridge = window.webkit?.messageHandlers?.reviewer
 const data = { reviews: null, agents: { list: [], removed: [], titles: {}, owners: {}, shared: '', standard: null }, providers: [], status: null, settings: {}, checked: null }
 const fresh = () => ({
   page: 'reviews', open: null, tab: 'all', search: '', agent: null, expanded: new Set(),
-  over: null, settings: 'providers', draft: null, connect: null, pop: null, toast: null, sure: false, busy: new Set(),
+  over: null, settings: 'providers', draft: null, connect: null, pop: null, toast: null, sure: null, busy: new Set(),
 })
 const ui = fresh()
 const details = new Map()
@@ -208,8 +208,8 @@ function reviewsPage() {
 function listNote(rows) {
   if (ui.search || !rows.length) return ''
   const failed = rows.filter((r) => r.state === 'failed' || r.state === 'missed').length
-  // Cancel is where the link was, and as wide, so clicking twice changes nothing.
-  if (ui.tab === 'check' && ui.sure) return `<div class="note" data-key="note"><span>All ${count(rows.reduce((sum, r) => sum + open(r), 0), 'finding')}?</span><span class="grow"></span><button class="link" data-a="allDone">Mark as done</button><button class="link in-place" data-a="notDone" data-was="Mark all as done">Cancel</button></div>`
+  // It asks about the ones that are there now, and marks no others. Cancel is where the link was, and as wide, so clicking twice changes nothing.
+  if (ui.tab === 'check' && ui.sure) return `<div class="note" data-key="note"><span>All ${count(ui.sure.length, 'finding')}?</span><span class="grow"></span><button class="link" data-a="allDone">Mark as done</button><button class="link in-place" data-a="notDone" data-was="Mark all as done">Cancel</button></div>`
   if (ui.tab === 'check') return `<div class="note" data-key="note"><span>${count(rows.length, 'review')} with something to check</span><span class="grow"></span><button class="link" data-a="askAllDone">Mark all as done</button></div>`
   if (ui.tab === 'missed' && failed) return `<div class="note" data-key="note"><span>${count(failed, 'commit')} could still be reviewed</span><span class="grow"></span>${data.status?.unfinished ? '<button class="link" data-a="ignoreFailed" title="Stop warning about them. They stay in this list.">Ignore</button>' : ''}<button class="link" data-a="reviewFailed">Review ${failed === 1 ? 'it' : 'them'} now</button></div>`
   return ''
@@ -503,9 +503,11 @@ function popover() {
     const p = provider(name.slice('provider-'.length))
     if (!p) return ''
     const keys = p.keys.filter((k) => k !== 'claudeOAuthToken')
+    // A key of Cursor's is used before the account, so signing in changes nothing while there is one.
+    const ownKey = p.id === 'cursor' && p.hasSavedKey
     return box('menu', 'menu', `${p.version ? `<p>Version ${esc(p.version)}${p.newer ? `, ${esc(p.newer)} is ready` : ''}</p>` : ''}
-      ${p.installed && p.id !== 'openrouter' ? menuItem(`signIn:${p.id}`, 'refresh-cw', p.ready ? 'Sign in again' : 'Sign in') : ''}
-      ${keys.map((k) => menuItem(`useKey:${p.id}:${k}`, 'key-round', p.id === 'openrouter' ? 'Change the key' : 'Use a key instead')).join('')}
+      ${ownKey ? menuItem(`useAccount:${p.id}`, 'refresh-cw', 'Use your account instead') : p.installed && p.id !== 'openrouter' ? menuItem(`signIn:${p.id}`, 'refresh-cw', p.ready ? 'Sign in again' : 'Sign in') : ''}
+      ${keys.map((k) => menuItem(`useKey:${p.id}:${k}`, 'key-round', p.id === 'openrouter' || ownKey ? 'Change the key' : 'Use a key instead')).join('')}
       ${p.hasSavedKey ? menuItem(`dropKey:${p.id}`, 'trash-2', 'Remove what is saved') : ''}${menuItem('checkProviders', 'search', 'Check again')}`)
   }
   return modelPicker(box)
@@ -673,6 +675,11 @@ async function markDone(ids, done) {
   try { await ask({ do: 'done', ids, done }) } catch (error) { mark(!done); throw error }
 }
 
+async function forgetKeys(id) {
+  ui.pop = null
+  for (const name of provider(id).keys) await ask({ do: 'saveKey', provider: id, name, value: '' })
+}
+
 /** What is typed in a field is its own, so drawing it again does not empty it. */
 function emptySearch() {
   ui.search = ''
@@ -699,10 +706,10 @@ const ACTIONS = {
   clearSearch: () => { emptySearch()?.focus() },
   done: (id) => markDone([id], true),
   undone: (id) => markDone([id], false),
-  askAllDone: () => { ui.sure = true },
+  askAllDone: async () => { ui.sure = await ask({ do: 'openFindings' }) },
   notDone: () => {},
-  allDone: async () => {
-    const ids = await ask({ do: 'done', done: true })
+  allDone: async (_, ids) => {
+    await ask({ do: 'done', ids, done: true })
     reread()
     say(`${count(ids.length, 'finding')} marked as done`, async () => { await ask({ do: 'done', ids, done: false }); reread() })
   },
@@ -772,10 +779,11 @@ const ACTIONS = {
     if (ui.connect === form) ui.connect = null
     say(`${providerName(id)} is connected`)
   },
-  dropKey: async (id) => {
-    ui.pop = null
-    for (const name of provider(id).keys) await ask({ do: 'saveKey', provider: id, name, value: '' })
-    say(`What was saved for ${providerName(id)} has been removed`)
+  dropKey: async (id) => { await forgetKeys(id); say(`What was saved for ${providerName(id)} has been removed`) },
+  useAccount: async (id) => {
+    await forgetKeys(id)
+    if (!provider(id).ready) return ACTIONS.terminal(`signIn:${id}`)
+    return say(`${providerName(id)} uses your account now, and the saved key has been removed`)
   },
   checkProviders: async () => { ui.pop = null; await during('check', { do: 'checkProviders' }); say('Checked') },
   openKeyPage: () => ask({ do: 'openKeyPage' }),
@@ -811,9 +819,10 @@ function connect(id, key) {
 async function act(value) {
   const cut = value.indexOf(':')
   const name = cut < 0 ? value : value.slice(0, cut)
-  ui.sure = false
+  const { sure } = ui
+  ui.sure = null
   try {
-    const work = ACTIONS[name]?.(cut < 0 ? '' : value.slice(cut + 1))
+    const work = ACTIONS[name]?.(cut < 0 ? '' : value.slice(cut + 1), sure)
     draw()
     if (!(work instanceof Promise)) return
     await work

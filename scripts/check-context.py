@@ -111,6 +111,8 @@ with tempfile.TemporaryDirectory(prefix='ai-reviewer-context-') as temporary:
         + 'enum AIProvider: String { case codex }\n'
         + ''.join(declaration(start) for start in (
             'struct ChangedFile:', 'struct ReviewAgentProfile:', 'struct ReviewProfile:', 'struct ReviewContextRule:',
+            'enum AIReviewerError:', 'struct OpenRouterChatMessage:', 'struct OpenRouterChatResponse:', 'struct OpenRouterChatChoice:',
+            'struct OpenRouterAPIError:', 'func removing(', 'func openRouterAnswer(', 'func openRouterPreview(',
             'func runnableAgents(', 'func parsedFinding(', 'func requiredFindings(', 'struct RaisedFinding ',
             'func mergingRepeatedFindings(', 'func findingsDescribeTheSameThing(', 'enum ReviewScore ', 'func findingScore(', 'func reviewVerdict(',
         )) + '''
@@ -126,6 +128,18 @@ precondition(ids("src/modules/orders/public.ts").contains("workflow"))
 precondition(!ids("docs/architecture/example.md").contains("ui"))
 precondition(ids("other.ts", old: "app/routes/links.tsx").contains("ui"))
 print("Specialist routing passed")
+
+// An answer that was cut short is not one, however good its beginning looks. Nor is half a key left in the log.
+func response(_ reason: String) -> Data { Data("{\\"choices\\":[{\\"message\\":{\\"role\\":\\"assistant\\",\\"content\\":\\"[20|bug] a.ts:3 - small\\"}\\(reason)}]}".utf8) }
+for reason in ["", ",\\"finish_reason\\":\\"stop\\"", ",\\"finish_reason\\":null"] {
+    precondition((try? openRouterAnswer(in: response(reason))) == "[20|bug] a.ts:3 - small", reason)
+}
+for reason in ["length", "content_filter", "error"] {
+    precondition((try? openRouterAnswer(in: response(",\\"finish_reason\\":\\"\\(reason)\\""))) == nil, reason)
+}
+let shown = openRouterPreview(of: Data((String(repeating: "x", count: 3_990) + "sk-or-throwaway-key").utf8), without: "sk-or-throwaway-key")
+precondition(shown.count <= 4_000 && !shown.contains("sk-or"), String(shown.suffix(30)))
+print("Cut answers passed")
 
 // Findings: the whole 10-100 scale is kept, labelled by specialist, ordered by score; only 80 and up moves the verdict.
 func agent(_ id: String, _ category: String) -> ReviewAgentProfile {

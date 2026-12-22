@@ -343,14 +343,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 Result { try JSONEncoder().encode(builder.findings(key: key)) }
             }.map { String(decoding: $0, as: UTF8.self) }.get()
         case "done":
-            let done = request["done"] as? Bool ?? true
-            var keys = request["ids"] as? [String]
-            if keys == nil {
-                keys = await builder.perform { $0.openFindings() }
-            }
-            try builder.done.set(keys ?? [], done: done)
+            try builder.done.set(request["ids"] as? [String] ?? [], done: request["done"] as? Bool ?? true)
             await refreshOnce()
-            return keys
+            return nil
+        case "openFindings":
+            return await builder.perform { $0.openFindings() }
         case "copy":
             let (key, agent) = (text("key"), request["agent"] as? String)
             guard let copied = await builder.perform({ $0.copyText(key: key, agent: agent) }) else {

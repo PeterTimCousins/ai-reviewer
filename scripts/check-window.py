@@ -209,13 +209,27 @@ await click('To check');
 // One click only asks, and anything else that is clicked is a no.
 for (const no of [() => click('Cancel', '.note'), () => click('To check'), () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))]) {
   await click('Mark all as done');
+  await until(() => button('Cancel', '.note'), 'the question');
   check('asks first', /^All [0-9]+ findings[?]/.test(text('.note')) && all('.note .link').at(-1).textContent === 'Cancel', text('.note'));
   await no();
   await until(() => text('.note').includes('Mark all as done'), 'the question to go');
 }
 check('nothing was marked, and the review is still open', all('.row').length === 2 && all('.f').length === 1, text('.list'));
+// One that turns up while it is asked is not marked with the others.
+const ids = await bridge.postMessage({ do: 'openFindings' }), late = ids[0];
+await bridge.postMessage({ do: 'done', ids: [late], done: true });
+await click('Mark all as done');
+await until(() => text('.note').startsWith(`All ${ids.length - 1} finding`), 'the question about the others');
+await bridge.postMessage({ do: 'done', ids: [late], done: false });
+await click('Mark as done', '.note');
+await until(() => ui.toast, 'the others to be done');
+const left = await bridge.postMessage({ do: 'openFindings' });
+check('only what was asked about', left.length === 1 && left[0] === late, [ids, left]);
+await click('Undo', '.toast');
+await until(() => all('.row').length === 2, 'the others to be back');
 const link = button('Mark all as done').getBoundingClientRect();
 await click('Mark all as done');
+await until(() => button('Cancel', '.note'), 'the question');
 check('a second click anywhere on it lands on Cancel', [1, link.width / 2, link.width - 1].every((x) => document.elementFromPoint(link.left + x, link.top + link.height / 2)?.textContent === 'Cancel'), [link.left, button('Cancel', '.note').getBoundingClientRect().left]);
 await click('Mark as done', '.note');
 await until(() => text('.list').includes('Nothing left to check'), 'everything to be done');
@@ -889,6 +903,27 @@ await click('[data-a="pop:provider-claude"]');
 await click('Remove what is saved');
 await until(() => !data.providers.find((p) => p.id === 'claude').hasSavedKey, 'it to be removed');
 """)
+
+    # Cursor uses a saved key before the account, so signing in would change nothing until the key is gone.
+    agent = home / ".local/bin/agent"
+    agent.write_text("#!/bin/bash\necho 1.0.0\n")
+    agent.chmod(0o755)
+    (home / ".cursor").mkdir(exist_ok=True)
+    (home / ".cursor/auth.json").write_text(json.dumps({"accessToken": "pretend"}))
+    run("back to the account", """
+const cursor = () => data.providers.find((p) => p.id === 'cursor');
+goTo('providers');
+await act('useKey:cursor:cursorAPIKey');
+await type('#key', 'throwaway-key');
+await click('Save', '.connect');
+await until(() => cursor().sentence === 'Connected with a key', 'the key to be used');
+await click('[data-a="pop:provider-cursor"]');
+check('no sign-in that does nothing', !text('.pop').includes('Sign in again') && text('.pop').includes('Change the key'), text('.pop'));
+await click('Use your account instead');
+await until(() => cursor().sentence === 'Signed in with your Cursor account', 'the account to be used');
+await until(() => ui.toast?.text.startsWith('Cursor uses your account now'), 'it to say so');
+""")
+    agent.unlink()
     claude.unlink()
     path.write_text(json.dumps(before))
 
