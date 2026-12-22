@@ -233,6 +233,25 @@ goTo('agents');
 await until(() => $('.at'), 'the agents');
 check('the agents', scrolls('.page') === (window.innerHeight < 800) && right('.page .card') === right('.head .btn'), [scrolls('.page'), right('.page .card'), right('.head .btn')]);
 """, size=size)
+    # A branch that gets another name has it in the list too, without a new commit.
+    def rename():
+        for _ in range(300):
+            if "rename" in done.read_text():
+                break
+            time.sleep(0.05)
+        git("branch", "-m", "main", "renamed")
+
+    renaming = threading.Thread(target=rename, daemon=True)
+    renaming.start()
+    run("a renamed branch", """
+check('before', data.reviews[0].branch === 'main', data.reviews[0].branch);
+await bridge.postMessage({ do: 'done', ids: ['rename'], done: true });
+for (let n = 0; n < 160 && data.reviews[0].branch === 'main'; n++) { await new Promise((r) => setTimeout(r, 50)); await bridge.postMessage({ do: 'done', ids: [], done: true }) }
+check('after', data.reviews[0].branch === 'renamed', data.reviews[0].branch);
+""")
+    renaming.join(5)
+    git("branch", "-m", "renamed", "main")
+    done.write_text(json.dumps({"since": stamp(timedelta(minutes=2)), "done": []}))
     # In a small window the review covers the list, so there is a way back, and searching goes back by itself.
     run("small window", """
 await click('.row');
@@ -646,6 +665,16 @@ check('the others stay', !others(first).length, [was, models()]);
 await bridge.postMessage({ do: 'setModel', agent: second, choice: { provider: 'codex', model: 'gpt-6-sol' } });
 await until(() => models()[second] === 'gpt-6-sol', 'its own model');
 check('and still', !others(first, second).length, [was, models()]);
+""")
+    path.write_text(json.dumps(fresh))
+    run("back from another provider", """
+const agent = () => data.agents.list.find((a) => a.id === 'bug');
+check('from the profile', agent().ownModel, agent());
+await bridge.postMessage({ do: 'setModel', agent: 'bug', choice: { provider: 'claude', model: 'claude-opus-5-6' } });
+await until(() => agent().model.provider === 'claude', 'the other provider');
+await bridge.postMessage({ do: 'setModel', agent: 'bug', choice: null });
+await until(() => agent().model.provider === 'codex', 'it to come back');
+check('the same as the others', !agent().ownModel, agent());
 """)
     path.write_text(json.dumps(before))
 

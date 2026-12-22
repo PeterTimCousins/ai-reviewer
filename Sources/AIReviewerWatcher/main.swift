@@ -5942,7 +5942,7 @@ func reviewHistoryCacheSignature(
     queuedCommits: Set<String>
 ) -> String {
     let targetSignature = targets
-        .map { "\($0.path):\($0.head)" }
+        .map { "\($0.path):\($0.head):\($0.branch ?? "")" }
         .sorted()
         .joined(separator: "\u{1E}")
     let attributes = try? FileManager.default.attributesOfItem(atPath: stateURL(config: config).path)
