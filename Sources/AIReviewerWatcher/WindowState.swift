@@ -293,6 +293,9 @@ final class WindowStateBuilder: @unchecked Sendable {
         let problems = Dictionary(
             snapshot.problems.compactMap { problem in problem.sha.map { ($0, problem) } }, uniquingKeysWith: { first, _ in first }
         )
+        // Not from the problems: one that is ignored is no longer among them, and is still tried again.
+        let failures = (try? ledgerIndexes(config: config))?.failedByCommit ?? [:]
+        let inUse = config.enginesInUse()
         let iso = ISO8601DateFormatter()
         let baseline = (try? loadState(config: config))?.ignoreCommitsBefore.flatMap(reviewDate) ?? .distantPast
         return items(config: config, input: input, targets: targets).map { item in
@@ -323,10 +326,15 @@ final class WindowStateBuilder: @unchecked Sendable {
             case .failed:
                 review.state = .failed
                 let problem = problems[item.sha]
+                let failure = failures[item.sha]
                 let kind = problem?.kind ?? diagnoseReviewerError(item.detail, sha: item.sha).kind
-                review.reason = plainProblem(kind, engine: problem?.engine, message: item.detail)
+                review.reason = plainProblem(kind, engine: problem?.engine ?? failure?.engine, message: item.detail)
                 review.error = String(item.detail.prefix(4_000))
-                review.retryAt = problem?.retryAt.map(iso.string(from:))
+                if let failure, case .at(let date) = retryDecision(
+                    failure, retryAfterSeconds: config.failedReviewRetrySeconds, inUse: inUse
+                ) {
+                    review.retryAt = iso.string(from: date)
+                }
                 review.agents = (item.execution ?? [:]).keys.sorted()
             case .completed:
                 let findings = report(of: item)

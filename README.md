@@ -199,7 +199,7 @@ The first word and the exit code say which of four things happened:
 
 | Outcome | Exit | Meaning | What to do |
 | --- | --- | --- | --- |
-| `finished` | 0 | Every review has a result: `completed` with a verdict, or `skipped` (`[skip-review]`, a merge commit, a diff over the limit). It does not mean the review passed. | Read the verdict and the findings. |
+| `finished` | 0 | Every review has a result: `completed` with a verdict, or `skipped` (`[skip-review]`, a merge commit, a diff over the limit, nothing in it for any agent). It does not mean the review passed. | Read the verdict and the findings. |
 | `failed` | 10 | A review ended without a report, and the reviewer is otherwise working. | Run the `reviews rerun <commit> --wait` command given on the `next:` line. |
 | `blocked` | 20 | The reviewer cannot review: the watcher is stopped, or reviews are failing for a reason that affects all of them (signed out, plan limit, three failures in a row). | Stop waiting and tell the user. |
 | `timeout` | 30 | Still running, or not started yet, when `--timeout` ran out. Not a failure. | Run the same command again. |
@@ -614,7 +614,7 @@ worktree and reviews, oldest first, the ones that have no result yet. That
 includes commits made while the reviewer was not running. Checking carries on
 while reviews run. Merge commits and commits whose message contains
 `[skip-review]` or `[no-review]` are recorded as skipped, as are commits over the
-diff limit. On the very first run only the current HEAD onwards is reviewed;
+diff limit and commits that no agent looks at. On the very first run only the current HEAD onwards is reviewed;
 `reviewCurrentHeadOnStartup` starts with the whole `sweepDepth` instead.
 
 A commit has one result, whichever worktree it is found in. If its worktree is

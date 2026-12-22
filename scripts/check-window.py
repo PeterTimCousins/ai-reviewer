@@ -243,6 +243,29 @@ await until(() => text('.one').includes('The report is no longer on this Mac') &
 """)
     (home / "aside.md").rename(report)
 
+    # Narrowed down to one agent, then reviewed again: what the others found is never hidden behind "Nothing found".
+    run("an agent that finds nothing the next time", """
+await act('open:' + data.reviews[0].key);
+await until(() => all('.f').length === 2, 'the findings');
+await act('agent:security');
+await until(() => all('.f').length === 1, 'one agent');
+const now = details.get(ui.open);
+now.findings = now.findings.filter((f) => !f.agents.includes('security'));
+draw();
+check('all of it is shown', all('.f').length === 1 && text('.f h4') === 'Refunds are paid twice.' && ui.agent === null && !text('.one').includes('Nothing found'), text('.one'));
+""")
+
+    # Ignoring a failure hides the warning. The review is still tried again, and still says so.
+    run("an ignored failure", """
+await act('open:' + data.reviews.find((r) => r.state === 'failed').key);
+const said = text('.one');
+check('tried again', said.includes('It is tried again by itself'), said);
+await bridge.postMessage({ do: 'ignoreFailed' });
+await until(() => !data.status.problem, 'the warning to go');
+check('still says so', text('.one') === said, text('.one'));
+""")
+    (support / "activity.json").unlink()
+
     # A report that is replaced, deleted or put back while it is open is shown as it is, also with as many findings.
     report = home / f"{shas['Newest commit'][:9]}.md"
     original = report.read_text()
@@ -392,6 +415,15 @@ check('its own', security().ownModel && data.agents.list.filter((a) => a.ownMode
 await click('[data-a="pop:agent-security"]');
 await click('Use the same', '.pop');
 await until(() => !security().ownModel, 'it to follow the others');
+// Chosen on purpose, the same model is its own too, so it stays when the others move on.
+await act('shut');
+await click('[data-a="edit:security"].name');
+await click('Its own', '.side');
+await click('Save', '.side footer');
+await until(() => !ui.over && security().ownModel, 'its own, though it is the same');
+await bridge.postMessage({ do: 'setModel', agent: null, choice: { provider: 'claude', model: 'claude-opus-5-6', effort: 'medium' } });
+await until(() => data.agents.standard.provider === 'claude', 'the others to move on');
+check('it stays', security().model.provider === 'codex' && security().ownModel, security());
 """)
     path.write_text(before)
 

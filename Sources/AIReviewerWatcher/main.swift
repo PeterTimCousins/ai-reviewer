@@ -4049,8 +4049,19 @@ func copyCodexAuthMaterial(from sourcePath: String, to destinationURL: URL) thro
     }
 }
 
+/// The account's sign-in for one run. A key that was saved beside it stays behind.
 func copyCursorAuthMaterial(from sourcePath: String, to destinationURL: URL) throws {
-    try copyFiles(["auth.json", "cli-config.json", "agent-cli-state.json"], from: sourcePath, to: destinationURL)
+    try copyFiles(["cli-config.json", "agent-cli-state.json"], from: sourcePath, to: destinationURL)
+    let source = URL(fileURLWithPath: expandedPath(sourcePath)).appendingPathComponent("auth.json")
+    guard let data = try? Data(contentsOf: source),
+          let saved = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+        return
+    }
+    let signIn = try JSONSerialization.data(withJSONObject: saved.filter { ["accessToken", "refreshToken"].contains($0.key) })
+    let copy = destinationURL.appendingPathComponent("auth.json").path
+    guard FileManager.default.createFile(atPath: copy, contents: signIn, attributes: [.posixPermissions: 0o600]) else {
+        throw AIReviewerError.unableToWrite(copy)
+    }
 }
 
 private func copyFiles(_ names: [String], from sourcePath: String, to destinationURL: URL) throws {
@@ -4090,7 +4101,7 @@ func cursorAuthMaterialExists(at path: String) -> Bool {
         let values = values as? [String: Any] ?? [:]
         return names.contains { (values[$0] as? String)?.isEmpty == false }
     }
-    return holds(["accessToken", "refreshToken", "apiKey"], saved("auth.json"))
+    return holds(["accessToken", "refreshToken"], saved("auth.json"))
         || holds(["authId", "userId", "email"], saved("cli-config.json")["authInfo"])
 }
 
@@ -4457,9 +4468,11 @@ func runCursorExecution(
     try FileManager.default.createDirectory(at: homeURL, withIntermediateDirectories: true)
     try FileManager.default.createDirectory(at: tmpURL, withIntermediateDirectories: true)
     try FileManager.default.createDirectory(at: outputURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-    try copyCursorAuthMaterial(from: sourceCursorHomePath, to: runCursorHomeURL)
     if usesAPIKeyAuth {
+        // The key is all it needs, so nothing of the account goes with it.
         try prepareCursorRuntimeHome(homeURL: homeURL, cursorHomeURL: runCursorHomeURL)
+    } else {
+        try copyCursorAuthMaterial(from: sourceCursorHomePath, to: runCursorHomeURL)
     }
 
     let logHandle = try engineOutputFile(logURL)
@@ -5366,11 +5379,14 @@ func runReviewProfile(
     let changedFiles = try loadBundleChangedFiles(bundleURL: bundleURL)
     let agents = runnableAgents(profile: profile, changedFiles: changedFiles, diffText: diffText)
 
-    if changedFiles.isEmpty {
-        record([:])
-        let manifest = try loadBundleManifest(bundleURL: bundleURL)
-        try writeData(Data(profileReviewText(manifest: manifest, profile: profile, agents: [], findings: []).utf8), to: outputURL)
-        return outputURL
+    // A commit that nobody reads has not been reviewed, so it never gets a verdict.
+    guard !changedFiles.isEmpty else {
+        throw AIReviewerError.permanentReviewSkip("It changes no files that are reviewed.")
+    }
+    guard !agents.isEmpty else {
+        throw AIReviewerError.permanentReviewSkip(
+            profile.agents.contains(where: \.isOn) ? "No agent looks at the files it changes." : "Every agent was turned off."
+        )
     }
 
     let ids = Set(agents.map(\.id))

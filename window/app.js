@@ -530,7 +530,7 @@ async function chooseModel(choice) {
     return draw()
   }
   // Shown at once; the app sends the real state back in a moment.
-  if (agent) Object.assign(agent, { model: choice })
+  if (agent) Object.assign(agent, { model: choice, ownModel: true })
   else data.agents.standard = choice
   draw()
   await ask({ do: 'setModel', agent: agent?.id ?? null, choice })
@@ -583,7 +583,14 @@ function patchChildren(old, next) {
 const root = document.getElementById('root')
 const PANELS = { settings: settingsPanel, status: statusPanel, agent: editorPanel, shared: sharedPanel }
 
+/** A review that was done again may have nothing from the agent it was narrowed down to. Then all of it is shown. */
+function checkFilter() {
+  const findings = details.get(ui.open)?.findings
+  if (ui.agent && findings && !findings.some((f) => raisedBy(f).includes(ui.agent))) ui.agent = null
+}
+
 function draw() {
+  checkFilter()
   const next = document.createElement('div')
   const covered = ui.over ? 'inert' : ''
   next.innerHTML = `<div class="app" ${covered}>${rail()}<main class="work">${ui.page === 'agents' ? agentsPage() : reviewsPage()}</main></div>

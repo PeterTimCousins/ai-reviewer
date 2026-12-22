@@ -135,7 +135,7 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-models-") as temporary:
     # Cursor's own settings are there without a sign-in too.
     cursor_home = home / ".cursor"
     cursor_home.mkdir(exist_ok=True)
-    for name, content in (("auth.json", '{"version": 1}'), ("auth.json", '{"accessToken": ""}'), ("cli-config.json", '{"version": 1, "authInfo": {}}')):
+    for name, content in (("auth.json", '{"version": 1}'), ("auth.json", '{"accessToken": ""}'), ("auth.json", '{"apiKey": "check-key"}'), ("cli-config.json", '{"version": 1, "authInfo": {}}')):
         (cursor_home / name).write_text(content)
         run("list", "cursor")
         assert not calls.exists(), f"{name} {content} is not a sign-in"

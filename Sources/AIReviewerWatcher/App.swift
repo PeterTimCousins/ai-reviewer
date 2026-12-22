@@ -390,7 +390,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             let agent = request["agent"] as? String
             try await change { config in
                 if let agent {
-                    config.setModel(chosen == config.standardChoice ? nil : chosen, forAgent: agent)
+                    config.setModel(chosen, forAgent: agent)
                 } else if let chosen {
                     config.setModelForEveryAgent(chosen)
                 }
@@ -412,7 +412,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                     changingWhen: request["changingWhen"] as? Bool ?? false, folders: request["folders"] as? [String]
                 )
                 if request["changingModel"] as? Bool == true {
-                    config.setModel(chosen == config.standardChoice ? nil : chosen, forAgent: saved)
+                    config.setModel(chosen, forAgent: saved)
                 }
             }
             return saved
@@ -1094,13 +1094,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         image.isTemplate = false
         return image
-    }
-}
-
-private extension AppConfig {
-    /// What every agent without a model of its own runs on.
-    var standardChoice: ModelChoice? {
-        (try? loadReviewProfile(config: self)).map { modelChoice(for: nil, in: $0) }
     }
 }
 

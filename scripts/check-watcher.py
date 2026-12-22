@@ -414,11 +414,63 @@ def outage_with_docs_commits(home):
         (s.repo / "docs/x.md").write_text(str(number))
         s.git("add", "docs")
         s.git("commit", "-q", "-m", "docs")
-        s.reviewed(s.git("rev-parse", "HEAD"), 8)
+        docs = s.git("rev-parse", "HEAD")
+        s.until("the docs commit to be skipped", lambda: s.of("skipped", docs), 8)
         assert s.of("failed", blocked)[0]["attempts"] == 1 and s.activity()["health"] == "blocked", s.of("failed", blocked)
         time.sleep(1)
     s.mode("ok")
     s.reviewed(blocked, 8)
+
+
+def commit_nobody_reads(home):
+    """No agent, no verdict: such a commit is skipped with the reason, never passed."""
+    folder = {"alwaysRun": False, "runIfPathPrefixes": ["server/"]}
+    s = Setup(home, instructionSet={"agents": {agent: {"enabled": False} for agent in ("one", "two", "three")}})
+    config = json.loads(s.config_path.read_text())
+
+    def skipped(sha, reason):
+        s.until("it to be skipped", lambda: s.of("skipped", sha))
+        assert reason in s.of("skipped", sha)[0]["reason"] and not s.of("reviewed", sha) and not s.calls(sha), s.state()
+
+    first = s.commit("a")
+    s.start()
+    skipped(first, "Every agent was turned off")
+    profile = json.loads((s.home / "profile.json").read_text())
+    for agent in profile["agents"]:
+        agent.update(folder)
+    (s.home / "profile.json").write_text(json.dumps(profile))
+    s.config_path.write_text(json.dumps({**config, "instructionSet": None}))
+    time.sleep(1.5)
+    skipped(s.commit("b"), "No agent looks at the files")
+    (s.repo / "server").mkdir()
+    (s.repo / "server/x.ts").write_text("x")
+    s.reviewed(s.commit("c"))
+
+
+def cursor_sign_in(home):
+    """Cursor gets the account's sign-in or the key, never both, and never a key that lies beside the sign-in."""
+    s = Setup(home, aiProvider="cursor", cursorHome=str(Path(home).resolve() / "cursor-account"))
+    account = s.home / "cursor-account"
+    account.mkdir()
+    (account / "auth.json").write_text(json.dumps({"accessToken": "account", "refreshToken": "again", "apiKey": "key-throwaway"}))
+    (account / "cli-config.json").write_text(json.dumps({"authInfo": {"email": "someone"}}))
+    cursor = s.home / ".local/bin/agent"
+    cursor.write_text(
+        "#!/bin/bash\ncd \"$CURSOR_HOME\" || exit 1\nshopt -s nullglob dotglob\nfiles=(*)\n"
+        "if grep -rq key-throwaway .; then echo 'the saved key came along' >&2; exit 1; fi\n"
+        "if [ -n \"$CURSOR_API_KEY\" ]; then\n  [ ${#files[@]} = 0 ] || { echo \"came along: ${files[*]}\" >&2; exit 1; }\n"
+        "elif ! grep -q account auth.json || [ \"$(stat -f %Lp auth.json)\" != 600 ]; then echo 'no sign-in' >&2; exit 1; fi\n"
+        "echo NO_ISSUES\n"
+    )
+    cursor.chmod(0o755)
+    first = s.commit("a")
+    s.start()
+    s.reviewed(first)
+    s.stop()
+    s.environment["CURSOR_API_KEY"] = "pretend"
+    second = s.commit("b")
+    s.start()
+    s.reviewed(second)
 
 
 def what_the_model_says(home):
@@ -503,6 +555,7 @@ def damaged_worktree(home):
 
 scenarios = [
     waiting_commit_whose_branch_moves, result_that_cannot_be_saved, outage_with_docs_commits, what_the_model_says,
+    commit_nobody_reads, cursor_sign_in,
     interrupted_command, helper_that_will_not_stop, renamed_branch, damaged_worktree,
     incomplete_review, unusable_answer, engine_quits_early, engine_hangs, usage_limit, moved_to_another_engine, agents_on_two_engines, shared_commit,
     stopped_midway, removed_worktree, commits_during_a_review, quiet_when_idle,
