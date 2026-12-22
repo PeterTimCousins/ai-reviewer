@@ -27,6 +27,7 @@ const button = (text, within = '') => all(within + ' button').find((b) => b.inne
 const click = async (what, within) => { const b = await until(() => what.startsWith('[') || what.startsWith('.') ? $(what) : button(what, within), 'the button ' + what); b.click(); };
 const type = async (selector, text) => { const box = await until(() => $(selector), selector); box.focus(); box.value = text; box.dispatchEvent(new Event('input', { bubbles: true })) };
 const text = (selector) => $(selector)?.innerText ?? '';
+document.head.insertAdjacentHTML('beforeend', '<style>* { animation: none !important; transition: none !important }</style>');
 await until(() => data.status && data.reviews && all('.row, .blank').length, 'the first reviews');
 """
 
@@ -221,6 +222,17 @@ await act('open:done0');
 const tabs = $('.split .tabs'), last = all('.split .tab').at(-1).getBoundingClientRect();
 check('fits', tabs.scrollWidth <= tabs.clientWidth && last.right <= $('.list').getBoundingClientRect().right - 4 && text('.tab.on') === 'All' && all('.tab')[1].innerText === 'To check60', [tabs.scrollWidth, tabs.clientWidth, all('.tab').map((t) => t.innerText)]);
 """, size=size)
+    # The cards line up with what is above them, whether or not there is so much that it scrolls.
+    for size in ("1290x1100", "1290x500"):
+        run(f"alignment at {size}", """
+const right = (s) => Math.round($(s).getBoundingClientRect().right), scrolls = (s) => $(s).scrollHeight > $(s).clientHeight;
+await act('open:' + data.reviews.find((r) => r.subject.startsWith('<img')).key);
+await until(() => all('.f').length === 1, 'the finding');
+check('a review', right('.f') === right('.one') - 21 && right('.facts .btn') === right('.f'), [right('.f'), right('.one'), right('.facts .btn')]);
+goTo('agents');
+await until(() => $('.at'), 'the agents');
+check('the agents', scrolls('.page') === (window.innerHeight < 800) && right('.page .card') === right('.head .btn'), [scrolls('.page'), right('.page .card'), right('.head .btn')]);
+""", size=size)
     # In a small window the review covers the list, so there is a way back, and searching goes back by itself.
     run("small window", """
 await click('.row');
@@ -354,7 +366,6 @@ const readable = (where) => {
     if (ratio < 4.5) check(where + ' is hard to read', false, [element.innerText.slice(0, 40), Math.round(ratio * 10) / 10]);
   }
 };
-document.head.insertAdjacentHTML('beforeend', '<style>* { animation: none !important; transition: none !important }</style>');
 const places = [['a review', ''], ['agents', 'page:agents'], ['status', 'status'], ['providers', 'set:providers'], ['project', 'set:project']];
 show({ status: { ...status, problem: { title: 'Something stopped', detail: 'What to do', stops: true, actions: [{ label: 'Fix it', action: 'x', value: '' }] } } });
 for (const [name, action] of places) {
@@ -559,6 +570,24 @@ await click('Save', '.side footer');
 await until(() => !ui.over, 'it to be saved');
 """)
     assert "sual model" not in path.read_text() and "Default model" not in path.read_text(), path.read_text()
+    path.write_text(json.dumps(before))
+
+    # The profile can give agents models of their own. Choosing one agent's model leaves the others as they were.
+    fresh = saved()
+    fresh.update(aiProvider="codex", codexModel="gpt-6.3-astra", reviewProfilePath=str(root / "scripts/fixtures/routed-review.json"), instructionSet=None)
+    path.write_text(json.dumps(fresh))
+    run("models from the profile", """
+goTo('agents');
+const models = () => Object.fromEntries(data.agents.list.map((a) => [a.id, a.model.model]));
+const was = models(), [first, second] = data.agents.list.filter((a) => a.ownModel).map((a) => a.id);
+const others = (...changed) => Object.keys(was).filter((id) => !changed.includes(id) && models()[id] !== was[id]);
+await bridge.postMessage({ do: 'setModel', agent: first, choice: null });
+await until(() => !data.agents.list.find((a) => a.id === first).ownModel, 'it to follow the others');
+check('the others stay', !others(first).length, [was, models()]);
+await bridge.postMessage({ do: 'setModel', agent: second, choice: { provider: 'codex', model: 'gpt-6-sol' } });
+await until(() => models()[second] === 'gpt-6-sol', 'its own model');
+check('and still', !others(first, second).length, [was, models()]);
+""")
     path.write_text(json.dumps(before))
 
     # Somebody who signs in again is not told for another quarter of an hour that nobody is signed in.

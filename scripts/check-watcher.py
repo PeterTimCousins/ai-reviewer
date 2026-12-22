@@ -361,7 +361,15 @@ def quiet_when_idle(home):
 
 def waiting_commit_whose_branch_moves(home):
     """A commit that is waiting its turn is still reviewed when its worktree switches branch or is removed."""
-    s = Setup(home, watchAllWorktrees=True)
+    move_what_is_waiting(Setup(home, watchAllWorktrees=True))
+
+
+def waiting_commit_after_a_restart(home):
+    """And so it is when AI Reviewer was not running while that happened."""
+    move_what_is_waiting(Setup(home, watchAllWorktrees=True), restart=True)
+
+
+def move_what_is_waiting(s, restart=False):
     base = s.commit("base")
     s.start()
     s.reviewed(base)
@@ -373,10 +381,14 @@ def waiting_commit_whose_branch_moves(home):
     s.until("the first review", lambda: s.calls(first)["two"] == 1)
     switched, removed, amended = s.commit("b", cwd=sides[0]), s.commit("c", cwd=sides[1]), s.commit("d")
     s.until("all three to be noticed", lambda: len(s.state().get("owed") or []) >= 4, 5)
+    if restart:
+        s.stop()
     s.git("commit", "-q", "--amend", "-m", "feat: amended")
     s.git("checkout", "-q", "--detach", base, cwd=sides[0])
     s.git("worktree", "remove", "--force", str(sides[1]))
     s.mode("ok", "two")
+    if restart:
+        s.start()
     for sha in (switched, removed, s.git("rev-parse", "HEAD")):
         s.reviewed(sha)
     s.until("the replaced commit to be let go", lambda: s.of("skipped", amended))
@@ -554,7 +566,7 @@ def damaged_worktree(home):
 
 
 scenarios = [
-    waiting_commit_whose_branch_moves, result_that_cannot_be_saved, outage_with_docs_commits, what_the_model_says,
+    waiting_commit_whose_branch_moves, waiting_commit_after_a_restart, result_that_cannot_be_saved, outage_with_docs_commits, what_the_model_says,
     commit_nobody_reads, cursor_sign_in,
     interrupted_command, helper_that_will_not_stop, renamed_branch, damaged_worktree,
     incomplete_review, unusable_answer, engine_quits_early, engine_hangs, usage_limit, moved_to_another_engine, agents_on_two_engines, shared_commit,

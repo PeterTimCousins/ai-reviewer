@@ -465,11 +465,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             try await Task.detached { () throws in
                 try value.isEmpty ? deleteStoredSecret(secret) : storeSecret(value, as: secret)
             }.value
-            savedConfig = nil
-            if !value.isEmpty {
-                startAgain(provider)
-            }
-            await checkHealthOnce(includeLatest: false)
+            await keyChanged(provider, saved: !value.isEmpty)
             return nil
         case "checkProviders":
             await checkHealthOnce(includeLatest: true, force: true)
@@ -629,6 +625,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             watcher.checkNow()
         }
         refresh()
+    }
+
+    private func keyChanged(_ provider: AIProvider, saved: Bool) async {
+        savedConfig = nil
+        if saved {
+            startAgain(provider)
+        }
+        await checkHealthOnce(includeLatest: false)
     }
 
     /// What is on this Mac first, then the newest published versions. Those are asked for every half hour at most,
@@ -928,6 +932,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             useSettingsIfFixed()
             applyActivationPolicy()
             refresh()
+        case "key-saved", "key-removed":
+            if let provider = AIProvider.allCases.first(where: { windowProviderKeys($0).contains { $0.rawValue == value } }) {
+                Task {
+                    await keyChanged(provider, saved: action == "key-saved")
+                }
+            }
         case "watcher-start":
             beginWatching()
         case "watcher-stop":

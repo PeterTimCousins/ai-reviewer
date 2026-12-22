@@ -79,6 +79,7 @@ extension AppConfig {
     /// Gives one agent a model of its own, or with nil the same one as the others.
     mutating func setModel(_ choice: ModelChoice?, forAgent id: String) {
         let engine = (choice?.provider ?? resolvedAIProvider).rawValue
+        let fromProfile = instructionSet?.engineModels?[engine] == nil ? modelsFromProfile(for: choice?.provider ?? resolvedAIProvider) : [:]
         if let before = instructionSet?.agents?[id]?.provider, before != engine {
             instructionSet?.engineModels?[before]?.agents?[id] = nil
             instructionSet?.engineModels?[before]?.agentReasoningEfforts?[id] = nil
@@ -89,16 +90,27 @@ extension AppConfig {
             agent.providerModels?[engine] = nil
         }
         editInstructions { instructions in
-            guard choice != nil || instructions.engineModels?[engine] != nil else {
+            guard choice != nil || instructions.engineModels?[engine] != nil || fromProfile[id] != nil else {
                 return
             }
             var selection = instructions.engineModels?[engine] ?? InstructionSetEngineModelSelection()
-            selection.agents = selection.agents ?? [:]
+            selection.agents = selection.agents ?? fromProfile
             selection.agents?[id] = choice?.model
             selection.agentReasoningEfforts = selection.agentReasoningEfforts ?? [:]
             selection.agentReasoningEfforts?[id] = choice?.effort
             instructions.engineModels = instructions.engineModels ?? [:]
             instructions.engineModels?[engine] = selection
+        }
+    }
+
+    /// The models the profile gives to agents. They no longer count once anything is chosen for that provider here,
+    /// so the first choice takes them along. Otherwise changing one agent would change the others too.
+    private func modelsFromProfile(for provider: AIProvider) -> [String: String] {
+        let agents = (try? loadReviewProfile(config: self))?.agents ?? []
+        return agents.reduce(into: [:]) { models, agent in
+            if (agent.ownProvider ?? resolvedAIProvider) == provider {
+                models[agent.id] = compatibleModel(agent.model, for: provider)
+            }
         }
     }
 

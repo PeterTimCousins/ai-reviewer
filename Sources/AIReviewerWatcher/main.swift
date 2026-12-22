@@ -1080,6 +1080,7 @@ struct ReviewState: Codable, Sendable {
         reviewed = try container.decodeIfPresent([String: ReviewRecord].self, forKey: .reviewed) ?? [:]
         failed = try container.decodeIfPresent([String: ReviewFailureRecord].self, forKey: .failed) ?? [:]
         ignoreCommitsBefore = try container.decodeIfPresent(String.self, forKey: .ignoreCommitsBefore)
+        owed = try container.decodeIfPresent([String].self, forKey: .owed)
     }
 
     static func empty() -> ReviewState {
@@ -3197,7 +3198,7 @@ func runConfigCLI(configPath: String, arguments: [String]) throws {
                 )
             }
             try storeSecret(readSecretFromStandardInput(named: secret.rawValue), as: secret)
-            try postAppCommand(action: "reload-config", launchIfNeeded: false)
+            try postAppCommand(action: "key-saved", value: secret.rawValue, launchIfNeeded: false)
             print("Saved \(secret.rawValue) in the macOS keychain")
             return
         }
@@ -3214,7 +3215,7 @@ func runConfigCLI(configPath: String, arguments: [String]) throws {
         if let secret {
             try deleteStoredSecret(secret)
             guard object[secret.rawValue] != nil else {
-                try postAppCommand(action: "reload-config", launchIfNeeded: false)
+                try postAppCommand(action: "key-removed", value: secret.rawValue, launchIfNeeded: false)
                 print("Removed \(secret.rawValue) from the macOS keychain")
                 return
             }

@@ -92,6 +92,7 @@ svg.i { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-widt
 .note { display: flex; gap: 12px; padding: 9px 16px; border-bottom: 1px solid var(--line); flex: none }
 .scroll { overflow: auto; flex: 1; min-height: 0; padding-bottom: 8px; display: flex; flex-direction: column }
 .scroll > * { flex: none }
+.one .scroll { scrollbar-gutter: stable }
 .day { padding: 16px 16px 6px; position: sticky; top: 0; background: var(--card); z-index: 1 }
 .row { display: grid; grid-template-columns: 20px minmax(0, 1fr) 150px 200px 44px; align-items: center; gap: 14px; width: calc(100% - 12px); margin: 0 6px; padding: 0 10px; height: 46px; border-radius: 8px; scroll-margin-top: 48px }
 .row:hover { background: var(--soft) }
@@ -183,7 +184,7 @@ code { font: 12.5px ui-monospace, Menlo, monospace; background: var(--sec); padd
 .prog i { display: block; height: 100%; background: var(--ring); transition: width .5s }
 
 /* Agents */
-.page { flex: 1; overflow: auto; padding: 0 calc(20px - var(--bar, 0px)) 24px 20px; display: flex; flex-direction: column; gap: 16px }
+.page { flex: 1; overflow: auto; scrollbar-gutter: stable; padding: 0 calc(20px - var(--bar, 0px)) 24px 20px; display: flex; flex-direction: column; gap: 16px }
 .page > * { flex: none }
 .model { display: flex; align-items: center; gap: 14px; padding: 16px 20px }
 .model .big { width: 38px; height: 38px; border-radius: 10px; background: var(--soft); display: grid; place-items: center; flex: none }
