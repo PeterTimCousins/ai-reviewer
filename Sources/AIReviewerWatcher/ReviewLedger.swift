@@ -326,10 +326,14 @@ func pendingReviews(config: AppConfig, targets: [WorktreeTarget], now: Date = Da
                 guard fields.count == 4 else {
                     continue
                 }
-                if let baseline, let committed = isoDate(fields[2]), committed < baseline {
+                // One that was tried was wanted, whatever its age and message, so it is tried again.
+                let isRetry = index.failedByCommit[fields[0]] != nil
+                if !isRetry, let baseline, let committed = isoDate(fields[2]), committed < baseline {
                     continue
                 }
-                if fields[1].split(separator: " ").count > 1 {
+                if isRetry {
+                    pending.tasks.append(PendingReviewTask(config: targetConfig, commit: fields[0]))
+                } else if fields[1].split(separator: " ").count > 1 {
                     skip(fields[0], config: targetConfig, reason: "merge commit")
                 } else if asksToSkipReview(fields[3]) {
                     skip(fields[0], config: targetConfig, reason: "commit message bypass marker")

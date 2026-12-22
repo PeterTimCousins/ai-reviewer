@@ -302,6 +302,7 @@ await until(() => text('.one').includes('An old problem'), 'the second copy');
 await bridge.postMessage({ do: 'done', ids: ['first'], done: true });
 for (let n = 0; n < 40 && text('.one').includes('An old problem'); n++) { await new Promise((r) => setTimeout(r, 50)); await bridge.postMessage({ do: 'done', ids: [], done: true }) }
 check('the first copy again', text('.one').includes('Nothing found') && result(clean()) === 'Nothing found', text('.one'));
+check('opens the same one', (await bridge.postMessage({ do: 'openReport', key: ui.open })).endsWith(clean().short.slice(0, 9) + '.md'));
 """)
     returning.join(5)
     (home / "state.json").write_text(whole)
@@ -332,6 +333,20 @@ await until(() => all('.row').length === 8, 'the rows');
     path.write_text(before)
     git("branch", "-D", "side")
     (home / "state.json").write_text(whole)
+
+    # Done is about one review. When the commit is reviewed again and it is still there, it is raised again.
+    run("done", """
+await act('open:' + data.reviews[0].key);
+await until(() => all('.f').length === 2, 'the findings');
+await click('Done', '.f');
+await until(() => data.reviews[0].must === 0, 'it to be done');
+""")
+    again = json.loads((home / "state.json").read_text())
+    again["reviewed"][f"main:{shas['Newest commit']}"]["reviewedAt"] = stamp(timedelta(seconds=30))
+    (home / "state.json").write_text(json.dumps(again))
+    run("reviewed again", "check('raised again', data.reviews[0].must === 1, data.reviews[0]);")
+    (home / "state.json").write_text(whole)
+    done.write_text(json.dumps({"since": stamp(timedelta(minutes=2)), "done": []}))
 
     # Narrowed down to one agent, then reviewed again: what the others found is never hidden behind "Nothing found".
     run("an agent that finds nothing the next time", """

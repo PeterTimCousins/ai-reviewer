@@ -1162,6 +1162,8 @@ struct ManualReviewRequest: Sendable {
     let shortSha: String
     let worktreePath: String
     let ledgerKey: String
+    /// The settings when it was asked for. Newer ones are used unless they are for another project by then.
+    let config: AppConfig
     var command: ReviewCommand?
     var prepared: PreparedReview?
 }
@@ -2834,8 +2836,8 @@ struct ReviewArtifactInfo {
 }
 
 func reviewArtifactInfo(for item: ReviewHistoryItem) -> ReviewArtifactInfo {
-    var candidates: [(path: String, source: String)] = []
-    if let path = item.reviewPath {
+    var candidates = item.reportPaths.enumerated().map { (path: $1, source: $0 == 0 ? "copied" : "cached") }
+    if candidates.isEmpty, let path = item.reviewPath {
         candidates.append((path, path == item.localReviewPath ? "cached" : "copied"))
     }
     if let localPath = item.localReviewPath, !candidates.contains(where: { $0.path == localPath }) {

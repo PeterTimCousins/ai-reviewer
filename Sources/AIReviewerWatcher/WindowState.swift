@@ -360,7 +360,7 @@ final class WindowStateBuilder: @unchecked Sendable {
                         continue
                     }
                     review.serious += 1
-                    guard !done.contains(DoneFindings.key(commit: item.sha, finding: finding)) else {
+                    guard !done.contains(DoneFindings.key(item, finding)) else {
                         continue
                     }
                     review.settled = false
@@ -388,12 +388,12 @@ final class WindowStateBuilder: @unchecked Sendable {
             let parts = line.parts
             let place = line.location.range(of: #":\d+(?:-\d+)?$"#, options: .regularExpression)
             return WindowFinding(
-                id: DoneFindings.key(commit: item.sha, finding: line), score: line.score ?? ReviewScore.warn,
+                id: DoneFindings.key(item, line), score: line.score ?? ReviewScore.warn,
                 agents: line.categories,
                 path: place.map { String(line.location[..<$0.lowerBound]) } ?? line.location,
                 line: place.flatMap { Int(line.location[$0].dropFirst().prefix(while: \.isNumber)) },
                 headline: parts.headline, problem: parts.problem, fix: parts.fix, evidence: parts.evidence,
-                done: done.contains(DoneFindings.key(commit: item.sha, finding: line))
+                done: done.contains(DoneFindings.key(item, line))
             )
         }.sorted { $0.score > $1.score }
     }
@@ -406,7 +406,7 @@ final class WindowStateBuilder: @unchecked Sendable {
     func openFindings() -> [String] {
         (history?.items ?? []).filter { $0.status == .completed && done.asksAbout(reviewed: $0.reviewedAt ?? $0.date) }.flatMap { item in
             (report(of: item) ?? []).filter { ($0.score ?? ReviewScore.warn) >= ReviewScore.warn }
-                .map { DoneFindings.key(commit: item.sha, finding: $0) }
+                .map { DoneFindings.key(item, $0) }
         }.filter { !done.contains($0) }
     }
 
@@ -416,7 +416,7 @@ final class WindowStateBuilder: @unchecked Sendable {
             return nil
         }
         let wanted = lines.filter { line in
-            (agent.map(line.categories.contains) ?? true) && !done.contains(DoneFindings.key(commit: item.sha, finding: line))
+            (agent.map(line.categories.contains) ?? true) && !done.contains(DoneFindings.key(item, line))
         }.sorted { ($0.score ?? 0) > ($1.score ?? 0) }
         guard !wanted.isEmpty else {
             return nil

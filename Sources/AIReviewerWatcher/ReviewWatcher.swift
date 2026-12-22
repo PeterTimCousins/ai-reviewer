@@ -130,8 +130,8 @@ func reviewCommit(
         print("skippedReview: \(shortCommit) \(reason)")
     }
 
-    // Somebody who asks for this one gets it.
-    if try manual == nil && asksToSkipReview(runGit(repoPath: repoPath, arguments: ["log", "-1", "--format=%B", resolvedCommit])) {
+    // Somebody who asks for this one gets it, also when the first try failed.
+    if try manual == nil && known.failedByCommit[resolvedCommit] == nil && asksToSkipReview(runGit(repoPath: repoPath, arguments: ["log", "-1", "--format=%B", resolvedCommit])) {
         try recordSkip("commit message bypass marker")
         return nil
     }

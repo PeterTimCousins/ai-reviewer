@@ -151,12 +151,13 @@ final class DoneFindings: @unchecked Sendable {
         }
     }
 
-    static func key(commit: String, finding: ReviewFindingLine) -> String {
+    /// One finding of one review. When the commit is reviewed again the same finding is a new one.
+    static func key(_ item: ReviewHistoryItem, _ finding: ReviewFindingLine) -> String {
         var hash: UInt64 = 0xcbf2_9ce4_8422_2325
-        for byte in "\(finding.location) \(finding.description)".utf8 {
+        for byte in "\(item.reviewedAt ?? "") \(finding.location) \(finding.description)".utf8 {
             hash = (hash ^ UInt64(byte)) &* 0x0000_0100_0000_01b3
         }
-        return "\(commit.prefix(12)):\(String(hash, radix: 16))"
+        return "\(item.sha.prefix(12)):\(String(hash, radix: 16))"
     }
 
     func contains(_ key: String) -> Bool {

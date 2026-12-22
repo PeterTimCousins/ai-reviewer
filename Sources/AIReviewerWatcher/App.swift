@@ -379,10 +379,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             let key = text("key")
             guard let item = await builder.perform({ $0.item(key: key) }), case let artifact = reviewArtifactInfo(for: item),
                   artifact.text != nil, let path = artifact.path else {
-                throw AIReviewerError.commandFailed("The report is no longer on this Mac.")
+                throw AIReviewerError.commandFailed("The report is missing or incomplete.")
             }
             open(URL(fileURLWithPath: path))
-            return nil
+            return path
 
         // Agents
         case "setModel":
@@ -789,7 +789,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         queued.append(ManualReviewRequest(
             sha: item.sha, shortSha: item.shortSha, worktreePath: item.worktreePath, ledgerKey: item.ledgerKey,
-            command: command, prepared: prepared
+            config: config, command: command, prepared: prepared
         ))
         drainQueue()
         updateMenuBar()
@@ -803,7 +803,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         while running.count < config.commitReviewConcurrency, !queued.isEmpty {
             let request = queued.removeFirst()
             active.insert(request.ledgerKey)
-            run(request, config: configForWorktree(config, path: request.worktreePath))
+            let sameProject = stateURL(config: config) == stateURL(config: request.config)
+            run(request, config: configForWorktree(sameProject ? config : request.config, path: request.worktreePath))
         }
         updateMenuBar()
     }
