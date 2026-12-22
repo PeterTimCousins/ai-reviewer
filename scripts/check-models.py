@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 
 binary = str(Path(sys.argv[1]).resolve())
 root = Path(__file__).resolve().parent.parent
@@ -158,5 +159,29 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-models-") as temporary:
     write_agent("exit 1")
     run("set", "composer-11", "--provider", "cursor", succeeds=False)
     assert run("list", "cursor").split() == ["composer-10"]
+
+    # Whatever Cursor prints, the key it was given is never on the disk: not while it is busy, and not in the saved list.
+    environment["CURSOR_API_KEY"] = "sk-short"
+    write_agent('echo "composer-12 - Composer 12"; echo "composer-$CURSOR_API_KEY - $CURSOR_API_KEY"; sleep 2')
+    calls.unlink()
+    asking = subprocess.Popen(
+        [binary, "models", "--config", str(config_path), "set", "composer-12", "--provider", "cursor"],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=environment,
+    )
+    while not calls.exists():
+        assert asking.poll() is None, asking.communicate()
+        time.sleep(0.05)
+    time.sleep(0.7)
+    calls.unlink()
+    assert asking.poll() is None
+
+    def holding():
+        temporary_files = Path(tempfile.gettempdir()).glob("ai-reviewer-capture-*")
+        return [file for file in (*home.rglob("*"), *temporary_files) if file.is_file() and b"sk-short" in file.read_bytes()]
+
+    assert not holding(), holding()
+    output, _ = asking.communicate(timeout=20)
+    calls.unlink(missing_ok=True)
+    assert asking.returncode == 0 and "sk-short" not in output and not holding(), (output, holding())
 
 print("Model selection checks passed (live lists, fallback, cache, effort validation, atomic rejection).")

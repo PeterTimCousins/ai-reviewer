@@ -268,7 +268,9 @@ ai-reviewer reviews show HEAD --json
   available models and efforts with `ai-reviewer models list codex`.
 - The app validates and holds these settings for this request in its normal
   queue. The watcher and saved preferences remain unchanged. Use `engine set`
-  and `models set` for persistent changes.
+  and `models set` for persistent changes. `models set --agent` gives that agent a
+  model of its own, as the window does: it runs on it, on that provider, until it is
+  given the same one as the others again.
 - Without `--wait`, the command returns when the app accepts the request.
   Add `--wait` to wait for this request's result, with the same timeout and
   exit codes as `reviews wait`. A queued or running duplicate is rejected.

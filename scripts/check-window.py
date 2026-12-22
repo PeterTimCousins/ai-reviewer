@@ -598,6 +598,23 @@ check('it stays', security().model.provider === 'codex' && security().ownModel, 
 """)
     path.write_text(before)
 
+    # A model that was given to one agent from Terminal is its own just the same.
+    terminal = subprocess.run(
+        [binary, "models", "--config", str(path), "set", "claude-opus-5-5", "--effort", "high", "--agent", "correctness"],
+        capture_output=True, text=True, env=environment,
+    )
+    assert terminal.returncode == 0, terminal.stdout + terminal.stderr
+    run("a model from Terminal", """
+goTo('agents');
+const own = () => data.agents.list.find((a) => a.id === 'correctness');
+const was = JSON.stringify(own().model);
+check('its own', own().ownModel && was.includes('claude-opus-5-5') && was.includes('high'), own());
+await bridge.postMessage({ do: 'setModel', agent: null, choice: { provider: 'claude', model: 'claude-sonnet-5-6', effort: 'low' } });
+await until(() => data.agents.standard.model === 'claude-sonnet-5-6', 'the others to move on');
+check('it stays', own().ownModel && JSON.stringify(own().model) === was, own());
+""")
+    path.write_text(before)
+
     run("every agent's model", """
 goTo('agents');
 await click('[data-a="pop:standard"]');

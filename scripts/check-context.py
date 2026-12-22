@@ -80,6 +80,23 @@ with tempfile.TemporaryDirectory(prefix='ai-reviewer-context-') as temporary:
     assert sum(item['bytes'] for item in budget) <= 196608
     assert len((materialize()/'context.txt').read_bytes()) <= 196608
     assert next(item for item in budget if item['path']=='budget3.md')['status'] == 'omitted-budget'
+    # Git quotes names that are not plain ASCII. The agents of their folder still get them, with their contents.
+    names = ['app/café "new".ts', 'app/über tab\t.ts']
+    put('app/plain.ts', 'export const same = "the same text, long enough to be seen as moved";\n' * 5)
+    git('add', '.')
+    git('commit', '-qm', 'before')
+    put(names[0], 'export const changed = 1;\n')
+    git('mv', 'app/plain.ts', names[1])
+    git('add', '.')
+    git('commit', '-qm', 'names')
+    profile['contextRules'] = [dict(paths=[names[0]], whenPathPrefixes=['app/'])]
+    profile_path.write_text(json.dumps(profile))
+    named = materialize()
+    changed = {item['path']: item for item in json.loads((named/'changed-files.json').read_text())}
+    assert set(changed) == set(names), changed
+    assert changed[names[1]]['status'].startswith('R') and changed[names[1]]['oldPath'] == 'app/plain.ts', changed
+    assert (named/changed[names[0]]['snapshotPath']).read_text() == 'export const changed = 1;\n', changed
+    assert 'café' in (named/'diff.patch').read_text() and 'export const changed' in (named/'context.txt').read_text()
     # A context path cannot escape the bundle/source boundary.
     profile['contextRules'] = [dict(paths=['../escape'])]
     profile_path.write_text(json.dumps(profile))

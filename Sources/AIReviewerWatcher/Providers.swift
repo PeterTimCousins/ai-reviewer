@@ -148,26 +148,16 @@ func versionIsOlder(_ installed: String, than latest: String) -> Bool {
 }
 
 /// Runs a short command and returns what it printed, or nil if it could not run or took too long.
-/// `environment` is added to the current one.
+/// `environment` is added to the current one. The output is only ever held in memory, and a key in `environment` is taken
+/// out of it.
 func captureCommandOutput(
     _ executable: String,
     _ arguments: [String],
     environment: [String: String] = [:],
     timeout: Int = 15
 ) -> String? {
-    let outputURL = FileManager.default.temporaryDirectory
-        .appendingPathComponent("ai-reviewer-capture-\(UUID().uuidString).txt")
-    FileManager.default.createFile(atPath: outputURL.path, contents: nil, attributes: [.posixPermissions: 0o600])
-    defer {
-        try? FileManager.default.removeItem(at: outputURL)
-    }
-    guard let outputHandle = try? FileHandle(forWritingTo: outputURL) else {
-        return nil
-    }
-    defer {
-        try? outputHandle.close()
-    }
-
+    let pipe = Pipe()
+    let printed = PipeBuffer()
     let process = Process()
     process.executableURL = URL(fileURLWithPath: executable)
     process.arguments = arguments
@@ -175,7 +165,7 @@ func captureCommandOutput(
     process.environment = ProcessInfo.processInfo.environment.filter { !keys.contains($0.key) }
         .merging(environment) { _, added in added }
     process.standardInput = FileHandle.nullDevice
-    process.standardOutput = outputHandle
+    process.standardOutput = pipe
     process.standardError = FileHandle.nullDevice
 
     let finished = DispatchSemaphore(value: 0)
@@ -187,6 +177,15 @@ func captureCommandOutput(
     } catch {
         return nil
     }
+    // Read while it runs, because a full pipe would hold it up.
+    let everything = DispatchSemaphore(value: 0)
+    try? pipe.fileHandleForWriting.close()
+    Thread.detachNewThread {
+        while case let data = pipe.fileHandleForReading.availableData, !data.isEmpty {
+            printed.append(data)
+        }
+        everything.signal()
+    }
     if finished.wait(timeout: .now() + .seconds(timeout)) == .timedOut {
         process.terminate()
         if finished.wait(timeout: .now() + .seconds(2)) == .timedOut {
@@ -195,11 +194,12 @@ func captureCommandOutput(
         }
         return nil
     }
-    guard process.terminationStatus == 0,
-          let data = try? Data(contentsOf: outputURL) else {
+    // A helper it left running can keep the pipe open; what it says does not count.
+    _ = everything.wait(timeout: .now() + .seconds(1))
+    guard process.terminationStatus == 0 else {
         return nil
     }
-    return String(decoding: data, as: UTF8.self)
+    return removing(keys.compactMap { environment[$0] }.filter { !$0.isEmpty }, from: String(decoding: printed.snapshot(), as: UTF8.self))
 }
 
 /// Asks the place each tool is published for its newest release number. Only the URL is sent.

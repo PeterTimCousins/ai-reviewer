@@ -3430,51 +3430,18 @@ func runModelsCLI(configPath: String, config: AppConfig, arguments: [String]) th
         }
 
         var next = config
-        var instructionSet = next.instructionSet ?? InstructionSet(
-            defaultModel: nil,
-            globalInstructions: nil,
-            agents: nil,
-            engineModels: nil
-        )
-        var selections = instructionSet.engineModels ?? [:]
-        var selection = selections[provider.rawValue] ?? InstructionSetEngineModelSelection(
-            defaultModel: nil,
-            agents: nil,
-            defaultReasoningEffort: nil,
-            agentReasoningEfforts: nil
-        )
-
         if let agentID {
-            var agentModels = selection.agents ?? [:]
-            agentModels[agentID] = model
-            selection.agents = agentModels
-            var agentEfforts = selection.agentReasoningEfforts ?? [:]
-            if let effort {
-                agentEfforts[agentID] = effort
-            } else {
-                agentEfforts.removeValue(forKey: agentID)
-            }
-            selection.agentReasoningEfforts = agentEfforts.isEmpty ? nil : agentEfforts
-
-            var agentConfigs = instructionSet.agents ?? [:]
-            var agentConfig = agentConfigs[agentID] ?? InstructionSetAgentConfig(
-                model: nil,
-                instructions: nil,
-                providerModels: nil
-            )
-            var providerModels = agentConfig.providerModels ?? [:]
-            providerModels[provider.rawValue] = model
-            agentConfig.providerModels = providerModels
-            agentConfigs[agentID] = agentConfig
-            instructionSet.agents = agentConfigs
+            // As in the window, so whatever is chosen there later leaves it alone.
+            next.setModel(ModelChoice(provider: provider, model: model, effort: effort), forAgent: agentID)
         } else {
+            var instructions = next.instructionSet ?? InstructionSet()
+            var selection = instructions.engineModels?[provider.rawValue] ?? InstructionSetEngineModelSelection()
             selection.defaultModel = model
             selection.defaultReasoningEffort = effort
+            instructions.engineModels = instructions.engineModels ?? [:]
+            instructions.engineModels?[provider.rawValue] = selection
+            next.instructionSet = instructions
         }
-
-        selections[provider.rawValue] = selection
-        instructionSet.engineModels = selections
-        next.instructionSet = instructionSet
         try saveCLIConfig(next, to: configPath)
         print("Set \(agentID.map { "agent \($0)" } ?? "default") \(provider.rawValue) model to \(model)\(effort.map { " at \($0)" } ?? "")")
     default:
@@ -3487,22 +3454,21 @@ func parseChangedFiles(repoPath: String, commit: String) throws -> [(status: Str
 }
 
 func parseChangedFiles(repoPath: String, commit: String, ignorePaths: [String]) throws -> [(status: String, path: String, oldPath: String?)] {
-    let output = try runGit(repoPath: repoPath, arguments: ["diff-tree", "--root", "--no-commit-id", "--name-status", "-r", "-M", commit] + gitPathspecArguments(ignorePaths: ignorePaths))
-
-    return output
-        .split(separator: "\n", omittingEmptySubsequences: true)
-        .map { line in
-            let parts = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
-            guard let status = parts.first else {
-                return (status: "?", path: String(line), oldPath: nil)
-            }
-
-            if status.hasPrefix("R"), parts.count >= 3 {
-                return (status: status, path: parts[2], oldPath: parts[1])
-            }
-
-            return (status: status, path: parts.dropFirst().joined(separator: "\t"), oldPath: nil)
+    // Names come between zero bytes, because in lines Git puts quotes and escapes in the ones that are not plain ASCII.
+    let output = try runGitData(
+        repoPath: repoPath,
+        arguments: ["diff-tree", "--root", "--no-commit-id", "--name-status", "-z", "-r", "-M", commit] + gitPathspecArguments(ignorePaths: ignorePaths)
+    )
+    var fields = output.split(separator: 0).map { String(decoding: $0, as: UTF8.self) }[...]
+    var changes: [(status: String, path: String, oldPath: String?)] = []
+    while let status = fields.popFirst(), let path = fields.popFirst() {
+        if status.hasPrefix("R") || status.hasPrefix("C"), let newPath = fields.popFirst() {
+            changes.append((status: status, path: newPath, oldPath: path))
+        } else {
+            changes.append((status: status, path: path, oldPath: nil))
         }
+    }
+    return changes
 }
 
 func gitPathspecArguments(ignorePaths: [String]) -> [String] {
@@ -3527,7 +3493,7 @@ func reviewableDiffData(repoPath: String, commit: String, ignorePaths: [String],
     do {
         return try runGitData(
             repoPath: repoPath,
-            arguments: ["show", "--format=", "--find-renames", "--patch", commit] + gitPathspecArguments(ignorePaths: ignorePaths),
+            arguments: ["-c", "core.quotePath=false", "show", "--format=", "--find-renames", "--patch", commit] + gitPathspecArguments(ignorePaths: ignorePaths),
             maxOutputBytes: limit
         )
     } catch AIReviewerError.invalidConfig(_) where limit != nil {
@@ -3800,8 +3766,8 @@ func materializeReviewContext(repoPath: String, commit: String, profile: ReviewP
     var records: [ReviewContextFile] = []
     var seen = Set<String>()
     let changedPaths = Set(changedFiles.map(\.path))
-    let tree = try runGit(repoPath: repoPath, arguments: ["ls-tree", "-r", "--name-only", commit])
-    let available = Set(tree.components(separatedBy: "\n").filter { path in
+    let tree = try runGitData(repoPath: repoPath, arguments: ["ls-tree", "-r", "-z", "--name-only", commit])
+    let available = Set(tree.split(separator: 0).map { String(decoding: $0, as: UTF8.self) }.filter { path in
         !profile.ignorePaths.contains { pattern in
             pattern.withCString { glob in path.withCString { candidate in fnmatch(glob, candidate, 0) == 0 } }
         }
