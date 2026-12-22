@@ -398,7 +398,7 @@ function rail() {
   const toCheck = (data.reviews ?? []).filter(TABS.check[1]).length
   const busy = (data.reviews ?? []).filter((r) => r.state === 'running').length
   const [tone, line] = !status ? ['off', 'Starting'] : status.needsProject ? ['off', 'Nothing to watch yet'] : status.problem?.stops ? ['bad', 'Reviews have stopped']
-    : !status.watching ? ['off', 'Paused'] : busy ? ['busy', `Reviewing ${count(busy, 'commit')}`] : status.unfinished ? ['warn', `${status.unfinished} did not finish`] : ['live', `Watching ${status.project}`]
+    : !status.watching ? ['off', 'Paused'] : busy ? ['busy', `Reviewing ${count(busy, 'commit')}`] : status.unfinished ? ['warn', `${status.unfinished} did not finish`] : status.problem ? ['warn', 'Not everything is reviewed'] : ['live', `Watching ${status.project}`]
   const nav = (id, name, look, badge = '') => `<button class="nav ${ui.page === id && ui.over !== 'settings' ? 'on' : ''}" data-a="page:${id}" title="${name}" ${ui.page === id ? 'aria-current="page"' : ''}>${icon(look)}<span>${name}</span>${badge}</button>`
   return `<nav class="rail" data-drag aria-label="AI Reviewer"><div class="lights" data-drag></div>
     ${nav('reviews', 'Reviews', 'list-checks', toCheck ? `<b title="${count(toCheck, 'review')} to check">${toCheck}</b>` : '')}${nav('agents', 'Agents', 'bot')}
@@ -412,12 +412,12 @@ function statusPanel() {
   const s = data.status
   if (!s) return ''
   const fact = (name, value, extra = '') => `<div class="kv"><span class="quiet">${name}</span><span ${extra}>${value}</span></div>`
-  const title = s.needsProject ? 'Nothing to watch yet' : s.problem?.stops ? 'Reviews have stopped' : !s.watching ? 'Reviews are paused' : s.unfinished ? `${count(s.unfinished, 'review')} did not finish` : 'Everything is working'
+  const title = s.needsProject ? 'Nothing to watch yet' : s.problem?.stops ? 'Reviews have stopped' : !s.watching ? 'Reviews are paused' : s.unfinished ? `${count(s.unfinished, 'review')} did not finish` : s.problem ? 'Not everything is reviewed' : 'Everything is working'
   return sidePanel(title, null, s.needsProject ? blank('Choose the project to review', '', '<button class="btn main" data-a="chooseProject">Choose a folder</button>') : `${strip()}
     <div>${fact('Project', esc(s.project))}${fact('Last checked for commits', lastChecked(), 'data-checked')}${fact('Last review finished', s.lastReview ? when(s.lastReview) : 'None yet')}${fact('Reviews today', s.today)}</div>
     ${!s.problem && s.unfinished ? `<div><p>Other commits are still being reviewed.</p><button class="btn below" data-a="fix:showFailed:">Show ${s.unfinished === 1 ? 'it' : 'them'}</button></div>` : ''}
-    ${!s.problem && s.lastProblem ? `<div><h3>Last problem</h3><p>${esc(s.lastProblem.text)}</p><p class="quiet">${when(s.lastProblem.at)}.${s.lastProblem.over ? ' Reviews have worked since.' : ''}</p></div>` : ''}
-    <div><h3>${count(s.worktrees.length, 'worktree')} watched</h3>${s.worktrees.map((w) => `<div class="wt" data-key="${esc(w.id)}">${icon('git-branch')}<span class="cut" title="${esc(w.name)}">${esc(w.name)}</span><span>${w.last ? `Reviewed ${shortWhen(w.last)}` : ''}</span></div>`).join('')}</div>`,
+    ${!s.problem && s.lastProblem ? `<div><h3>Last problem</h3><p>${esc(s.lastProblem.text)}</p><p class="quiet">${when(s.lastProblem.at)}.${s.lastProblem.over ? ' Reviews have worked since.' : s.lastProblem.passed ? ' Checking for commits has worked since.' : ''}</p></div>` : ''}
+    <div><h3>${count(s.worktrees.length, 'worktree')} watched</h3>${s.worktrees.map((w) => `<div class="wt" data-key="${esc(w.id)}">${icon('git-branch')}<span class="cut" title="${esc(w.name)}">${esc(w.name)}</span><span>${w.broken ? 'Cannot be read' : w.last ? `Reviewed ${shortWhen(w.last)}` : ''}</span></div>`).join('')}</div>`,
   s.needsProject ? '' : `<button class="btn" data-a="watch:${s.watching ? '' : 'on'}">${icon(s.watching ? 'pause' : 'play')}${s.watching ? 'Pause reviews' : 'Start watching again'}</button>`)
 }
 

@@ -793,6 +793,20 @@ check('still four', all('.wt').length === 4, all('.wt').map((w) => w.innerText))
     # The project can be a linked worktree. The main checkout is one of them all the same.
     path.write_text(json.dumps(dict(more, repoPath=str(home / "linked"))))
     run("from a linked worktree", "check('all four', data.status.worktrees.length === 4 && data.status.worktrees.some((w) => w.name === 'feature'), data.status.worktrees);")
+    # One that Git cannot read is named, and the rest is still there. Also after a new commit.
+    path.write_text(json.dumps(more))
+    head = repo / ".git/worktrees/linked/HEAD"
+    fine = head.read_text()
+    head.write_text("1" * 40 + "\n")
+    run("a damaged worktree", """
+check('the others', data.reviews.length === 6, data.reviews.length);
+check('says so', data.status.worktrees.filter((w) => w.broken).length === 1, data.status.worktrees);
+show({ status: { ...data.status, watching: true, unfinished: 0, problem: { title: 'Git cannot read one worktree', detail: '', stops: false, actions: [] } } });
+check('not all well', text('.watch').startsWith('Not everything is reviewed') && !text('.watch').includes('stopped'), text('.watch'));
+goTo('status');
+check('in the list', text('.side').includes('Cannot be read') && text('.side').startsWith('Not everything is reviewed'), text('.side').slice(0, 200));
+""")
+    head.write_text(fine)
     for name in ("linked", "w1/same", "w2/same"):
         git("worktree", "remove", "--force", str(home / name))
     git("checkout", "-q", "main")

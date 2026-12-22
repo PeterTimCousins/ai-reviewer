@@ -84,6 +84,11 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-secrets-") as temporary:
         assert saved("claudeOAuthToken") == "check-value-claudeOAuthToken"
         run("config", "set", "claudeOAuthToken", stdin='check-value-"new"\\$1\n')
         assert saved("claudeOAuthToken") == 'check-value-"new"\\$1'
+        # Claude uses one of its two. The one saved last takes the place of the other, and nothing else.
+        assert "replaces the claudeOAuthToken" in run("config", "set", "claudeAPIKey", stdin="check-value-api\n")
+        assert saved("claudeAPIKey") == "check-value-api" and saved("claudeOAuthToken") is None and saved("cursorAPIKey")
+        run("config", "set", "claudeOAuthToken", stdin='check-value-"new"\\$1\n')
+        assert saved("claudeOAuthToken") == 'check-value-"new"\\$1' and saved("claudeAPIKey") is None
         run("config", "unset", "openRouterAPIKey")
         assert saved("openRouterAPIKey") is None and "openRouterAPIKey" not in json.loads(run("config", "show"))
 

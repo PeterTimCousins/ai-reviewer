@@ -132,11 +132,16 @@ struct WindowStatus: Encodable, Equatable {
         var id: String
         var name: String
         var last: String?
+        /// Git cannot read it, so its commits are not reviewed.
+        var broken: Bool
     }
     struct Past: Encodable, Equatable {
         var text: String
         var at: String
+        /// A review has finished since.
         var over: Bool
+        /// It has passed, whether or not there was anything to review since.
+        var passed: Bool
     }
     var needsProject = false
     var watching = false
@@ -222,7 +227,7 @@ struct WindowInput: Sendable {
 final class WindowStateBuilder: @unchecked Sendable {
     let done: DoneFindings
     private let queue = DispatchQueue(label: "com.ai-reviewer.window", qos: .userInitiated)
-    private var history: (signature: String, items: [ReviewHistoryItem])?
+    private var history: (signature: String, items: [ReviewHistoryItem], unreadable: Set<String>)?
     private var catalog: (stamp: String, providers: [WindowProvider])?
     private var past: (stamp: String, byPath: [String: String], byBranch: [String: String], last: String?, dates: [String])?
 
@@ -290,15 +295,20 @@ final class WindowStateBuilder: @unchecked Sendable {
         let signature = reviewHistoryCacheSignature(
             config: config, targets: targets, runningCommits: input.reviewing, queuedCommits: input.queued
         )
-        if let history, history.signature == signature {
+        if let history, history.signature == signature, history.unreadable.isEmpty {
             return history.items
         }
+        var unreadable = Set<String>()
         guard let items = try? loadReviewHistory(
-            config: config, targets: targets, runningCommits: input.reviewing, queuedCommits: input.queued
+            config: config, targets: targets, runningCommits: input.reviewing, queuedCommits: input.queued,
+            unreadable: { unreadable.insert($0.path) }
         ) else {
+            // What was there a moment ago is better than nothing, as long as it is the same project.
+            let project = signature.prefix { $0 != "\u{1F}" } + "\u{1F}"
+            history = history.flatMap { $0.signature.hasPrefix(project) ? $0 : nil }
             return history?.items ?? []
         }
-        history = (signature, items)
+        history = (signature, items, unreadable)
         return items
     }
 
@@ -555,16 +565,17 @@ final class WindowStateBuilder: @unchecked Sendable {
             return WindowStatus.Worktree(
                 id: target.path,
                 name: branch ?? codexWorktreeID(from: target.path) ?? URL(fileURLWithPath: target.path).lastPathComponent,
-                last: past.byPath[standardizedWorktreePath(target.path)] ?? branch.flatMap { past.byBranch[$0] }
+                last: past.byPath[standardizedWorktreePath(target.path)] ?? branch.flatMap { past.byBranch[$0] },
+                broken: history?.unreadable.contains(target.path) ?? false
             )
         }.sorted { ($1.last ?? "", $0.name) < ($0.last ?? "", $1.name) }
         if let latest = snapshot.problems.filter({ $0.severity != .transient }).max(by: { $0.date < $1.date }) {
             status.lastProblem = WindowStatus.Past(
                 text: plainProblem(latest.kind, engine: latest.engine, message: latest.message),
-                at: iso.string(from: latest.date), over: latest.resolved || snapshot.lastSuccess.map { $0 > latest.date } ?? false
+                at: iso.string(from: latest.date), over: snapshot.lastSuccess.map { $0 > latest.date } ?? false, passed: latest.resolved
             )
         }
-        status.unfinished = snapshot.problems.filter { $0.needsAction && $0.severity != .blocking }.count
+        status.unfinished = snapshot.problems.filter { $0.sha != nil && $0.needsAction && $0.severity != .blocking }.count
         status.problem = problem(config: config, input: input, snapshot: snapshot, providers: providers)
         return status
     }
@@ -580,7 +591,12 @@ final class WindowStateBuilder: @unchecked Sendable {
         }
         let blocking = snapshot.problems.first { $0.needsAction && $0.severity == .blocking }
         guard blocking != nil || snapshot.consecutiveFailures >= 3 else {
-            return nil
+            let broken = (history?.unreadable ?? []).map { ($0 as NSString).abbreviatingWithTildeInPath }.sorted()
+            return broken.isEmpty ? nil : WindowProblem(
+                title: broken.count == 1 ? "Git cannot read one worktree, so its commits are not being reviewed."
+                    : "Git cannot read \(broken.count) worktrees, so their commits are not being reviewed.",
+                detail: "The others carry on. Repair or remove \(broken.joined(separator: ", ")).", stops: false
+            )
         }
         // With agents on two providers, the one that failed last is the one to look at.
         let failing = snapshot.problems.filter { $0.needsAction && $0.engine != nil }.max { $0.date < $1.date }

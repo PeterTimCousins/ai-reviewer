@@ -476,7 +476,8 @@ interactive `claude` session is not visible to them. Save one of these under
   Claude subscription (Pro, Max, Ultra, Team, or Enterprise) and counts against
   its usage limits. You can also launch the app with `CLAUDE_CODE_OAUTH_TOKEN` set.
 - `claudeAPIKey`: an Anthropic API key, billed to the API rather than the plan.
-  It is used only when no OAuth token is configured. `ANTHROPIC_API_KEY` is
+  Saving one of the two replaces the other. `CLAUDE_CODE_OAUTH_TOKEN` in the
+  environment goes before a saved API key. `ANTHROPIC_API_KEY` is
   deliberately not read from the environment, so the API is never billed by
   accident.
 

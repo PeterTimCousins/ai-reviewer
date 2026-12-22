@@ -254,6 +254,22 @@ def agents_on_two_engines(home):
     s.until("health to recover", lambda: s.activity()["health"] == "ok", 5)
 
 
+def cursor_takes_its_time(home):
+    """An agent that is still reading does not count as finished."""
+    s = Setup(home, aiProvider="cursor")
+    cursor = s.home / ".local/bin/agent"
+    cursor.write_text(f"#!/bin/bash\ntouch '{s.control}/reading'\nuntil [ -e '{s.control}/answer' ]; do sleep 0.1; done\necho NO_ISSUES\n")
+    cursor.chmod(0o755)
+    s.environment["CURSOR_API_KEY"] = "pretend"
+    sha = s.commit("a")
+    s.start()
+    s.until("an agent to start", lambda: (s.control / "reading").exists())
+    running = s.activity()["reviewing"][0]
+    assert running["agentsStarted"] and running["agentsFinished"] == 0, running
+    (s.control / "answer").touch()
+    s.reviewed(sha)
+
+
 def shared_commit(home):
     """Two worktrees on one commit get one review, and merges and marked commits get none."""
     s = Setup(home, watchAllWorktrees=True, maxParallelCommitReviews=3)
@@ -605,7 +621,7 @@ def damaged_worktree(home):
 
 scenarios = [
     waiting_commit_whose_branch_moves, waiting_commit_after_a_restart, result_that_cannot_be_saved, outage_with_docs_commits, what_the_model_says,
-    commit_nobody_reads, cursor_sign_in, asked_for_and_failed, first_start_with_worktrees,
+    commit_nobody_reads, cursor_sign_in, asked_for_and_failed, cursor_takes_its_time, first_start_with_worktrees,
     interrupted_command, helper_that_will_not_stop, renamed_branch, damaged_worktree,
     incomplete_review, unusable_answer, engine_quits_early, engine_hangs, usage_limit, moved_to_another_engine, agents_on_two_engines, shared_commit,
     stopped_midway, removed_worktree, commits_during_a_review, quiet_when_idle,

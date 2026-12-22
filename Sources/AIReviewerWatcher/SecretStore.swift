@@ -121,6 +121,25 @@ func storeSecret(_ value: String, as secret: ProviderSecret) throws {
     }
 }
 
+/// Saves a key somebody just chose. Claude can have a plan token or a key, and the one chosen last is the one to use,
+/// so the other goes, once the new one is safe.
+func chooseSecret(_ value: String, as secret: ProviderSecret) throws {
+    try storeSecret(value, as: secret)
+    if let other = secret.alternative {
+        try deleteStoredSecret(other)
+    }
+}
+
+extension ProviderSecret {
+    var alternative: ProviderSecret? {
+        switch self {
+        case .claudeOAuthToken: return .claudeAPIKey
+        case .claudeAPIKey: return .claudeOAuthToken
+        default: return nil
+        }
+    }
+}
+
 func deleteStoredSecret(_ secret: ProviderSecret) throws {
     let result = try runSecurity(
         ["delete-generic-password", "-s", secretService, "-a", secret.rawValue] + secretKeychainArguments

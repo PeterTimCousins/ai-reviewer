@@ -3211,7 +3211,10 @@ func runConfigCLI(configPath: String, arguments: [String]) throws {
                         + "Run `config set \(secret.rawValue)` and paste the key when asked, or pipe it in."
                 )
             }
-            try storeSecret(readSecretFromStandardInput(named: secret.rawValue), as: secret)
+            if let other = secret.alternative, try storedSecret(other) != nil {
+                print("This replaces the \(other.rawValue) that is saved now.")
+            }
+            try chooseSecret(readSecretFromStandardInput(named: secret.rawValue), as: secret)
             try postAppCommand(action: "key-saved", value: secret.rawValue, launchIfNeeded: false)
             print("Saved \(secret.rawValue) in the macOS keychain")
             return
@@ -4525,7 +4528,9 @@ func runCursorExecution(
 
     arguments += [prompt]
 
-    let outputHandle = try engineOutputFile(outputURL)
+    // Not straight into `outputURL`: once that is there, the agent counts as finished.
+    let answerURL = homeURL.deletingLastPathComponent().appendingPathComponent("cursor-answer.txt")
+    let outputHandle = try engineOutputFile(answerURL)
     defer {
         try? outputHandle.close()
     }
@@ -4544,10 +4549,7 @@ func runCursorExecution(
         }
         throw AIReviewerError.commandFailed("cursor agent exited with status \(status)\n\(tail)")
     }
-
-    guard FileManager.default.fileExists(atPath: outputURL.path) else {
-        throw AIReviewerError.missingPath(outputURL.path)
-    }
+    try writeData(try Data(contentsOf: answerURL), to: outputURL)
 }
 
 enum ClaudeCredential {
@@ -5729,13 +5731,17 @@ func listedHistoryLines(
     return listed.sorted { $0.committed > $1.committed }
 }
 
-func reviewHistoryLines(config: AppConfig, targets: [WorktreeTarget]) throws -> [ReviewHistoryLine] {
+/// A worktree that Git cannot read is passed to `unreadable` and leaves the others alone. When it can read none, that is an error.
+func reviewHistoryLines(
+    config: AppConfig, targets: [WorktreeTarget], unreadable: (WorktreeTarget) -> Void = { _ in }
+) throws -> [ReviewHistoryLine] {
     let arguments = [
         "log",
         "--max-count=\(config.reviewSweepDepth)",
         "--format=\(ReviewHistoryLine.format)"
     ]
     var rows: [ReviewHistoryLine] = []
+    var failed = 0
     let primaryPath = primaryWorktreePath(config: config)
 
     for target in targets {
@@ -5750,7 +5756,17 @@ func reviewHistoryLines(config: AppConfig, targets: [WorktreeTarget]) throws -> 
         } else {
             worktreeID = sanitizedReportFilenameComponent(URL(fileURLWithPath: worktreePath).lastPathComponent)
         }
-        let output = try runGit(repoPath: worktreePath, arguments: arguments)
+        let output: String
+        do {
+            output = try runGit(repoPath: worktreePath, arguments: arguments)
+        } catch {
+            failed += 1
+            guard failed < targets.count else {
+                throw error
+            }
+            unreadable(target)
+            continue
+        }
         for line in output.split(separator: "\n", omittingEmptySubsequences: true) {
             let parts = line.split(separator: "\u{1f}", maxSplits: 1, omittingEmptySubsequences: false)
             guard parts.count == 2, let committed = Int(parts[0]) else {
@@ -5775,12 +5791,13 @@ func loadReviewHistory(
     targets: [WorktreeTarget]? = nil,
     runningCommits: Set<String> = [],
     queuedCommits: Set<String> = [],
-    state loadedState: ReviewState? = nil
+    state loadedState: ReviewState? = nil,
+    unreadable: (WorktreeTarget) -> Void = { _ in }
 ) throws -> [ReviewHistoryItem] {
     let state = try loadedState ?? loadState(config: config)
     let byCommit = try ledgerIndexes(config: config)
     let historyLines = listedHistoryLines(
-        try reviewHistoryLines(config: config, targets: targets ?? configuredWorktreeTargets(config: config)),
+        try reviewHistoryLines(config: config, targets: targets ?? configuredWorktreeTargets(config: config), unreadable: unreadable),
         config: config, state: state,
         active: Set(runningCommits.union(queuedCommits).compactMap { $0.split(separator: ":").last.map(String.init) })
     )

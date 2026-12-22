@@ -466,14 +466,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             }
             let value = text("value")
             try await Task.detached { () throws in
-                guard !value.isEmpty else {
-                    return try deleteStoredSecret(secret)
-                }
-                try storeSecret(value, as: secret)
-                // Claude can have a plan token or a key. The one that was just chosen is the one to use.
-                for other in windowProviderKeys(provider) where other != secret {
-                    try deleteStoredSecret(other)
-                }
+                try value.isEmpty ? deleteStoredSecret(secret) : chooseSecret(value, as: secret)
             }.value
             await keyChanged(provider, saved: !value.isEmpty)
             return nil
