@@ -118,6 +118,48 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-activity-") as temporary:
     report = activity()
     assert report["health"] == "ok" and report["errors"][0]["resolved"] is True, report
 
+    # A review that was run by hand on another engine says nothing about the one in use.
+    write_state(reviewed=[(shas[0], 5)], failed=[(sha, minutes, "claude exited with status 1") for sha, minutes in zip(shas[1:], (30, 20, 10))])
+    state = json.loads(state_path.read_text())
+    for record in state["reviewed"].values():
+        record["execution"] = {"one": {"provider": "openrouter", "model": "a/b"}}
+    state_path.write_text(json.dumps(state))
+    report = activity(expected_exit=20)
+    assert report["consecutiveFailedReviews"] == 3 and report["lastSuccessfulReviewAt"] is None, report
+
+    # A failed check has passed as soon as a later one works, even if no commit has needed a review since.
+    write_state(reviewed=[(shas[0], 500)])
+    write_log((60, "Watcher poll failed", "Invalid config: the file is not valid JSON"), (50, "Watching 1 worktree", ""))
+    report = activity()
+    assert report["health"] == "ok" and report["errors"][0]["resolved"] is True, report
+    write_log((60, "Watching 1 worktree", ""), (50, "Watcher poll failed", "Invalid config: the file is not valid JSON"))
+    assert activity(expected_exit=20)["errors"][0]["kind"] == "configuration"
+    write_log()
+
+    # What a specialist wrote about the code must not be taken for an engine problem.
+    answer = "tests returned neither findings nor NO_ISSUES: the quota check returns 401 unauthorized"
+    write_state(reviewed=[(shas[0], 500)], failed=[(shas[1], 30, answer)])
+    [error] = activity(expected_exit=10)["errors"]
+    assert error["kind"] == "review-failed" and "tries it again" in error["advice"], error
+    # Neither is the name of a branch, a folder or an agent.
+    incomplete = "1 of 9 specialists did not finish ({0}), so the review is incomplete.\n{0}: {1}"
+    log = "log: /cache/{0}-abc123/agent-1-bug.log"
+    for expected, answer in (
+        ("review-failed", "codex exited with status 1\n" + log.format("lane-ebay-rate-limit")),
+        ("review-failed", "claude exited with status 1 without a result\n" + log.format("fix-quota-report") + "\nIt stumbled"),
+        ("review-failed", "unauthorized-access returned neither findings nor NO_ISSUES: I looked at it"),
+        ("review-failed", incomplete.format("quota", "quota returned nothing.")),
+        ("timeout", incomplete.format("rate-limits", "claude timed out after 1800 seconds")),
+        ("timeout", "git timed out after 30s: git -C /worktrees/overloaded status"),
+        # What the engine itself says after them still counts.
+        ("usage-limit", "codex exited with status 1\n" + log.format("main") + "\nERROR: You've hit your usage limit."),
+        ("sign-in", incomplete.format("bug", "Claude Code is not authenticated for sandboxed reviews.")),
+    ):
+        write_state(reviewed=[(shas[0], 500)], failed=[(shas[1], 1, answer)])
+        [error] = activity(expected_exit=20 if expected in ("usage-limit", "sign-in") else 10)["errors"]
+        assert error["kind"] == expected, (expected, error)
+    write_log((60, "Watcher poll failed", license), (50, "Watching 1 worktree", license))
+
     # Clearing hides what was recorded so far and nothing after it.
     write_state(reviewed=[(shas[0], 500)], failed=[(shas[1], 30, "claude exited with status 1")])
     activity(expected_exit=20)
@@ -133,6 +175,29 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-activity-") as temporary:
     report = activity(expected_exit=10)
     [error] = report["errors"]
     assert error["sha"] == shas[2] and error["kind"] == "timeout", report
+
+    # Without the project folder nothing is reviewed, whatever else is well.
+    saved = config_path.read_text()
+    write_state(reviewed=[(shas[0], 5)])
+    config_path.write_text(json.dumps(dict(json.loads(saved), repoPath=str(home / "moved away"))))
+    report = activity(expected_exit=20)
+    assert report["health"] == "blocked" and "moved away" in report["summary"] and not report["willReviewNewCommits"], report
+    config_path.write_text(saved)
+
+    # Being busy for a moment holds reviews up like a limit does, and is not called one.
+    for error in ("Claude is overloaded; the review will be retried later.\nAPI Error: 529", "ERROR: 529 overloaded_error"):
+        write_state(reviewed=[(shas[0], 500)], failed=[(shas[1], 1, error)])
+        report = activity(expected_exit=20)
+        assert report["errors"][0]["kind"] == "overloaded" and "limit" not in report["errors"][0]["advice"], report
+
+    # What holds up every review cannot be cleared away while it is still going on.
+    limit = "Claude usage limit reached; the review will be retried later."
+    clear = [binary, "activity", "--config", str(config_path), "dismiss-errors"]
+    for minutes, blocked in ((1, True), (40, False)):
+        write_state(reviewed=[(shas[0], 500)], failed=[(shas[1], minutes, limit)])
+        subprocess.run(clear, check=True, capture_output=True, env=environment)
+        assert activity(expected_exit=20 if blocked else 0)["health"] == ("blocked" if blocked else "ok")
+    write_state(reviewed=[(shas[0], 500)], failed=[(shas[1], 30, "old"), (shas[2], -1, "claude timed out after 900 seconds")])
 
     text = subprocess.run(
         [binary, "activity", "--config", str(config_path)], capture_output=True, text=True, env=environment,

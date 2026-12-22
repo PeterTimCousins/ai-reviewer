@@ -1,35 +1,40 @@
 """Verify the production sandbox's preference IPC and isolation without an API call."""
 from pathlib import Path
 import os
+import shutil
 import subprocess
 import tempfile
 
 root = Path(__file__).resolve().parent.parent
-source = (root / "Sources/AIReviewerWatcher/main.swift").read_text()
+source = "".join(file.read_text() for file in sorted((root / "Sources/AIReviewerWatcher").glob("*.swift")))
 
-def function(name, next_name):
-    return source[source.index("func " + name + "("):source.index("func " + next_name + "(")]
+def function(name):
+    start = source.index("\nfunc " + name + "(") + 1
+    return source[start:source.index("\n}\n", start) + 3]
 
 with tempfile.TemporaryDirectory(prefix="ai-reviewer-sandbox-") as temporary:
     directory = Path(temporary).resolve()
     swift = directory / "profile.swift"
-    swift.write_text("import Foundation\n" + function("sandboxString", "copyCodexAuthMaterial")
-                     + function("sandboxProfile", "codexFailureMessage")
-                     + function("sanitizedCodexLogTail", "runCodexExecution") + """
+    swift.write_text("import Foundation\n" + function("sandboxPath") + function("sandboxString")
+                     + function("sandboxProfile")
+                     + function("sanitizedCodexLogTail") + """
 let directory = URL(fileURLWithPath: CommandLine.arguments[1])
 let log = directory.appendingPathComponent("startup.log")
 try "Error: Failed to synchronize managed preferences (code -32600)".write(to: log, atomically: true, encoding: .utf8)
 precondition(sanitizedCodexLogTail(logURL: log) == "Codex could not synchronize macOS managed preferences during startup.")
 try "Unknown error with sensitive content".write(to: log, atomically: true, encoding: .utf8)
 precondition(sanitizedCodexLogTail(logURL: log) == nil)
-print(sandboxProfile(bundleURL: directory, runURL: directory,
+print(sandboxProfile(projectURL: URL(fileURLWithPath: CommandLine.arguments[2]), runURL: directory,
                     authHomeURL: directory, outputURL: directory,
                     logURL: directory))
 """)
+    # The copy of the project, which a run shares with others and may only read.
+    project = Path(tempfile.mkdtemp(prefix="ai-reviewer-project-")).resolve()
+    (project / "file.txt").write_text("from the commit")
     generator = directory / "profile"
     subprocess.run(["swiftc", str(swift), "-o", str(generator)], check=True)
     profile = directory / "sandbox.sb"
-    profile.write_text(subprocess.check_output([str(generator), str(directory)], text=True))
+    profile.write_text(subprocess.check_output([str(generator), str(directory), str(project)], text=True))
     native = directory / "shm.c"
     native.write_text("""
 #include <fcntl.h>
@@ -64,8 +69,22 @@ int main(int argc, char **argv) {
         result = subprocess.run(["/usr/bin/sandbox-exec", "-f", str(profile),
                                  "/bin/cat", str(root / "README.md")], capture_output=True)
         assert result.returncode != 0, "Live repository must remain unreadable"
+        # Its own folder works. What other apps keep in the shared temporary folders, and other apps, are out of reach.
+        def attempt(*command):
+            return subprocess.run(["/usr/bin/sandbox-exec", "-f", str(profile), *command], capture_output=True).returncode == 0
+        assert attempt("/usr/bin/touch", str(directory / "own")) and attempt("/bin/cat", str(directory / "own"))
+        assert attempt("/bin/cat", str(project / "file.txt")), "The project's copy must be readable"
+        assert not attempt("/usr/bin/touch", str(project / "file.txt")), "The project's copy must not be writable"
+        for shared in ("/private/tmp", str(directory.parent)):
+            with tempfile.NamedTemporaryFile(dir=shared, prefix="ai-reviewer-decoy-") as other:
+                assert not attempt("/bin/cat", other.name), f"A file in {shared} must not be readable"
+                assert not attempt("/usr/bin/touch", other.name + "-new"), f"{shared} must not be writable"
+        for command in (("/usr/bin/open", "-g", str(directory)), ("/bin/ls", str(Path.home() / "Library")),
+                        ("/usr/bin/security", "find-generic-password", "-s", "com.ai-reviewer")):
+            assert not attempt(*command), command
     finally:
+        shutil.rmtree(project)
         for name in created:
             subprocess.run([str(helper), "delete", name], check=True)
 
-print("Sandbox checks passed (preferences IPC read, denied IPC write, unrelated IPC, live repository).")
+print("Sandbox checks passed (preferences IPC read, denied IPC write, unrelated IPC, live repository, shared temporary folders, keychain, other apps).")

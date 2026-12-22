@@ -1,9 +1,7 @@
-import AppKit
 import Foundation
 
-// The Activity page answers three questions first: what is being reviewed, what went wrong, and
-// what is being watched. Below that it lists what the reviewer did, one row per commit, taken from
-// the review ledger rather than the watcher's status log so nothing repeats.
+// How the reviewer is doing: what is being reviewed, what went wrong and whether it still matters, and what is
+// being watched. The window, the menu bar icon and the `activity` command all tell it from here.
 
 struct ActivityRunningReview: Sendable, Equatable {
     var sha: String
@@ -12,26 +10,15 @@ struct ActivityRunningReview: Sendable, Equatable {
     var startedAt: Date?
     var agentsStarted: Int
     var agentsFinished: Int
+    var agents: [ActivityRunningAgent] = []
 }
 
-enum ActivityTone: Sendable, Equatable {
-    case pass
-    case warn
-    case fail
-    case neutral
-    case quiet
-}
-
-struct ActivityEvent: Sendable, Equatable {
-    var date: Date
-    var title: String
-    var place: String?
-    var sha: String?
-    var outcome: String
-    var tone: ActivityTone
-    var detail: String?
-    /// Shown when the pointer rests on the outcome.
-    var hint: String?
+struct ActivityRunningAgent: Sendable, Equatable {
+    enum Stage: String, Sendable {
+        case waiting, reading, done
+    }
+    var id: String
+    var stage: Stage
 }
 
 /// How much an error matters to someone deciding whether to keep working.
@@ -63,8 +50,13 @@ struct ActivityProblem: Sendable, Equatable {
     var advice: String
     var sha: String?
     var place: String?
+    /// The engine it happened on, when the error says.
+    var engine: AIProvider?
+    var retryAt: Date?
     /// A review has succeeded since, so whatever caused this is no longer in the way.
     var resolved = false
+    /// It was a commit that was reviewed again, and the review from before is still there.
+    var keepsReview = false
 
     var needsAction: Bool {
         severity != .transient && !resolved
@@ -86,12 +78,12 @@ struct ActivitySnapshot: Sendable, Equatable {
     var worktreeNames: [String] = []
     var repoName = ""
     var worktreeError: String?
+    var ledgerError: String?
     /// When the watcher last started, if it has not stopped since.
     var watchingSince: Date?
-    var events: [ActivityEvent] = []
 }
 
-/// How far back the Errors row looks.
+/// How far back errors are looked for.
 let activityProblemWindow: TimeInterval = 7 * 24 * 3600
 
 // MARK: Diagnosis
@@ -103,12 +95,39 @@ struct ActivityDiagnosis {
 }
 
 /// Decides from an error's text whether it is noise, one failed review, or something that stops every review.
+/// Comes before the end of an engine's transcript in an error. What an agent wrote there is about the code.
+let transcriptNote = "\nThe end of its transcript:\n"
+
+/// The lines an engine wrote about itself, as opposed to what the model said.
+func engineErrorLines(_ log: String) -> [String] {
+    log.split(separator: "\n").map(String.init)
+        .filter { $0.range(of: #"^(\S+\s+)?ERROR[\s:]|^stream (error|disconnected)"#, options: .regularExpression) != nil }
+        .suffix(5)
+}
+
+/// An error without what a specialist wrote about the code, and without the names in it. A branch called
+/// `rate-limit` or an agent called "quota" says nothing about the engine.
+private func engineWords(_ message: String) -> String {
+    guard !message.contains(unusableAnswerNote) else {
+        return ""
+    }
+    let names = [
+        #"^\d+ of \d+ specialists did not finish \(.*\), so the review is incomplete\.\n[^:\n]+: "#,
+        #"(?m)^log: .*$"#,
+        #"(?m)^.* returned nothing\.$"#,
+        #"(?m)(?<=^git timed out after \d{1,9}s): .*$"#
+    ]
+    return names.reduce(message.components(separatedBy: transcriptNote)[0]) {
+        $0.replacingOccurrences(of: $1, with: "", options: .regularExpression)
+    }
+}
+
 func diagnoseReviewerError(_ message: String, sha: String?) -> ActivityDiagnosis {
-    let text = message.lowercased()
+    let text = engineWords(message).lowercased()
     func has(_ needles: String...) -> Bool {
         needles.contains { text.contains($0) }
     }
-    let rerun = sha.map { "Rerun it and wait for the result with `reviews rerun \($0.prefix(12)) --wait`." } ?? "Rerun the review."
+    let rerun = sha.map { "`reviews rerun \($0.prefix(12)) --wait` reruns it now and waits for the result." } ?? "Rerun the review."
 
     if has("cannot change to") && has("no such file or directory") {
         return ActivityDiagnosis(
@@ -129,14 +148,21 @@ func diagnoseReviewerError(_ message: String, sha: String?) -> ActivityDiagnosis
         return ActivityDiagnosis(
             kind: "sign-in",
             severity: .blocking,
-            advice: "The review engine is not signed in. Fix it on the Providers page (or run the engine's login command), then rerun the failed reviews."
+            advice: "The review engine is not signed in. Fix it under Settings, Providers (or run the engine's login command), then the failed reviews are tried again."
+        )
+    }
+    if has("keychain could not be read", "keychain did not answer") {
+        return ActivityDiagnosis(
+            kind: "keychain-locked",
+            severity: .blocking,
+            advice: "The login keychain is locked, so the saved key cannot be read. Unlock it in Keychain Access; reviews then carry on."
         )
     }
     if has("cli not found", "not found. install") {
         return ActivityDiagnosis(
             kind: "engine-missing",
             severity: .blocking,
-            advice: "The review engine's command line tool is missing. Install it from the Providers page, or switch engine with `engine set`."
+            advice: "The review engine's command line tool is missing. Install it under Settings, Providers, or switch engine with `engine set`."
         )
     }
     if has("xcode license") {
@@ -146,25 +172,32 @@ func diagnoseReviewerError(_ message: String, sha: String?) -> ActivityDiagnosis
             advice: "Git is blocked until the Xcode license is accepted. Run `sudo xcodebuild -license` in Terminal."
         )
     }
-    if has("usage limit", "rate limit", "rate_limit", "quota", "too many requests", "overloaded") {
+    if isUsageLimitMessage(text) {
         return ActivityDiagnosis(
             kind: "usage-limit",
             severity: .blocking,
             advice: "The engine's plan limit was reached. Wait for it to reset or switch engine with `engine set`; failed reviews are retried."
         )
     }
+    if isOverloadedMessage(text) {
+        return ActivityDiagnosis(
+            kind: "overloaded",
+            severity: .blocking,
+            advice: "The engine has too much to do at the moment. Nothing to fix; it is tried again every few minutes."
+        )
+    }
     if has("invalid config", "is not a git worktree", "numeric settings must be") {
         return ActivityDiagnosis(
             kind: "configuration",
             severity: .blocking,
-            advice: "A setting is wrong. Check it with `config show` or on the Settings page."
+            advice: "A setting is wrong. Check it with `config show` or under Settings."
         )
     }
     if has("timed out") {
         return ActivityDiagnosis(
             kind: "timeout",
             severity: .attention,
-            advice: "The review ran out of time. \(rerun) If it keeps happening, raise the agent timeout in Settings."
+            advice: "The review ran out of time. \(rerun) If it keeps happening, raise `codexTimeoutSeconds` with `config set`."
         )
     }
     if sha != nil {
@@ -183,7 +216,7 @@ func diagnoseReviewerError(_ message: String, sha: String?) -> ActivityDiagnosis
 
 // MARK: Clearing errors
 
-private func activityDismissalURL() -> URL {
+func activityDismissalURL() -> URL {
     appSupportURL().appendingPathComponent("activity.json")
 }
 
@@ -197,7 +230,7 @@ func activityErrorsDismissedAt() -> Date? {
     return ISO8601DateFormatter().date(from: value)
 }
 
-/// Hides every error recorded so far from the Activity page and the `activity` command.
+/// Hides every error recorded so far.
 /// Nothing is deleted: the log and the ledger keep them, and failed reviews can still be rerun.
 func dismissActivityErrors(at date: Date = Date()) throws {
     let url = activityDismissalURL()
@@ -224,11 +257,11 @@ private struct ActivityLedgerEntry {
     var place: String
     var reportPaths: [String] = []
     var note = ""
-}
-
-private struct ActivityReportSummary {
-    var verdict: String?
-    var findings: Int
+    var failure: ReviewFailureRecord?
+    /// A review from before still stands, so this one is not missing and is not tried again by itself.
+    var hasReview = false
+    /// The engines it ran on. Empty when none was needed, nil when the record is too old to say.
+    var engines: Set<AIProvider>?
 }
 
 /// Remembers what was read from the ledger, Git and report files, so a refresh every few seconds stays cheap.
@@ -240,14 +273,10 @@ private final class ActivityCache: @unchecked Sendable {
     private var recent: [ActivityLedgerEntry] = []
     private var failures: [ActivityLedgerEntry] = []
     private var subjects: [String: String] = [:]
-    private var reports: [String: ActivityReportSummary] = [:]
 
     func ledger(config: AppConfig) -> (recent: [ActivityLedgerEntry], failures: [ActivityLedgerEntry]) {
         let url = stateURL(config: config)
-        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
-        let modified = (attributes?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
-        let size = (attributes?[.size] as? NSNumber)?.intValue ?? 0
-        let stamp = "\(url.path)|\(modified)|\(size)"
+        let stamp = "\(url.path)|\(fileStamp(url))"
 
         lock.lock()
         if stamp == ledgerStamp {
@@ -271,7 +300,8 @@ private final class ActivityCache: @unchecked Sendable {
                     sha: record.sha,
                     date: record.reviewedAt,
                     place: place(record.worktreeID, record.worktreeBranch),
-                    reportPaths: [record.localReviewPath, record.copiedReportPath]
+                    reportPaths: [record.localReviewPath, record.copiedReportPath],
+                    engines: record.execution.map { Set($0.values.map(\.provider)) }
                 ))
             }
             for record in (state.skipped ?? [:]).values {
@@ -283,13 +313,17 @@ private final class ActivityCache: @unchecked Sendable {
                     note: record.reason
                 ))
             }
+            let reviewed = Set(state.reviewed.values.map(\.sha))
             for record in state.failed.values {
                 let entry = ActivityLedgerEntry(
                     kind: .failed,
                     sha: record.sha,
                     date: record.failedAt,
                     place: place(record.worktreeID, record.worktreeBranch),
-                    note: record.error
+                    note: record.error,
+                    failure: record,
+                    hasReview: reviewed.contains(record.sha),
+                    engines: record.engine.map { [$0] } ?? record.execution.map { Set($0.values.map(\.provider)) }
                 )
                 entries.append(entry)
                 failed.append(entry)
@@ -321,47 +355,12 @@ private final class ActivityCache: @unchecked Sendable {
         lock.unlock()
         return subject.isEmpty ? nil : subject
     }
-
-    func report(paths: [String]) -> ActivityReportSummary? {
-        for path in paths where !path.isEmpty {
-            lock.lock()
-            let cached = reports[path]
-            lock.unlock()
-            if let cached {
-                return cached
-            }
-            guard let text = readTextFileIfPresent(path: path) else {
-                continue
-            }
-            let lines = text.components(separatedBy: .newlines)
-            let verdict = lines.first { $0.hasPrefix("VERDICT:") }
-                .map { String($0.dropFirst("VERDICT:".count)).trimmingCharacters(in: .whitespaces).uppercased() }
-            let findings = lines.filter { $0.range(of: #"^\[[0-9]+\|"#, options: .regularExpression) != nil }.count
-            let summary = ActivityReportSummary(verdict: verdict, findings: findings)
-            lock.lock()
-            reports[path] = summary
-            lock.unlock()
-            return summary
-        }
-        return nil
-    }
 }
 
 /// An error with its quoted paths blanked, so the same failure in different folders groups together.
 private func activityProblemKey(_ message: String) -> String {
     let firstLine = message.components(separatedBy: "\n").first ?? message
     return firstLine.replacingOccurrences(of: #"'[^']*'"#, with: "'…'", options: .regularExpression)
-}
-
-private func readableSkipReason(_ reason: String) -> String {
-    switch reason {
-    case "commit message bypass marker":
-        return "The commit message asks to skip review."
-    case "merge commit":
-        return "Merge commits are not reviewed."
-    default:
-        return reason
-    }
 }
 
 // MARK: What is running
@@ -413,7 +412,11 @@ private func runningReview(sha: String, startedAt: Date, config: AppConfig, repo
         at: bundlesURL(config: config),
         includingPropertiesForKeys: [.contentModificationDateKey]
     )) ?? []
-    guard let bundle = bundles.first(where: { $0.lastPathComponent.hasSuffix("-\(sha)") }) else {
+    // The same commit can have been reviewed in another worktree before. The one written to last is this one.
+    func changed(_ url: URL) -> Date {
+        (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+    }
+    guard let bundle = bundles.filter({ $0.lastPathComponent.hasSuffix("-\(sha)") }).max(by: { changed($0) < changed($1) }) else {
         return review
     }
     if let data = try? Data(contentsOf: bundle.appendingPathComponent("bundle.json")),
@@ -425,16 +428,24 @@ private func runningReview(sha: String, startedAt: Date, config: AppConfig, repo
         includingPropertiesForKeys: [.contentModificationDateKey]
     )) ?? []
     // A rerun reuses the bundle folder, so only files written since this run began count.
-    let fresh = files.filter { url in
-        guard url.lastPathComponent.hasPrefix("agent-"),
-              let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate else {
-            return false
+    let fresh = Set(files.filter { url in
+        ((try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate).map {
+            $0 >= startedAt.addingTimeInterval(-2)
+        } ?? false
+    }.map(\.lastPathComponent))
+    let written = fresh.filter { $0.hasPrefix("agent-") }
+    review.agentsFinished = written.filter { $0.hasSuffix(".md") }.count
+    review.agentsStarted = max(written.filter { $0.hasSuffix(".log") }.count, review.agentsFinished)
+    let planned = plannedAgentsURL(bundleURL: bundle)
+    if fresh.contains(planned.lastPathComponent), let data = try? Data(contentsOf: planned),
+       let ids = try? JSONDecoder().decode([String].self, from: data) {
+        review.agents = ids.enumerated().map { index, id in
+            let name = "agent-\(index + 1)-\(safeFilenameComponent(id, fallback: "agent"))"
+            return ActivityRunningAgent(
+                id: id, stage: written.contains(name + ".md") ? .done : written.contains(name + ".log") ? .reading : .waiting
+            )
         }
-        return modified >= startedAt.addingTimeInterval(-2)
     }
-    review.agentsStarted = fresh.filter { $0.pathExtension == "log" }.count
-    review.agentsFinished = fresh.filter { $0.pathExtension == "md" }.count
-    review.agentsStarted = max(review.agentsStarted, review.agentsFinished)
     return review
 }
 
@@ -451,6 +462,26 @@ private struct WatcherLogEntry {
     var date: Date
     var title = ""
     var message = ""
+    var isFailedCheck = false
+    var recovered = false
+}
+
+private final class WatcherLogCache: @unchecked Sendable {
+    static let shared = WatcherLogCache()
+    private let lock = NSLock()
+    private var known: (stamp: String, entries: [WatcherLogEntry])?
+
+    func entries(_ read: () -> [WatcherLogEntry]) -> [WatcherLogEntry] {
+        lock.lock()
+        defer { lock.unlock() }
+        let stamp = fileStamp(watcherLogURL())
+        if let known, known.stamp == stamp {
+            return known.entries
+        }
+        let entries = read()
+        known = (stamp, entries)
+        return entries
+    }
 }
 
 /// The parts of the watcher's status log the ledger cannot tell us: starts, stops, and errors
@@ -474,6 +505,12 @@ private func watcherLogEntries(iso: ISO8601DateFormatter) -> [WatcherLogEntry] {
         let status = (line as NSString).substring(with: match.range(at: 2))
         let error = (line as NSString).substring(with: match.range(at: 6))
         lastWasProblem = false
+        if status.hasPrefix("Watching") || status.hasPrefix("Reviewing"), error.isEmpty {
+            // The next check worked, so whatever stopped an earlier one has passed.
+            for index in entries.indices where entries[index].kind == .problem && entries[index].isFailedCheck {
+                entries[index].recovered = true
+            }
+        }
         if status.hasPrefix("Starting watcher") {
             entries.append(WatcherLogEntry(kind: .started, date: date))
         } else if status.hasPrefix("Watcher stopped") {
@@ -492,7 +529,9 @@ private func watcherLogEntries(iso: ISO8601DateFormatter) -> [WatcherLogEntry] {
                 // The error from an earlier line is repeated on every status until it clears.
                 continue
             }
-            entries.append(WatcherLogEntry(kind: .problem, date: date, title: title, message: error))
+            entries.append(WatcherLogEntry(
+                kind: .problem, date: date, title: title, message: error, isFailedCheck: status.hasPrefix("Watcher poll failed")
+            ))
             lastWasProblem = true
         }
     }
@@ -501,8 +540,8 @@ private func watcherLogEntries(iso: ISO8601DateFormatter) -> [WatcherLogEntry] {
 
 // MARK: Snapshot
 
-/// Reads everything the Activity page shows. Touches Git and the disk, so call it off the main thread.
-func buildActivitySnapshot(config: AppConfig, includeTimeline: Bool = true) -> ActivitySnapshot {
+/// Touches Git and the disk, so call it off the main thread.
+func buildActivitySnapshot(config: AppConfig, targets listed: Result<[WorktreeTarget], Error>? = nil) -> ActivitySnapshot {
     var snapshot = ActivitySnapshot()
     let repoPath = repoURL(config: config).path
     snapshot.repoName = URL(fileURLWithPath: repoPath).lastPathComponent
@@ -510,7 +549,7 @@ func buildActivitySnapshot(config: AppConfig, includeTimeline: Bool = true) -> A
     let now = Date()
 
     do {
-        let targets = try configuredWorktreeTargets(config: config)
+        let targets = try listed?.get() ?? configuredWorktreeTargets(config: config)
         snapshot.worktreeNames = targets.map { target in
             if let branch = target.branch, !branch.isEmpty {
                 return branch
@@ -525,63 +564,33 @@ func buildActivitySnapshot(config: AppConfig, includeTimeline: Bool = true) -> A
         runningReview(sha: $0.sha, startedAt: $0.startedAt, config: config, repoPath: repoPath)
     }
 
-    let ledger = ActivityCache.shared.ledger(config: config)
-    var events: [ActivityEvent] = []
-    for entry in ledger.recent where includeTimeline {
-        guard let date = iso.date(from: entry.date) else {
-            continue
-        }
-        let title = ActivityCache.shared.subject(of: entry.sha, repoPath: repoPath) ?? "Commit \(entry.sha.prefix(9))"
-        var event = ActivityEvent(
-            date: date,
-            title: title,
-            place: entry.place.isEmpty ? nil : entry.place,
-            sha: String(entry.sha.prefix(9)),
-            outcome: "Reviewed",
-            tone: .neutral
-        )
-        switch entry.kind {
-        case .reviewed:
-            if let report = ActivityCache.shared.report(paths: entry.reportPaths) {
-                let count = report.findings == 1 ? "1 finding" : "\(report.findings) findings"
-                switch report.verdict {
-                case "PASS":
-                    event.outcome = "Pass"
-                    event.tone = .pass
-                case "WARN":
-                    event.outcome = count
-                    event.tone = .warn
-                case "FAIL":
-                    event.outcome = count
-                    event.tone = .fail
-                default:
-                    break
-                }
-            }
-        case .skipped:
-            event.outcome = "Skipped"
-            event.tone = .quiet
-            event.hint = readableSkipReason(entry.note)
-        case .failed:
-            event.outcome = "Run failed"
-            event.tone = .fail
-            event.detail = entry.note
-        }
-        events.append(event)
+    do {
+        _ = try loadState(config: config)
+    } catch {
+        snapshot.ledgerError = "\(error)"
     }
-    let oldestShown = events.map(\.date).min() ?? now.addingTimeInterval(-activityProblemWindow)
-
+    let ledger = ActivityCache.shared.ledger(config: config)
     // How things stand: the newest review that worked, and how many have failed in a row since.
     let dismissedBefore = activityErrorsDismissedAt()
     snapshot.dismissedBefore = dismissedBefore
     var countingFailures = true
+    let engine = config.resolvedAIProvider
+    let inUse = config.enginesInUse()
     for entry in ledger.recent where entry.kind != .skipped {
+        // Only reviews that ran on the engine in use say whether it works.
+        if let engines = entry.engines, engines.isDisjoint(with: inUse), entry.kind == .reviewed || !engines.isEmpty {
+            continue
+        }
         guard let date = iso.date(from: entry.date) else {
             continue
         }
         if entry.kind == .reviewed {
             snapshot.lastSuccess = date
             break
+        }
+        // Whoever asked for another review of the same commit was told, and nothing is missing.
+        guard !entry.hasReview else {
+            continue
         }
         if countingFailures, dismissedBefore.map({ date > $0 }) ?? true {
             snapshot.consecutiveFailures += 1
@@ -603,23 +612,51 @@ func buildActivitySnapshot(config: AppConfig, includeTimeline: Bool = true) -> A
             continue
         }
         ledgerMessages.insert(failure.note)
-        if dismissed(date) {
-            continue
-        }
         if date < windowStart {
+            guard !dismissed(date) else {
+                continue
+            }
             snapshot.olderFailures += 1
             if snapshot.newestOlderFailure.map({ date > $0 }) ?? true {
                 snapshot.newestOlderFailure = date
             }
             continue
         }
-        let subject = ActivityCache.shared.subject(of: failure.sha, repoPath: repoPath) ?? "commit \(failure.sha.prefix(9))"
         var diagnosis = diagnoseReviewerError(failure.note, sha: failure.sha)
-        if diagnosis.severity == .blocking, let lastSuccess, lastSuccess > date {
+        let failedOn = failure.engines?.first ?? engine
+        let workedSince = (try? ledgerIndexes(config: config))?.lastSuccess(of: failedOn).flatMap { iso.date(from: $0) }
+        if diagnosis.severity == .blocking, !inUse.contains(failedOn) {
+            diagnosis.severity = .attention
+            diagnosis.advice = "This was on \(providerDisplayName(failedOn)), which is no longer the review engine. "
+                + "`reviews rerun \(failure.sha.prefix(12))` reviews it on \(providerDisplayName(engine))."
+        } else if diagnosis.severity == .blocking, EnginePauses.shared.wasFixed(failedOn, since: date) {
+            diagnosis.severity = .attention
+            diagnosis.advice = "\(providerDisplayName(failedOn)) has been put right since."
+        } else if diagnosis.severity == .blocking, let workedSince, workedSince > date {
             // Reviews have worked since, so the cause is gone; only this commit is left unreviewed.
             diagnosis.severity = .attention
             diagnosis.advice = "The cause looks fixed, because reviews have succeeded since. "
                 + "Rerun this one with `reviews rerun \(failure.sha.prefix(12))`."
+        }
+        // What holds up every review is tried again every few minutes. While that keeps failing it cannot be cleared away.
+        if dismissed(date), diagnosis.severity != .blocking || now.timeIntervalSince(date) > TimeInterval(engineRetrySeconds + 300) {
+            continue
+        }
+        let subject = ActivityCache.shared.subject(of: failure.sha, repoPath: repoPath) ?? "commit \(failure.sha.prefix(9))"
+        var retryAt: Date?
+        if failure.hasReview {
+            diagnosis.advice += " The review from before is kept."
+        } else if let record = failure.failure {
+            switch retryDecision(record, retryAfterSeconds: config.failedReviewRetrySeconds, inUse: inUse, now: now) {
+            case .at(let due) where due <= now:
+                retryAt = due
+                diagnosis.advice += " The watcher tries it again at its next check."
+            case .at(let due):
+                retryAt = due
+                diagnosis.advice += " The watcher tries it again at \(due.formatted(date: .omitted, time: .shortened))."
+            case .never:
+                diagnosis.advice += " It has failed too often to be tried again by itself."
+            }
         }
         problems.append(ActivityProblem(
             date: date,
@@ -630,11 +667,13 @@ func buildActivitySnapshot(config: AppConfig, includeTimeline: Bool = true) -> A
             severity: diagnosis.severity,
             advice: diagnosis.advice,
             sha: failure.sha,
-            place: failure.place.isEmpty ? nil : failure.place
+            place: failure.place.isEmpty ? nil : failure.place,
+            engine: failedOn, retryAt: retryAt, resolved: failure.hasReview && diagnosis.severity != .blocking,
+            keepsReview: failure.hasReview
         ))
     }
 
-    let logEntries = watcherLogEntries(iso: iso)
+    let logEntries = WatcherLogCache.shared.entries { watcherLogEntries(iso: iso) }
     var grouped: [String: ActivityProblem] = [:]
     for entry in logEntries where entry.kind == .problem && entry.date >= windowStart && !dismissed(entry.date) {
         let firstLine = entry.message.components(separatedBy: "\n").first ?? entry.message
@@ -645,9 +684,10 @@ func buildActivitySnapshot(config: AppConfig, includeTimeline: Bool = true) -> A
         if var existing = grouped[key] {
             existing.count += 1
             existing.firstSeen = min(existing.firstSeen, entry.date)
-            if entry.date > existing.date {
+            if entry.date >= existing.date {
                 existing.date = entry.date
                 existing.message = entry.message
+                existing.resolved = entry.recovered
             }
             grouped[key] = existing
         } else {
@@ -659,12 +699,17 @@ func buildActivitySnapshot(config: AppConfig, includeTimeline: Bool = true) -> A
                 message: entry.message,
                 kind: diagnosis.kind,
                 severity: diagnosis.severity,
-                advice: diagnosis.advice
+                advice: diagnosis.advice,
+                resolved: entry.recovered
             )
         }
     }
     for var problem in grouped.values {
-        if problem.severity != .transient, let lastSuccess, lastSuccess > problem.date {
+        if problem.resolved {
+            problem.advice = "Nothing to do now. Checking has worked again since."
+        }
+        // To the second, so a retry that worked at once has the same time. A failure after it is in the ledger itself.
+        if problem.severity != .transient, let lastSuccess, lastSuccess >= problem.date {
             problem.resolved = true
             problem.advice = "Nothing to do now. Reviews have succeeded since this last happened."
         }
@@ -685,10 +730,13 @@ func buildActivitySnapshot(config: AppConfig, includeTimeline: Bool = true) -> A
     if let first = blocking.first {
         snapshot.health = .blocked
         snapshot.healthSummary = "Reviews are blocked: \(first.title). \(first.advice)"
+    } else if let error = snapshot.worktreeError ?? snapshot.ledgerError {
+        snapshot.health = .blocked
+        snapshot.healthSummary = "Reviews are blocked. \(error)"
     } else if snapshot.consecutiveFailures >= 3 {
         snapshot.health = .blocked
         snapshot.healthSummary = "The last \(snapshot.consecutiveFailures) reviews all failed, so the review engine is "
-            + "probably not working. Check the Providers page and the newest error before relying on reviews."
+            + "probably not working. Check the providers and the newest error before relying on reviews."
     } else if !needingAction.isEmpty {
         snapshot.health = .attention
         let count = needingAction.count
@@ -702,527 +750,11 @@ func buildActivitySnapshot(config: AppConfig, includeTimeline: Bool = true) -> A
         snapshot.healthSummary = "No errors in the last 7 days."
     }
 
-    // Starts and stops are not rows of their own: the Watching row says whether it is running and since when.
     if let latest = logEntries.last(where: { $0.kind != .problem }), latest.kind == .started {
         snapshot.watchingSince = latest.date
     }
-    for entry in logEntries where entry.kind == .problem && entry.date >= oldestShown {
-        let firstLine = entry.message.components(separatedBy: "\n").first ?? entry.message
-        guard !ledgerMessages.contains(entry.message), !ledgerMessages.contains(firstLine) else {
-            continue
-        }
-        let harmless = diagnoseReviewerError(entry.message, sha: nil).severity == .transient
-        events.append(ActivityEvent(
-            date: entry.date, title: entry.title, outcome: "Error", tone: harmless ? .quiet : .fail, detail: entry.message
-        ))
-    }
-    events.sort { $0.date > $1.date }
-
-    // The same error many times in a day is one row, at its latest time, with a count.
-    let calendar = Calendar.current
-    var errorRows: [String: Int] = [:]
-    var errorCounts: [String: Int] = [:]
-    var deduplicated: [ActivityEvent] = []
-    for event in events {
-        guard event.outcome == "Error", includeTimeline else {
-            deduplicated.append(event)
-            continue
-        }
-        let key = "\(calendar.startOfDay(for: event.date).timeIntervalSince1970)|\(event.title)|"
-            + activityProblemKey(event.detail ?? "")
-        if errorRows[key] == nil {
-            errorRows[key] = deduplicated.count
-            deduplicated.append(event)
-        }
-        errorCounts[key, default: 0] += 1
-    }
-    for (key, row) in errorRows {
-        if let count = errorCounts[key], count > 1 {
-            deduplicated[row].outcome = "Error, \(count) times"
-        }
-    }
-    events = deduplicated
-
-    snapshot.events = Array(events.prefix(100))
     return snapshot
 }
-
-extension ActivitySnapshot {
-    /// Made-up content for `ui-snapshot`, so the busy and failing states can be checked by eye.
-    static func sample(now: Date = Date()) -> ActivitySnapshot {
-        var snapshot = ActivitySnapshot()
-        snapshot.repoName = "example-repo"
-        snapshot.worktreeNames = ["main", "feature/checkout", "fix/login-timeout", "release/2.4"]
-        snapshot.running = [
-            ActivityRunningReview(
-                sha: "4f2a91c07d3e5b8a", subject: "feat(checkout): hold stock while a payment is pending",
-                place: "feature-checkout", startedAt: now.addingTimeInterval(-190), agentsStarted: 7, agentsFinished: 4
-            )
-        ]
-        snapshot.problems = [
-            ActivityProblem(
-                date: now.addingTimeInterval(-2400),
-                firstSeen: now.addingTimeInterval(-2400),
-                title: "Review failed: fix(login): refresh the session before it expires",
-                message: "claude exited with status 1\nlog: ~/Library/Caches/com.ai-reviewer/bundles/fix-login-timeout-91be/agent-2-bug.log",
-                kind: "review-failed",
-                severity: .attention,
-                advice: "This one review did not finish; other commits are still reviewed. Rerun it with `reviews rerun 91be77d04c1a`.",
-                sha: "91be77d04c1a",
-                place: "fix-login-timeout"
-            ),
-            ActivityProblem(
-                date: now.addingTimeInterval(-9000),
-                firstSeen: now.addingTimeInterval(-90000),
-                title: "A worktree was removed while it was being checked",
-                message: "fatal: cannot change to '/Users/example/worktrees/old-branch': No such file or directory",
-                count: 12,
-                kind: "worktree-removed",
-                severity: .transient,
-                advice: "Nothing to do. A worktree was deleted while it was being checked; later checks carry on without it."
-            )
-        ]
-        snapshot.health = .attention
-        snapshot.healthSummary = "1 review did not finish and can be rerun. Other commits are still being reviewed."
-        snapshot.watchingSince = now.addingTimeInterval(-5200)
-        snapshot.olderFailures = 3
-        snapshot.newestOlderFailure = now.addingTimeInterval(-40 * 24 * 3600)
-        snapshot.events = [
-            ActivityEvent(
-                date: now.addingTimeInterval(-600), title: "feat(cart): keep the basket when the tab is restored",
-                place: "feature-checkout", sha: "a81c03e2f", outcome: "Pass", tone: .pass
-            ),
-            ActivityEvent(
-                date: now.addingTimeInterval(-2400), title: "fix(login): refresh the session before it expires",
-                place: "fix-login-timeout", sha: "91be77d04", outcome: "Run failed", tone: .fail,
-                detail: "claude exited with status 1"
-            ),
-            ActivityEvent(
-                date: now.addingTimeInterval(-7000), title: "feat(orders): cancel what is still unsent",
-                place: "main", sha: "0c9d1e5aa", outcome: "3 findings", tone: .warn
-            ),
-            ActivityEvent(
-                date: now.addingTimeInterval(-9000), title: "A worktree was removed while it was being checked",
-                outcome: "Error, 12 times", tone: .quiet,
-                detail: "fatal: cannot change to '/Users/example/worktrees/old-branch': No such file or directory"
-            ),
-            ActivityEvent(
-                date: now.addingTimeInterval(-90000), title: "Merge branch 'release/2.4'",
-                place: "main", sha: "77aa01b3c", outcome: "Skipped", tone: .quiet,
-                hint: "Merge commits are not reviewed."
-            )
-        ]
-        return snapshot
-    }
-}
-
-// MARK: Page
-
-/// A wrapping label that stops after `lines` lines and keeps the rest for the hover.
-@MainActor
-private func activityParagraph(_ string: String, size: CGFloat, color: NSColor, lines: Int) -> NSTextField {
-    let label = textLabel(string, size: size, color: color, wraps: true)
-    label.maximumNumberOfLines = lines
-    label.lineBreakMode = .byWordWrapping
-    label.cell?.truncatesLastVisibleLine = true
-    label.toolTip = string
-    return label
-}
-
-@MainActor
-private func activityColor(_ tone: ActivityTone) -> NSColor {
-    switch tone {
-    case .pass:
-        return Theme.pass
-    case .warn:
-        return Theme.warn
-    case .fail:
-        return Theme.fail
-    case .neutral:
-        return Theme.inkMuted
-    case .quiet:
-        return Theme.inkSubtle
-    }
-}
-
-private func activityElapsed(since date: Date, now: Date) -> String {
-    let seconds = max(0, Int(now.timeIntervalSince(date)))
-    if seconds < 60 {
-        return "started just now"
-    }
-    let minutes = seconds / 60
-    if minutes < 60 {
-        return "started \(minutes) min ago"
-    }
-    return "started \(minutes / 60) h \(minutes % 60) min ago"
-}
-
-/// One of the three rows at the top: a coloured dot, what the row is about, and the answer.
-@MainActor
-private func activityStatusRow(dot: NSColor, label: String, content: [NSView]) -> NSView {
-    let row = NSView()
-    row.translatesAutoresizingMaskIntoConstraints = false
-    let dotView = StatusDot(color: dot)
-    let labelView = textLabel(label, size: 13, weight: .medium)
-    let stack = NSStackView(views: content)
-    stack.orientation = .vertical
-    stack.alignment = .leading
-    stack.spacing = 3
-    stack.translatesAutoresizingMaskIntoConstraints = false
-    for view in content {
-        view.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor).isActive = true
-    }
-    row.addSubview(dotView)
-    row.addSubview(labelView)
-    row.addSubview(stack)
-    NSLayoutConstraint.activate([
-        dotView.leadingAnchor.constraint(equalTo: row.leadingAnchor),
-        dotView.centerYAnchor.constraint(equalTo: labelView.centerYAnchor),
-        labelView.leadingAnchor.constraint(equalTo: dotView.trailingAnchor, constant: 9),
-        labelView.topAnchor.constraint(equalTo: row.topAnchor),
-        stack.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 116),
-        stack.trailingAnchor.constraint(equalTo: row.trailingAnchor),
-        stack.topAnchor.constraint(equalTo: row.topAnchor),
-        stack.bottomAnchor.constraint(equalTo: row.bottomAnchor),
-        row.heightAnchor.constraint(greaterThanOrEqualToConstant: 18)
-    ])
-    return row
-}
-
-/// Worktree and commit on one quiet line, with only the hash in mono.
-@MainActor
-private func activityMetaLabel(place: String?, sha: String?, extra: [String] = []) -> NSTextField {
-    let meta = NSMutableAttributedString()
-    func append(_ string: String, mono: Bool = false, color: NSColor = Theme.inkMuted) {
-        if meta.length > 0 {
-            meta.append(NSAttributedString(string: "   "))
-        }
-        meta.append(NSAttributedString(string: string, attributes: [
-            .font: mono ? Theme.mono(11) : Theme.text(11.5),
-            .foregroundColor: color
-        ]))
-    }
-    if let place, !place.isEmpty {
-        append(place)
-    }
-    if let sha, !sha.isEmpty {
-        append(String(sha.prefix(9)), mono: true, color: Theme.inkSubtle)
-    }
-    for item in extra {
-        append(item, color: Theme.inkSubtle)
-    }
-    let label = textLabel("", size: 11.5, color: Theme.inkMuted)
-    label.attributedStringValue = meta
-    return label
-}
-
-@MainActor
-private func activityEventRow(_ event: ActivityEvent, timeFormatter: DateFormatter) -> NSView {
-    let row = NSView()
-    row.translatesAutoresizingMaskIntoConstraints = false
-    let time = textLabel(timeFormatter.string(from: event.date), size: 11.5, color: Theme.inkSubtle)
-    time.alignment = .right
-
-    let quiet = event.tone == .quiet
-    let title = textLabel(event.title, size: 13, color: quiet ? Theme.inkMuted : Theme.ink)
-    var lines: [NSView] = [title]
-    if event.place != nil || event.sha != nil {
-        lines.append(activityMetaLabel(place: event.place, sha: event.sha))
-    }
-    if let detail = event.detail, !detail.isEmpty {
-        lines.append(activityParagraph(
-            detail, size: 12, color: event.tone == .fail ? Theme.fail : Theme.inkSubtle, lines: 3
-        ))
-    }
-    let stack = NSStackView(views: lines)
-    stack.orientation = .vertical
-    stack.alignment = .leading
-    stack.spacing = 2
-    stack.translatesAutoresizingMaskIntoConstraints = false
-    for view in lines {
-        view.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor).isActive = true
-    }
-
-    let outcome = textLabel(event.outcome, size: 12, weight: .medium, color: activityColor(event.tone))
-    outcome.setContentCompressionResistancePriority(.required, for: .horizontal)
-    outcome.setContentHuggingPriority(.required, for: .horizontal)
-    outcome.toolTip = event.hint
-
-    row.addSubview(time)
-    row.addSubview(stack)
-    row.addSubview(outcome)
-    NSLayoutConstraint.activate([
-        time.leadingAnchor.constraint(equalTo: row.leadingAnchor),
-        time.widthAnchor.constraint(equalToConstant: 62),
-        time.firstBaselineAnchor.constraint(equalTo: title.firstBaselineAnchor),
-        stack.leadingAnchor.constraint(equalTo: time.trailingAnchor, constant: 16),
-        stack.topAnchor.constraint(equalTo: row.topAnchor),
-        stack.bottomAnchor.constraint(equalTo: row.bottomAnchor),
-        stack.trailingAnchor.constraint(lessThanOrEqualTo: outcome.leadingAnchor, constant: -16),
-        outcome.trailingAnchor.constraint(equalTo: row.trailingAnchor),
-        outcome.firstBaselineAnchor.constraint(equalTo: title.firstBaselineAnchor)
-    ])
-    return row
-}
-
-/// The whole Activity page as a column: the three answers, then what happened, newest first.
-@MainActor
-func buildActivityPage(
-    snapshot: ActivitySnapshot?,
-    watcherRunning: Bool,
-    queued: Int,
-    filters: [NSView] = [],
-    clearErrors: NSView? = nil,
-    hideSkipped: Bool = false,
-    errorsOnly: Bool = false,
-    now: Date = Date()
-) -> NSStackView {
-    let page = NSStackView()
-    page.orientation = .vertical
-    page.alignment = .leading
-    page.spacing = 0
-
-    func add(_ view: NSView, spacingAfter: CGFloat) {
-        page.addArrangedSubview(view)
-        view.widthAnchor.constraint(equalTo: page.widthAnchor).isActive = true
-        page.setCustomSpacing(spacingAfter, after: view)
-    }
-
-    let status = FormCard()
-    let rowInsets = NSEdgeInsets(top: 13, left: 16, bottom: 13, right: 16)
-
-    guard let snapshot else {
-        status.addBlock(textLabel("Checking what the reviewer is doing…", size: 13, color: Theme.inkMuted), insets: rowInsets)
-        add(status, spacingAfter: 0)
-        return page
-    }
-
-    // 1. What is being reviewed.
-    var reviewing: [NSView] = []
-    for review in snapshot.running {
-        reviewing.append(textLabel(review.subject, size: 13, weight: .medium))
-        var extra: [String] = []
-        if let startedAt = review.startedAt {
-            extra.append(activityElapsed(since: startedAt, now: now))
-        }
-        if review.agentsStarted > 0 {
-            extra.append("\(review.agentsFinished) of \(review.agentsStarted) agents finished")
-        }
-        let meta = activityMetaLabel(place: review.place, sha: review.sha, extra: extra)
-        reviewing.append(meta)
-    }
-    if snapshot.running.isEmpty {
-        reviewing.append(textLabel("Nothing is being reviewed right now.", size: 13, color: Theme.inkMuted))
-    }
-    if queued > 0 {
-        reviewing.append(textLabel(
-            queued == 1 ? "1 more commit is waiting in the queue." : "\(queued) more commits are waiting in the queue.",
-            size: 12,
-            color: Theme.inkMuted
-        ))
-    }
-    status.addBlock(
-        activityStatusRow(
-            dot: snapshot.running.isEmpty ? Theme.inkSubtle : Theme.accent,
-            label: "Reviewing",
-            content: reviewing
-        ),
-        insets: rowInsets
-    )
-
-    // 2. What went wrong.
-    let dayFormatter = DateFormatter()
-    dayFormatter.dateStyle = .medium
-    dayFormatter.timeStyle = .none
-    let stampFormatter = DateFormatter()
-    stampFormatter.dateStyle = .medium
-    stampFormatter.timeStyle = .short
-    stampFormatter.doesRelativeDateFormatting = true
-
-    var errors: [NSView] = []
-    let needingAction = snapshot.problems.filter(\.needsAction)
-    let errorColor: NSColor
-    switch snapshot.health {
-    case .blocked:
-        errorColor = Theme.fail
-        errors.append(textLabel("Reviews are blocked", size: 13, weight: .medium, color: Theme.fail))
-    case .attention:
-        errorColor = Theme.warn
-        errors.append(textLabel(
-            needingAction.count == 1 ? "1 needs a look" : "\(needingAction.count) need a look",
-            size: 13,
-            weight: .medium,
-            color: Theme.warn
-        ))
-    case .ok:
-        errorColor = Theme.pass
-        errors.append(textLabel(
-            snapshot.problems.isEmpty ? "None in the last 7 days." : "Nothing needs attention.",
-            size: 13,
-            weight: snapshot.problems.isEmpty ? .regular : .medium,
-            color: snapshot.problems.isEmpty ? Theme.inkMuted : Theme.ink
-        ))
-    }
-    if snapshot.health == .blocked, needingAction.allSatisfy({ $0.severity != .blocking }) {
-        errors.append(activityParagraph(snapshot.healthSummary, size: 12, color: Theme.inkMuted, lines: 3))
-    }
-    for problem in snapshot.problems.prefix(4) {
-        let title = textLabel(problem.title, size: 13, color: problem.needsAction ? Theme.ink : Theme.inkMuted)
-        let message = activityParagraph(problem.message, size: 12, color: Theme.inkMuted, lines: 3)
-        let advice = activityParagraph(
-            problem.advice, size: 12, color: problem.needsAction ? Theme.ink : Theme.inkMuted, lines: 3
-        )
-        var when = stampFormatter.string(from: problem.date)
-        if problem.count > 1 {
-            when = "\(problem.count) times, most recently \(when.prefix(1).lowercased() + when.dropFirst())"
-        }
-        let block = NSStackView(views: [title, message, advice, textLabel(when, size: 11.5, color: Theme.inkSubtle)])
-        block.orientation = .vertical
-        block.alignment = .leading
-        block.spacing = 2
-        block.edgeInsets = NSEdgeInsets(top: 6, left: 0, bottom: 0, right: 0)
-        for view in block.arrangedSubviews {
-            view.widthAnchor.constraint(lessThanOrEqualTo: block.widthAnchor).isActive = true
-        }
-        errors.append(block)
-    }
-    if snapshot.problems.count > 4 {
-        errors.append(textLabel(
-            "\(snapshot.problems.count - 4) more kinds are in the list below.", size: 12, color: Theme.inkMuted
-        ))
-    }
-    if snapshot.olderFailures > 0 {
-        var older = snapshot.olderFailures == 1
-            ? "1 older review never finished"
-            : "\(snapshot.olderFailures) older reviews never finished"
-        if let newest = snapshot.newestOlderFailure {
-            older += "; the most recent was on \(dayFormatter.string(from: newest))."
-        } else {
-            older += "."
-        }
-        errors.append(textLabel(older, size: 12, color: Theme.inkSubtle, wraps: true))
-    }
-    if let clearErrors, !snapshot.problems.isEmpty || snapshot.olderFailures > 0 {
-        let holder = NSStackView(views: [clearErrors])
-        holder.edgeInsets = NSEdgeInsets(top: 6, left: -8, bottom: 0, right: 0)
-        errors.append(holder)
-    }
-    status.addBlock(
-        activityStatusRow(
-            dot: errorColor,
-            label: "Errors",
-            content: errors
-        ),
-        insets: rowInsets
-    )
-
-    // 3. What is being watched.
-    var watching: [NSView] = []
-    let count = snapshot.worktreeNames.count
-    let countText = count == 1 ? "1 worktree" : "\(count) worktrees"
-    if let worktreeError = snapshot.worktreeError {
-        watching.append(textLabel("The repository could not be read.", size: 13, weight: .medium, color: Theme.fail))
-        watching.append(textLabel(worktreeError, size: 12, color: Theme.inkMuted, wraps: true))
-    } else if watcherRunning {
-        watching.append(textLabel("\(countText) in \(snapshot.repoName)", size: 13, weight: .medium))
-        if let since = snapshot.watchingSince {
-            let stamp = stampFormatter.string(from: since)
-            watching.append(textLabel(
-                "Watching since \(stamp.prefix(1).lowercased() + stamp.dropFirst())", size: 12, color: Theme.inkMuted
-            ))
-        }
-    } else {
-        watching.append(textLabel("The watcher is stopped.", size: 13, weight: .medium))
-        watching.append(textLabel(
-            "Start watching in the sidebar to cover \(countText) in \(snapshot.repoName).",
-            size: 12,
-            color: Theme.inkMuted
-        ))
-    }
-    if count > 1, snapshot.worktreeError == nil {
-        let names = activityParagraph(
-            snapshot.worktreeNames.joined(separator: ", "), size: 12, color: Theme.inkSubtle, lines: 2
-        )
-        names.toolTip = snapshot.worktreeNames.joined(separator: "\n")
-        watching.append(names)
-    }
-    status.addBlock(
-        activityStatusRow(
-            dot: snapshot.worktreeError != nil ? Theme.fail : (watcherRunning ? Theme.pass : Theme.inkSubtle),
-            label: "Watching",
-            content: watching
-        ),
-        insets: rowInsets
-    )
-    add(status, spacingAfter: 28)
-
-    // What happened, newest first, a card per day.
-    let timeFormatter = DateFormatter()
-    timeFormatter.timeStyle = .short
-    timeFormatter.dateStyle = .none
-    let headingFormatter = DateFormatter()
-    headingFormatter.dateStyle = .full
-    headingFormatter.timeStyle = .none
-    headingFormatter.doesRelativeDateFormatting = true
-    let calendar = Calendar.current
-
-    if snapshot.events.isEmpty {
-        add(textLabel(
-            "Nothing has been reviewed yet. Commits appear here as the watcher picks them up.",
-            size: 13,
-            color: Theme.inkMuted,
-            wraps: true
-        ), spacingAfter: 0)
-        return page
-    }
-
-    if !filters.isEmpty {
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let filterRow = NSStackView(views: filters + [spacer])
-        filterRow.orientation = .horizontal
-        filterRow.spacing = 8
-        add(filterRow, spacingAfter: 14)
-    }
-
-    let shown = snapshot.events.filter { event in
-        if errorsOnly {
-            return event.outcome.hasPrefix("Error") || event.outcome == "Run failed"
-        }
-        return !(hideSkipped && event.outcome == "Skipped")
-    }
-    if shown.isEmpty {
-        add(textLabel(
-            errorsOnly ? "No errors in what is listed here." : "Everything recent was skipped.",
-            size: 13,
-            color: Theme.inkMuted
-        ), spacingAfter: 0)
-        return page
-    }
-
-    var day: Date?
-    var card: FormCard?
-    for event in shown {
-        let eventDay = calendar.startOfDay(for: event.date)
-        if eventDay != day {
-            if let card {
-                page.setCustomSpacing(22, after: card)
-            }
-            day = eventDay
-            add(textLabel(headingFormatter.string(from: event.date), size: 12.5, weight: .semibold, color: Theme.inkMuted), spacingAfter: 8)
-            let next = FormCard()
-            add(next, spacingAfter: 0)
-            card = next
-        }
-        card?.addBlock(
-            activityEventRow(event, timeFormatter: timeFormatter),
-            insets: NSEdgeInsets(top: 9, left: 16, bottom: 10, right: 16)
-        )
-    }
-    return page
-}
-
-// MARK: Command line
 
 /// True while some process holds the watcher lock, which the app and `watch` keep for as long as they watch.
 func watcherIsRunningSomewhere() -> Bool {
@@ -1240,7 +772,7 @@ func watcherIsRunningSomewhere() -> Bool {
     return errno == EWOULDBLOCK || errno == EAGAIN
 }
 
-/// The Activity page as data, for agents and scripts deciding whether to carry on.
+/// The same as data, for agents and scripts deciding whether to carry on.
 func activityJSONObject(snapshot: ActivitySnapshot, watcherRunning: Bool) -> [String: Any] {
     let iso = ISO8601DateFormatter()
     func stamp(_ date: Date?) -> Any {

@@ -8,12 +8,12 @@ The intended model is:
 1. A stable macOS app/helper watches a configured Git repository.
 2. The app is the only process granted access to that repository, including
    removable volumes.
-3. For each commit, the app materializes a local review bundle containing only
-   commit metadata, diffs, capped changed-file snapshots, and bounded context
-   from the same Git commit.
-4. Codex, Cursor Agent, Claude Code, or Antigravity runs only against that local bundle with a stripped environment,
-   read-only sandboxing, non-interactive approvals, and the configured review
-   profile instructions.
+3. For each commit, the app takes a clean copy of the project out of Git, as it was
+   at that commit. Secrets that are not committed, unfinished work and ignored files
+   are not in it. It is deleted when the review ends.
+4. Every provider gets the commit and its diff, and the same three read-only tools
+   to list, search and read that copy. It has no other files, commands or network
+   tools of its own to use, apart from the exceptions under Permission Policy.
 5. The app copies the final review report back to the configured reports path.
 
 ## Status
@@ -33,7 +33,7 @@ This is early-stage software. The current app can:
 - manually queue a rerun for a selected commit
 - watch a repository HEAD in the foreground from the CLI
 - materialize the current HEAD into a local cache bundle
-- run Codex, Cursor Agent, Claude Code, or Antigravity against a local cache bundle with a stripped environment
+- run Codex, Cursor Agent, Claude Code, Antigravity or OpenRouter against a clean copy of the commit
 - run profile-driven specialist reviews from bundled or user-selected JSON
   profiles
 - copy completed review reports back to the configured reports directory
@@ -50,9 +50,9 @@ This is early-stage software. The current app can:
   - **Codex:** install and authenticate the Codex CLI
   - **Cursor:** install and authenticate Cursor Agent (`agent`), or provide a
     Cursor API key
-  - **OpenRouter:** provide `OPENROUTER_API_KEY` or save the key on the Providers page
+  - **OpenRouter:** provide `OPENROUTER_API_KEY` or save the key under **Settings**, **Providers**
   - **Claude Code:** install Claude Code, run `claude setup-token`, and save the
-    token on the Providers page (or launch with `CLAUDE_CODE_OAUTH_TOKEN` set)
+    token under **Settings**, **Providers** (or launch with `CLAUDE_CODE_OAUTH_TOKEN` set)
   - **Antigravity:** `brew install --cask antigravity-cli`, then run `agy` once
     and sign in with the Google account that has your Google AI plan
 
@@ -135,6 +135,7 @@ ai-reviewer reviews wait
 ai-reviewer reviews wait <commit> <commit> --timeout 540 --json
 ai-reviewer reviews show
 ai-reviewer reviews show <commit> --json
+ai-reviewer reviews run <commit> --provider codex --wait
 ai-reviewer reviews rerun <commit> --wait
 ai-reviewer reviews list failed
 ai-reviewer reviews list all --json --limit 100 --offset 0
@@ -157,13 +158,17 @@ ai-reviewer instruction-set export /tmp/reviewer-instructions.json
 ai-reviewer app tab logs
 ```
 
-`config show` and `config get` redact secrets unless `--show-secrets` is passed.
+Provider keys are kept in the macOS login keychain, never in the config, and no
+command prints them. Save one with `ai-reviewer config set claudeOAuthToken`
+(or `claudeAPIKey`, `cursorAPIKey`, `openRouterAPIKey`), which asks for the key
+instead of taking it as an argument, so it stays out of the shell history. Remove
+one with `config unset`. `config show` only says whether a key is configured.
 CLI mutations validate the decoded config and model-specific Codex effort,
 write atomically, retain the previous file as `config.json.cli-backup`, and tell
 the running app to reload so stale GUI fields cannot overwrite terminal changes.
 The `app` command can show, refresh, quit, or switch the running app between its
-Reviews, Activity, Agents, Providers, and Settings pages (`app tab` takes the
-names `reviews`, `logs`, `instruction-set`, `providers`, and `settings`).
+pages: `app tab` takes `reviews`, `instruction-set` (the agents), `providers`, `settings`,
+and `logs` (how things stand).
 
 ### After a commit: wait for the review
 
@@ -194,7 +199,7 @@ The first word and the exit code say which of four things happened:
 
 | Outcome | Exit | Meaning | What to do |
 | --- | --- | --- | --- |
-| `finished` | 0 | Every review has a result: `completed` with a verdict, or `skipped` (`[skip-review]`, a merge commit, a diff over the limit). It does not mean the review passed. | Read the verdict and the findings. |
+| `finished` | 0 | Every review has a result: `completed` with a verdict, or `skipped` (`[skip-review]`, a merge commit, a diff over the limit, nothing in it for any agent). It does not mean the review passed. | Read the verdict and the findings. |
 | `failed` | 10 | A review ended without a report, and the reviewer is otherwise working. | Run the `reviews rerun <commit> --wait` command given on the `next:` line. |
 | `blocked` | 20 | The reviewer cannot review: the watcher is stopped, or reviews are failing for a reason that affects all of them (signed out, plan limit, three failures in a row). | Stop waiting and tell the user. |
 | `timeout` | 30 | Still running, or not started yet, when `--timeout` ran out. Not a failure. | Run the same command again. |
@@ -235,13 +240,54 @@ plus `progress` (`agentsStarted`, `agentsFinished`, `startedAt`) while it is
 running. `status` is one of `pending`, `queued`, `running`, `completed`,
 `failed` or `skipped`.
 
-`reviews rerun <commit>` only asks the app to run the review again and returns.
-With `--wait` it then waits like `reviews wait`, and ignores the result that
-was already in the ledger, so the old failure is never mistaken for the new
-answer. `reviews show [<commit>]` prints the current state of one review
-without waiting. A commit that was recorded under more than one worktree is
-answered with its most useful record (running, then completed, then failed)
-instead of an "ambiguous" error.
+### Choose settings for a single review
+
+Use `reviews run` or `reviews rerun` to queue one fresh review of a commit
+listed by the app. Both accept the same options. For example, after a Claude
+usage limit, request Codex with its saved agent settings.
+
+```bash
+ai-reviewer reviews rerun HEAD --provider codex --wait --json
+```
+
+To choose a model and effort for the review, then give one specialist
+different settings, use the agent ID from the active profile. This example
+uses the default profile.
+
+```bash
+ai-reviewer reviews run HEAD --provider codex --model gpt-6.1-sol --effort medium \
+  --agent-model correctness=gpt-6-astra --agent-effort correctness=high --wait
+ai-reviewer reviews show HEAD --json
+```
+
+- One provider handles the review. Omit `--provider` to keep the app's current
+  provider. There is no automatic switch when a provider fails.
+- Agent options take priority over review-wide options, then saved settings.
+  Repeat `--agent-model` or `--agent-effort` for different agents. These options
+  leave the profile's rules for deciding which agents run intact. Check the
+  available models and efforts with `ai-reviewer models list codex`.
+- The app validates and holds these settings for this request in its normal
+  queue. The watcher and saved preferences remain unchanged. Use `engine set`
+  and `models set` for persistent changes. `models set --agent` gives that agent a
+  model of its own, as the window does: it runs on it, on that provider, until it is
+  given the same one as the others again.
+- Without `--wait`, the command returns when the app accepts the request.
+  Add `--wait` to wait for this request's result, with the same timeout and
+  exit codes as `reviews wait`. A queued or running duplicate is rejected.
+  Use `reviews wait HEAD` to follow an existing review.
+- `reviews show --json` and `--wait --json` include an `execution` object keyed by
+  agent ID. Each entry records the provider, model and effort selected for
+  execution. A null field means the provider chooses a default or the option
+  does not apply. Older records without this information return `null` for
+  `execution`. The settings survive bundle eviction.
+- Only a new report takes the place of the one a commit has. When reviewing it
+  again fails or is skipped, the earlier review stays, and `laterRun` holds the
+  `status`, `detail` and `failure` of the new try. It is `null` otherwise. The
+  request itself still ends as failed for whoever waits for it.
+
+When a commit appears in several worktrees, use the `ledgerKey` from
+`reviews list --json` to select one explicitly. Otherwise the command follows
+the same selection as `reviews show`.
 
 ### How findings are scored
 
@@ -273,8 +319,8 @@ findings can be grouped by specialist. When two specialists flag the same
 ### Is the reviewer healthy?
 
 `activity` is the command for an agent (or a script) that needs to know whether
-to trust the reviewer and carry on. It reports the same things as the Activity
-page: what is being reviewed, whether the watcher is running and over how many
+to trust the reviewer and carry on. It reports what the window
+shows: what is being reviewed, whether the watcher is running and over how many
 worktrees, and the errors from the last 7 days with a verdict on each.
 
 ```json
@@ -319,8 +365,8 @@ Each error carries a `severity` and an `advice` sentence saying what to do:
 `reviews show --json` or `reviews list --json` carries a `failure` object with
 the same `kind`, `severity`, and `advice`.
 
-`activity dismiss-errors` (or **Clear errors** on the Activity page) hides every
-error recorded so far from the page and from `activity`. Nothing is deleted:
+`activity dismiss-errors` (or **Ignore** under **Not reviewed**) hides every
+error recorded so far from the window and from `activity`. Nothing is deleted:
 the watcher log and the ledger keep them, failed reviews can still be rerun,
 and anything that happens afterwards is reported again.
 
@@ -334,23 +380,22 @@ resolved verdict and findings. Bounded list enrichment is available with
 Review profiles live under `profiles/`. A blank `reviewProfilePath` uses the
 bundled default profile (`default-review.json`) regardless of provider. Every
 profile in `profiles/` is copied into the app when it is built, so an installed
-app can use its own copy, which changes only when the app is reinstalled:
+app can use its own copy, which changes only when the app is reinstalled.
+Keep a profile about a private project out of the repository, next to the settings:
 
 ```bash
-ai-reviewer config set reviewProfilePath "~/Applications/AI Reviewer.app/Contents/Resources/profiles/default-review.json"
+ai-reviewer config set reviewProfilePath "~/Library/Application Support/com.ai-reviewer/profiles/my-review.json"
 ```
 
 Pointing `reviewProfilePath` at a file in a source checkout also works, but
 then live reviews follow whatever that checkout has on disk, including a
 branch switch. To use a
-specific profile, set `reviewProfilePath` to an absolute path or choose a JSON
-profile in the settings window. Private repo-specific profiles can live under
-`profiles/local/` (git-ignored) and be selected in the settings file picker.
+specific profile, set `reviewProfilePath` to an absolute path. Private repo-specific
+profiles can live under `profiles/local/` (git-ignored).
 
-Engine-specific behavior is configured on the **Agents** page. Use it to set the
-review engine, the per-engine default model, and per-agent model and prompt
-overrides. Sign-in, tokens, and API keys are on the **Providers** page. Codex model rows also include a model-aware reasoning-effort
-selector. Supported effort values and defaults are loaded from Codex's
+Models, agents and their instructions are set on the **Agents** page. Sign-in, tokens, and
+API keys are under **Settings**, **Providers**. The model picker offers the effort levels each
+model has. For Codex, supported effort values and defaults are loaded from Codex's
 `models_cache.json`, so changing models cannot carry an unsupported effort label
 into the next review. Ultra is deliberately excluded because it delegates to
 native Codex subagents, while AI Reviewer already owns that orchestration layer.
@@ -363,12 +408,27 @@ restores each engine's default and per-agent models; prompts are shared by all
 engines. A model is only used by the engine it belongs to (`claude-*` and the
 Claude aliases for Claude Code, `vendor/model` IDs for OpenRouter, Cursor's first-party
 `composer-*` and `grok-*` models for Cursor, `gemini-*` for Antigravity, everything
-else for Codex). The
-Cursor picker lists `composer-2.5`, `grok-4.7`, and `grok-4.6`; other first-party
-IDs such as Fast variants can be typed in. Profile models such as `gpt-*` are never
+else for Codex). Profile models such as `gpt-*` are never
 copied into another engine's selection, incompatible stored models are removed
 when the app loads its config, and an agent without a compatible model inherits
 the engine's default. Claude Code rows also have an effort selector.
+
+Model menus follow what each engine reports, so new models appear without an app
+update:
+
+| Engine | Source |
+|---|---|
+| Codex | `models_cache.json` in the Codex home |
+| Claude Code | The list Claude Code saves in `~/.claude/cache/model-catalog` |
+| Antigravity | `agy models`, Google's own models only |
+| Cursor | `agent models` when signed in, Composer and Grok only |
+| OpenRouter | A short built-in list; its full catalog is too long for a menu |
+
+Codex and Claude Code refresh their files when you use them. The Antigravity and
+Cursor lists are saved in `model-lists.json` beside the config and refreshed when
+the window is open or `ai-reviewer models list` runs, at most every ten minutes.
+A built-in list is used until an engine has reported its own. Any other model that
+belongs to the engine can be set with `ai-reviewer models set`.
 
 The local example uses GPT-6.1 Sol at medium effort for substantive review.
 GPT-6 Luna is the economical option for focused compliance and quality passes;
@@ -402,53 +462,51 @@ AI Reviewer already owns the specialist orchestration. Each specialist therefore
 runs at its selected effort and completes its assigned pass directly, without
 creating another layer of Codex agents.
 
-Set `aiProvider` to `cursor` (or choose **Cursor (Composer / Grok)** on the
-Agents page)
+Set `aiProvider` to `cursor` (or choose one of its models on the Agents page)
 to run reviews through the Cursor Agent CLI instead of Codex. The app still
 materializes bundles and keeps the AI away from the live repository; only the
 executor and bundled instruction profile change.
 
-Set `aiProvider` to `openrouter` (or choose **OpenRouter** on the Agents
+Set `aiProvider` to `openrouter` (or choose one of its models on the Agents
 page) to run the same specialist review passes through OpenRouter's chat
 completions API. The default OpenRouter model is `deepseek/deepseek-v4-pro`.
-Provide `openRouterAPIKey` in local app config or launch the app with
+Save an API key under **Settings**, **Providers** or launch the app with
 `OPENROUTER_API_KEY` set.
 
-Set `aiProvider` to `claude` (or choose **Claude Code** as the review engine on the
+Set `aiProvider` to `claude` (or choose one of its models on the
 Agents page) to run the specialist passes through the Claude Code CLI (`claude -p`).
 Reviews run with an isolated scratch home, so the Keychain login from your
-interactive `claude` session is not visible to them. Authenticate with one of:
+interactive `claude` session is not visible to them. Save one of these under
+**Settings**, **Providers** or with `ai-reviewer config set`:
 
 - `claudeOAuthToken`: a one-year token from `claude setup-token`. This uses your
   Claude subscription (Pro, Max, Ultra, Team, or Enterprise) and counts against
   its usage limits. You can also launch the app with `CLAUDE_CODE_OAUTH_TOKEN` set.
 - `claudeAPIKey`: an Anthropic API key, billed to the API rather than the plan.
-  It is used only when no OAuth token is configured. `ANTHROPIC_API_KEY` is
+  Saving one of the two replaces the other. `CLAUDE_CODE_OAUTH_TOKEN` in the
+  environment goes before a saved API key. `ANTHROPIC_API_KEY` is
   deliberately not read from the environment, so the API is never billed by
   accident.
 
-The model picker on the Agents page lists exact Claude model IDs only (`claude-opus-5-5`,
-`claude-sonnet-5-5`, `claude-haiku-5-5`, `claude-fable-5-2`), so reviews stay on
-a pinned version. `claudeModel` also accepts a typed Claude Code alias such as
+The model picker on the Agents page lists the exact model IDs that Claude Code offers
+your account, such as `claude-opus-5-6`, so reviews stay on a pinned version. `claudeModel` also accepts a typed Claude Code alias such as
 `opus`, which follows the newest model in that family; when empty, Claude Code's
-default model is used. Claude models support the `low` to `max` effort levels,
-defaulting to `high` in the picker. Claude Code's print mode can exit with status
+default model is used. Effort levels also come from Claude Code's list, usually
+`low` to `max`, defaulting to `high` in the picker. Claude Code's print mode can exit with status
 0 while reporting an error, so AI Reviewer checks `is_error` in the JSON result.
-Usage-limit errors fail the review, and it is retried after
-`retryFailedAfterSeconds`.
+A usage limit pauses reviews on that engine until it works again.
 
-Set `aiProvider` to `antigravity` (or choose **Antigravity (Gemini)** in the
-Review Engine menu) to run the specialist passes through Google's Antigravity
+Set `aiProvider` to `antigravity` (or choose one of its models on the
+Agents page) to run the specialist passes through Google's Antigravity
 CLI (`agy`). It uses your Google sign-in, so reviews count against your Google AI
 plan; no Gemini API key is read or needed. Install the CLI with
 `brew install --cask antigravity-cli` and sign in by running `agy` once.
 Antigravity keeps that sign-in in the macOS login keychain, which review runs
 reach through their scratch home (see Permission Policy).
 
-The picker lists Google's Gemini 4 models by exact ID (`gemini-4-neon-*`,
-`gemini-4-carbon-*`, `gemini-4-hydrogen-*`). Each ID includes its thinking level,
-for example `gemini-4-neon-high`, so there is no separate effort selector. Run
-`agy models` to see what your plan offers. Antigravity can also route to Claude
+The picker lists the Gemini models your plan offers by exact ID, read from
+`agy models`. Most IDs include a thinking level, for example `gemini-4-neon-high`,
+so there is no separate effort selector. Antigravity can also route to Claude
 models, but those are left out because Claude Code is its own engine. When the
 model is empty, Antigravity's default is used. A result whose status is not
 `SUCCESS`, or that has an empty response, fails the review.
@@ -463,21 +521,38 @@ Open the manager window with:
 open build/AI\ Reviewer.app
 ```
 
-Use **Start** and **Stop** in the manager window to run the watcher inside the
-app process. Closing the window leaves an active watcher running; reopen the
+The watcher runs inside the app process. Pause and start it from the menu bar icon or from
+the card at the foot of the sidebar. Closing the window leaves an active watcher running; reopen the
 window from the app menu, status item, or Dock icon
 when the Dock icon is enabled.
-Enable **Watch all local worktrees for this repository** to have the watcher
+
+The menu bar icon shows one of five things, with the same verdict as the window:
+
+| Icon | Meaning |
+| --- | --- |
+| Green tick | Watching, and nothing needs attention. |
+| Blue dots | Reviewing, or a rerun is waiting for its turn. |
+| Orange exclamation mark | A review did not finish or something else needs a look. Other commits are still reviewed. |
+| Red cross | No review can run until something is fixed. |
+| Grey pause | Not watching. |
+
+Orange and red stay until the cause is gone or you ignore the errors, and the menu
+says what it is. Blue covers orange while a review runs, but never red.
+
+Turn on **Review commits in every worktree** under Settings to have the watcher
 poll every checkout returned by `git worktree list` for the configured
 repository. Worktrees are local-only checkout directories; the review ledger is
 still shared by commit SHA, so the same commit is not reviewed twice if it
-appears in more than one worktree.
+appears in more than one worktree. A commit the watcher has seen stays queued if
+its worktree switches branch or is removed; it is let go only when no branch
+contains it any more. A worktree Git cannot read is reported, and the others
+carry on.
 
-Enable **Launch AI Reviewer at login** to register the app with macOS Login
-Items. **Start watching when app opens** is enabled by default so the watcher
+Turn on **Open when you log in** to register the app with macOS Login
+Items. Watching when the app opens (`startWatcherOnLaunch`) is enabled by default so the watcher
 resumes automatically when the app is opened manually or by macOS at login.
-**Hide Dock icon** is also enabled by default so the app behaves like a menu-bar
-utility. If no repository is configured yet, the settings window opens instead
+**Show in the Dock** is off by default so the app behaves like a menu-bar
+utility. If no repository is configured yet, the window opens instead
 of failing invisibly in the background.
 
 AI Reviewer uses local lock files under
@@ -491,7 +566,6 @@ GUI watcher share the same watcher lock.
 ai-reviewer-watcher validate --config <path>
 ai-reviewer-watcher watch --config <path>
 ai-reviewer-watcher materialize-head --config <path>
-ai-reviewer-watcher run-codex --config <path> --bundle <sha-or-path>
 ai-reviewer-watcher review-head --config <path>
 ai-reviewer-watcher review-once --config <path>
 ```
@@ -508,31 +582,24 @@ The bundle contains:
 - `commit.txt`
 - `diff.patch`
 - `changed-files.json`
-- capped snapshots under `snapshots/`
-- `context.txt` with frozen canonical sections and one-hop relative TS/JS imports
+- `context.txt` with the documents that the profile asks for, as they were at the commit
 - `context-files.json` recording included, excerpted, missing and capped context
 
 Profiles can declare `contextRules` with `paths`, optional `whenPathPrefixes`
 and optional exact Markdown `headings` (including their `#` prefix). Matching
 rules for one document merge their sections; a whole-file rule takes precedence.
 Sections retain original starting line numbers. Context is limited to 192 KiB
-overall, 64 KiB per file and 24 imported dependencies. Omissions are explicit;
-reviewers must not treat absent evidence as proof of a defect. Context is read
+overall and 64 KiB per file. Omissions are explicit, and agents can read the rest
+of the project with their tools. Context is read
 from Git blobs, never from dirty working files or symlink targets.
 
-Agents can
-use `runIfPathPrefixes` for directory routing without broad vocabulary matches;
+Agents can use `runIfPathPrefixes` for directory routing without broad vocabulary matches;
 legacy substring/diff triggers continue to work. Installed instruction overrides
 take precedence over profile prompts, so update both when migrating an existing
 installation.
 
-`run-codex` writes:
-
-- `review.md`
-- `ai.log`
-
-Legacy Codex bundles may still contain `codex-review.md` and `codex.log`; the app
-reads those when present.
+A finished review adds `review.md`, and `agent-<n>-<id>.md` and `.log` for each agent.
+Bundles of older versions may hold `codex-review.md` and `codex.log`; the app reads those too.
 
 `review-head` materializes the current HEAD, then runs the configured review
 profile against that bundle.
@@ -541,27 +608,43 @@ profile against that bundle.
 `review.md` back to the configured reports path, and records the SHA in
 local state. Already reviewed SHAs are skipped.
 
-`watch` runs in the foreground and reviews pending commits when HEAD changes.
-Pending commits are discovered by walking up to `sweepDepth` recent commits,
-skipping already reviewed SHAs, merge commits, and commit messages containing
-`[skip-review]` or `[no-review]`. Commits that deterministically exceed the
-profile diff limit are recorded as skipped instead of retried forever. Startup
-always reconciles the current HEAD if it has no completed, failed, or skipped
-ledger entry. Full pending-commit catch-up on startup only runs when
-`reviewCurrentHeadOnStartup` is enabled in config.
-Failed reviews are retried after `retryFailedAfterSeconds`; the default is one
-hour. The watcher also checks for due failed-review retries while HEAD is
-stable.
+`watch` runs in the foreground and does what the app does. Every
+`pollIntervalSeconds` it looks at the last `sweepDepth` commits of each watched
+worktree and reviews, oldest first, the ones that have no result yet. That
+includes commits made while the reviewer was not running. Checking carries on
+while reviews run. Merge commits and commits whose message contains
+`[skip-review]` or `[no-review]` are recorded as skipped, as are commits over the
+diff limit and commits that no agent looks at. Asking for a review of one commit
+reviews it whatever its message says. On the very first run only the current HEAD onwards is reviewed;
+`reviewCurrentHeadOnStartup` starts with the whole `sweepDepth` instead.
 
-Codex runs are terminated after `codexTimeoutSeconds`; the default is 30
-minutes. File snapshots are capped individually by `maxSnapshotBytes` during
-bundle materialization, with Git output bounded before buffering. Diff output
-is also bounded before buffering by the active `maxDiffBytes` value: the app
-setting overrides the review profile default when present. Snapshot content is
-capped again in aggregate by `maxPromptSnapshotBytes` before being embedded in
-specialist prompts; the default is 150000 bytes.
+A commit has one result, whichever worktree it is found in. If its worktree is
+removed, it is still reviewed from the main repository as long as a branch
+holds it.
 
-AI scratch runs under `ai-runs` are transient and removed after each
+A review is finished only when every specialist has answered. One that stumbles
+is asked once more; if it still does not answer, the review is recorded as failed
+with the names of the ones that are missing, never as a pass. What the others
+found is kept, so the next try asks only the missing ones.
+
+Failed reviews are tried again after `retryFailedAfterSeconds` (one hour by
+default), and each further failure doubles the wait. After five attempts or
+seven days a commit is left for you to rerun. When a usage limit is reached, the
+engine is signed out, or its tool is missing, the other commits wait instead of
+failing one by one, with a new try at least every 15 minutes until it works.
+Signing in, saving a key or moving to another provider starts them again at once.
+
+Quitting stops the engines that are running. A review cut short by that, or by a
+crash, is not a failure and starts again at the next launch.
+
+Every engine run, whichever engine it is, is ended after `codexTimeoutSeconds`;
+the default is 30 minutes. Diff output is bounded before buffering by the active
+`maxDiffBytes` value: the app setting overrides the review profile default when
+present. The prompt holds the changed files in full, the smallest first, up to
+`maxPromptSnapshotBytes` together (150000 by default); it names the others, which
+agents read with their tools.
+
+AI scratch runs under `ai-runs`, which hold the copy of the project, are transient and removed after each
 review subprocess finishes. Legacy `codex-runs` directories are trimmed too.
 Startup/review cleanup also trims old scratch and bundle
 directories according to `maxCodexRunCacheEntries` and `maxBundleCacheEntries`,
@@ -578,6 +661,11 @@ are currently discovered for the configured repository.
 
 - App: `~/Applications/AI Reviewer.app`
 - Config: `~/Library/Application Support/com.ai-reviewer/config.json`
+- Provider keys: login keychain, service `com.ai-reviewer`. Keys that an older
+  version saved in the config or its backups are moved there on the next launch.
+  Apple's `security` tool owns the items, so rebuilding the app never triggers a
+  permission prompt. The protection is against keys being read or copied by
+  accident; a program running as you can still ask the keychain for them.
 - Bundles/cache: `~/Library/Caches/com.ai-reviewer/`
 - State: `~/Library/Application Support/com.ai-reviewer/state.json`
 - Locks: `~/Library/Application Support/com.ai-reviewer/*.lock`
@@ -599,16 +687,28 @@ AI Reviewer should be the only process that receives access to the watched
 repository. Codex should not be granted Full Disk Access and should not need
 direct access to removable volumes or protected folders.
 
-Codex subprocesses run from local bundles with:
+### What every provider can reach
 
-- a per-run `sandbox-exec` profile that only allows reads from the local bundle,
-  narrowed per-run Codex auth/config, scratch directories, and required system
-  tool/runtime paths
+`ai-reviewer-watcher project-tools <folder>` is a small server that offers three
+tools over the Model Context Protocol: `list_files`, `search_files` and
+`read_file`. The app has each provider start it, inside the provider's sandbox, for
+the copy of the project. It opens only files it listed itself, so full paths, `..`
+and links lead nowhere, and it can write nothing. For OpenRouter, which has no
+command of its own, the app runs the same tools and sends back what they return.
+
+A provider starts in an empty folder, so it finds no `AGENTS.md`, `CLAUDE.md`,
+settings or hooks of the reviewed project, nor the answers of other agents.
+
+Codex subprocesses run with:
+
+- a per-run `sandbox-exec` profile that only allows reads from the copy of the
+  project, narrowed per-run Codex auth/config, scratch directories, and required
+  system tool/runtime paths
 - `env -i`
 - scratch `HOME`
 - scratch `TMPDIR`
 - per-run `CODEX_HOME` containing copied auth/config material, not the user's
-  full Codex home
+  full Codex home; the refresh token stays behind, because it works only once
 - minimal `PATH`
 - `codex --ask-for-approval never exec`
 - `-c approval_policy="never"` (required by Codex 0.174+, which ignores the global flag for `exec`)
@@ -616,32 +716,35 @@ Codex subprocesses run from local bundles with:
 - `--ephemeral`
 - `--ignore-user-config`
 - `--ignore-rules`
+- `-c features.<name>=false` for the apps, plugins, browser and other features that
+  come with the ChatGPT account and run outside the sandbox, and
+  `-c web_search="disabled"`
 
 The outer macOS sandbox permits read-only access to CFPreferences shared-memory
 segments so Codex can load managed configuration. It does not permit shared-memory
 writes or unrelated shared-memory reads. `scripts/check.sh` verifies this boundary
 and that the live repository remains unreadable from the review sandbox.
 
-The app passes `--cd <bundle>` and `--skip-git-repo-check`, so Codex does not
-need a Git checkout or direct access to the watched repository.
+Its shell, file and image tools are switched off with `-c features.<name>=false`:
+Codex cannot start commands inside another sandbox, and it needs none with the
+project tools. Those are required, so a run without them fails instead of
+reviewing half blind.
 
-Claude Code subprocesses run under the same per-run `sandbox-exec` profile,
-from the bundle directory, with:
+Claude Code subprocesses run under the same per-run `sandbox-exec` profile, with:
 
 - a minimal environment set on the process (no inherited variables; the
   credential is passed in the environment, never in argv)
 - scratch `HOME` and `TMPDIR`, `DISABLE_AUTOUPDATER=1`, and
   `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`
-- `--tools Read,Grep,Glob`: no shell, write, edit, or web tools exist
+- `--tools ""` and the project tools through `--mcp-config`: no file, shell, write,
+  edit, or web tools of its own exist
 - `--permission-mode dontAsk`: anything that would prompt is denied
-- `--restricted`: ignores user, project, and local settings files, so hooks in a
-  reviewed repository never run, and confines file tools to the bundle
+- `--restricted`: ignores user, project, and local settings files
 - `--strict-mcp-config`, `--disable-slash-commands`, `--no-session-persistence`
 
 `--bare` is not used because it ignores subscription tokens.
 
-Antigravity subprocesses run under the same per-run `sandbox-exec` profile,
-from the bundle directory, with:
+Antigravity subprocesses run under the same per-run `sandbox-exec` profile, with:
 
 - a minimal environment set on the process, scratch `HOME` and `TMPDIR`, and
   `AGY_CLI_DISABLE_AUTO_UPDATE=true`
@@ -651,10 +754,11 @@ from the bundle directory, with:
   home is readable.
 - `--no-server`: an embedded language server inside the sandbox, rather than
   attaching to a shared server outside it
-- `--settings` with session-only permissions: `read_file` allowed (the sandbox
-  confines it to the bundle); `write_file`, `command`, `read_url`,
-  `execute_url`, `download_url`, and `mcp` denied. Headless print mode
-  auto-denies anything else that would prompt.
+- `--settings` with session-only permissions: the project tools are allowed, and
+  `read_file` for its own folder in the scratch home, where it keeps how they work
+  and what they returned; `read_file` is denied for the keychain folder, and
+  `write_file`, `command`, `read_url`, `execute_url` and `download_url` altogether.
+  Headless print mode auto-denies anything else that would prompt.
 - `--disable-slash-commands`, and the prompt sent as one NDJSON message on stdin
   (`--input-format stream-json --output-format stream-json`)
 
@@ -662,12 +766,14 @@ Antigravity has no supported way to switch individual tools off, so some tools
 still exist. `search_web` runs a Google search; it can send a query, but not files,
 to Google, the same company that already receives the review prompt.
 Subagents can be created, but they inherit the deny rules. In testing, reads outside
-the bundle, shell commands, file edits (also through a subagent), and URL
-fetches were all blocked, and the bundle was left unchanged.
+the project's copy, shell commands, file edits and URL fetches were all blocked.
 
-The app config can hold provider tokens and API keys, so the app writes it and
-its backups with owner-only permissions (`0600`) and tightens older copies on
-launch.
+No run can use the system's shared temporary folders, where other apps keep files.
+Each has a temporary folder of its own.
+
+Provider keys are in the login keychain, not in the config. The config still
+names private projects and holds your prompts, so the app writes it and its
+backups with owner-only permissions (`0600`) and tightens older copies on launch.
 
 Deny unrelated macOS permission prompts such as Media Library, Photos, Contacts,
 Calendar, Camera, and Microphone.
@@ -688,80 +794,77 @@ The app opens to a review manager rather than a raw settings form. The
 them with the local state ledger so each commit is marked completed, failed,
 skipped, running, or pending. Selecting a completed review loads the review
 text in the app; selecting a failed or skipped review shows the recorded reason.
-The selected commit can be manually rerun, which intentionally clears that
-commit's reviewed/failed/skipped ledger entries before running the review again.
+The selected commit can be manually rerun. Its new result replaces the previous
+ledger entry when the run finishes.
 Manual reruns enter an in-app queue. `maxParallelCommitReviews` controls how
 many whole commit reviews may run at once; the default is `1`. `maxParallelReviews`
 controls how many specialist agents may run at once inside one commit
 review.
 
-The window has a sidebar with five pages, and the watcher's state and its
-Start/Stop button stay visible at the bottom of the sidebar on every page.
+The window has two pages, **Reviews** and **Agents**, with the state of the watcher and
+**Settings** at the foot of the sidebar. When something stops every review, a red strip
+on both pages says what it is in one sentence, with a button that fixes it, such as
+signing in again or moving to another provider.
 
-**Reviews** lists commits with their verdict and finding count. Selecting one
-shows the findings sorted by score, each with its file, line, and category,
-followed by the profile, agents, and files the review covered. A failed run
-shows the recorded error and the end of its run log.
+**Reviews** lists commits by day, newest first, with what is being reviewed now at the top:
+which agents are still reading and which have finished. **To check**, **In progress** and
+**Not reviewed** narrow the list. Opening a review shows its findings in three parts:
 
-**Activity** answers three questions at the top of the page:
+- **Must fix:** scored 95 or more
+- **Worth checking:** 80 to 94
+- **Minor:** anything lower, one line each
 
-- **Reviewing:** the commit being reviewed right now, where, since when, and
-  how many of its agents have finished
-- **Errors:** what went wrong in the last 7 days, grouped so the same error
-  appears once with a count
-- **Watching:** how many worktrees are covered, and since when
+A finding is a headline, what goes wrong and how to fix it. When several agents raise the
+same thing it appears once, with all their names. **Done** takes a finding off the list and
+out of the count; until then its review stays in the list, however old it gets. The report
+keeps it, and a later review raises it again if it is still there. What is done is kept in
+`done-findings.json` beside the config. **Copy findings** copies what is left as text for
+whoever fixes it. A file name opens at its line in VS Code, Cursor or Zed, or in Finder when
+none of them is installed.
 
-Below that is what the reviewer did, newest first, one row per commit with its
-verdict, taken from the review ledger. **Errors only** and **Hide skipped**
-filter the list. The Errors row leads with whether anything needs doing: an
-error that cleared on its own is listed in grey with "Nothing to do", a failed
-review says how to rerun it, and only something that stops every review turns
-the row red. **Clear errors** empties it. Watcher starts and stops are not listed; the raw status log is
-still at `~/Library/Logs/com.ai-reviewer/watcher.log` (**Open logs folder**),
-and it now records "Watching N worktrees" when that first happens or the number
-changes rather than after every check.
+**Agents** holds the model every agent uses and what every agent is told about the project,
+then each agent with a switch. An agent has a name, what it looks for, when it runs (every
+commit, or when certain folders change) and, if it needs one, a model of its own, which can
+be from another provider. Agents can be added and removed; one that came with the review
+profile can be brought back from **Add agent**. Only what differs from the profile is saved,
+so a newer profile still reaches everything else. A review needs every provider its agents
+use: while one of them is unavailable, commits wait.
 
-**Agents** holds everything about how a review is run:
+The card at the foot of the sidebar opens how things stand: the project, when it was last
+checked, the last review, the last problem, and every worktree with its last review.
+**Pause reviews** is there too.
 
-- the review engine (Codex, Cursor, OpenRouter, Claude Code, or Antigravity)
-  and whether it is ready to run
-- the default model and effort, and the shared instructions added to every
-  agent's prompt
-- one card per agent with its model, effort, and prompt
+**Settings** has three parts:
 
-**Providers** has one card per engine, with the one that runs your reviews
-first:
+- **Providers:** whether each is installed, signed in and up to date, with the button for
+  whichever comes next. The menu beside it holds the version, signing in again and using a
+  key instead.
+- **Project:** the folder, whether every worktree is watched, and how many commits are
+  reviewed at the same time
+- **App:** opening at login, the Dock icon and the log
 
-- whether its command line tool is installed, where, and which version
-- whether a newer version is published, with an **Update** button
-- whether it is signed in and how (plan login, token, or API key), with a
-  **Sign in** button
-- the fields that engine needs: Codex home, Cursor API key and home, OpenRouter
-  API key, Claude subscription token and API key; Antigravity needs none
-- **Use for reviews**, which switches the review engine
+Every change is saved as soon as it is made, on top of whatever the config file holds at that
+moment, so a setting changed in Terminal while the window is open is kept. A config file that
+cannot be read is never replaced: the app says so and offers to put it aside. Everything that
+is not in the window (time limits, sizes, folders, retry delay) is in the config file and
+`ai-reviewer config set`.
 
-Install, sign-in, and update open in Terminal and run the tool's own command
-(`codex login`, `agent update`, `claude setup-token`, `agy login`,
-`brew upgrade --cask antigravity-cli`, and so on), so prompts and browser
-sign-in pages behave as usual. The page checks again when you come back to the
-app. Looking for updates fetches the newest version number from the npm
-registry (Codex, Claude Code), the Homebrew cask API (Antigravity), and
-cursor.com's installer (Cursor Agent); the request carries nothing about you
-or your repository. It runs when the page opens and from **Check again**.
+Install, sign-in and update open in Terminal and run the tool's own command (`codex login`,
+`agent update`, `claude setup-token`, `agy login`, `brew upgrade --cask antigravity-cli`, and
+so on), so prompts and browser sign-in pages behave as usual. The window checks again when
+you come back to the app. Looking for updates fetches the newest version number from the npm
+registry (Codex, Claude Code), the Homebrew cask API (Antigravity), and cursor.com's
+installer (Cursor); the request carries nothing about you or your repository. It runs at
+most every half hour, while the window is open.
 
-**Settings** covers the project and the automation:
+The window is a page in `window/` (HTML, CSS and JavaScript, no dependencies and no build
+step) shown by WebKit. It has no network access and no storage, and everything it can ask
+the app to do is listed in `perform` in `App.swift`. Icons are from
+[Lucide](https://lucide.dev) (ISC licence).
 
-- watched repository, reports folder, and review profile
-- reviews at once and agents per review
-- start watching when the app opens, watch every worktree, hide the Dock icon,
-  open at login
-- behind **Show advanced settings**: cache folder, state file, cache retention,
-  polling, history depth, retry, timeout, diff and snapshot limits, the engine's
-  fallback model, and the materialize/review bundle developer tools
-
-`ai-reviewer-watcher ui-snapshot <directory>` renders every page to PNG files in
-light and dark from a private copy of the settings, without starting the
-watcher. It is there to check the interface after a change.
+`ai-reviewer-watcher ui-snapshot <directory>` draws every page to PNG files in light and dark
+from a private copy of the settings, without starting the watcher. `scripts/check-window.py`
+uses the real window on a throwaway project.
 
 ## Review Profiles
 
@@ -780,8 +883,7 @@ A review profile is a JSON file that defines:
 AI Reviewer copies the active profile into each local bundle as
 `review-profile.json`. Instruction-set overrides from the config are merged on top
 so you can keep profiles engine-agnostic. Specialist runs receive the profile
-instructions through prompts while their working directory remains the local
-bundle.
+instructions through prompts.
 
 Bundled profiles:
 

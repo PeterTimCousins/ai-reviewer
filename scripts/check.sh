@@ -24,10 +24,22 @@ binary="$app/Contents/MacOS/ai-reviewer-watcher"
 /usr/bin/plutil -lint "$app/Contents/Info.plist"
 /usr/bin/codesign --verify --deep --strict "$app"
 "$binary" --help >/dev/null
-python3 scripts/check-models.py "$binary"
-python3 scripts/check-activity.py "$binary"
-python3 scripts/check-agent-cli.py "$binary"
-python3 scripts/check-context.py "$binary"
-python3 scripts/check-sandbox.py
+
+# Each check has a throwaway home of its own, so they can run side by side.
+logs=$(mktemp -d)
+trap 'rm -rf "$logs"' EXIT
+checks=(models secrets activity agent-cli context sandbox window watcher)
+for check in "${checks[@]}"; do
+  python3 "scripts/check-$check.py" "$binary" >"$logs/$check" 2>&1 && touch "$logs/$check.ok" &
+done
+wait
+failed=0
+for check in "${checks[@]}"; do
+  cat "$logs/$check"
+  [[ -e "$logs/$check.ok" ]] || { echo "FAILED: check-$check" >&2; failed=1; }
+done
+if [[ $failed != 0 ]]; then
+  exit 1
+fi
 
 echo "All checks passed."

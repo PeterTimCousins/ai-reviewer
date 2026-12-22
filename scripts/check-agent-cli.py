@@ -49,12 +49,12 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-agent-cli-") as temporary:
         "[80|bug] three.txt:1 - the file says three\n"
     )
 
-    def write_state(reviewed=(), failed=()):
+    def write_state(reviewed=(), failed=(), request_id=None):
         temporary_state = state_path.with_suffix(".writing")
         temporary_state.write_text(json.dumps({
             "schemaVersion": 1,
             "reviewed": {f"{worktree}:{sha}": {
-                "sha": sha, "shortSha": sha[:9], "worktreeID": worktree, "reviewedAt": stamp(minutes),
+                "sha": sha, "shortSha": sha[:9], "worktreeID": worktree, "reviewedAt": stamp(minutes), "requestID": request_id,
                 "bundlePath": "", "localReviewPath": "", "copiedReportPath": str(report_path),
             } for sha, minutes, worktree in reviewed},
             "failed": {f"{worktree}:{sha}": {
@@ -85,6 +85,23 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-agent-cli-") as temporary:
     assert json.loads(run("reviews", "show", "HEAD~1", "--json").stdout)["sha"] == second
     assert json.loads(run("reviews", "show", "main", "--json").stdout)["sha"] == head
     assert json.loads(run("status", "--json").stdout)["watcherRunning"] is False
+    assert shown["execution"] is None
+    original = (support / "config.json").read_bytes()
+    for action in ("run", "rerun"):
+        run("reviews", action, "HEAD", "--provider", "claude", "--model", "claude-sonnet-5-5",
+            "--effort", "high", "--agent-model", "correctness=claude-opus-5-5",
+            "--agent-effort", "correctness=medium")
+        for invalid in [
+            ("--provider", "missing"), ("--provider", "codex", "--model", "claude-sonnet-5-5"),
+            ("--agent-model", "absent=gpt-6.1-sol"), ("--agent-effort", "correctness=unknown"),
+            ("--agent-model", "correctness"), ("--provider", "cursor", "--effort", "high"),
+            ("--model", "gpt-6-sol", "--model", "gpt-6-astra"),
+            ("--agent-effort", "correctness=low", "--agent-effort", "correctness=medium"),
+        ]:
+            run("reviews", action, head, *invalid, expected_exit=1)
+    run("reviews", "show", head, "--provider", "claude", expected_exit=1)
+    assert (support / "config.json").read_bytes() == original
+    assert not (support / "config.json.cli-backup").exists()
     outside = run("reviews", "show", cwd=home, expected_exit=1)
     assert "Run this inside the repository" in outside.stderr, outside.stderr
     assert "No review found" in run("reviews", "show", "0123456789abcdef", expected_exit=1).stderr
@@ -150,6 +167,13 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-agent-cli-") as temporary:
     assert report["outcome"] == "blocked" and report["reviewer"]["health"] == "blocked", report
     assert "tell the user" in report["advice"], report
 
+    # An older commit has the date it was committed, as in the window, not the one it was first written.
+    dated = {**os.environ, "GIT_AUTHOR_DATE": "2025-01-02T03:04:05Z", "GIT_COMMITTER_DATE": "2025-06-07T08:09:10Z"}
+    old = subprocess.run([*git, "commit-tree", "-m", "feat: old", f"{head}^{{tree}}"], check=True, capture_output=True, text=True, env=dated).stdout.strip()
+    write_state(reviewed=[(old, 5, "gone")])
+    shown = json.loads(run("reviews", "show", old, "--json").stdout)
+    assert shown["subject"] == "feat: old" and shown["timestamp"].startswith("2025-06-07T08:09:10"), shown
+
     # A commit recorded under two worktrees is one review, not an ambiguity.
     write_state(reviewed=[(head, 5, "main")], failed=[(head, 30, "lane", "claude exited with status 1")])
     assert json.loads(run("reviews", "show", head, "--json").stdout)["status"] == "completed"
@@ -159,6 +183,7 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-agent-cli-") as temporary:
     write_state(failed=[(second, 30, "main", "claude exited with status 1")], reviewed=[(head, 5, "main")])
     report = json.loads(run("reviews", "rerun", second, "--wait", "--timeout", "0", "--json", expected_exit=30).stdout)
     assert report["outcome"] == "timeout" and report["reviews"][0]["status"] == "failed", report
+    assert not list(support.glob("queue-*.reply")), "timed out request left a receipt"
     rerun = subprocess.Popen(
         [binary, "reviews", "rerun", second, "--wait", "--timeout", "120", "--json"],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=environment, cwd=repo,
@@ -166,8 +191,60 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-agent-cli-") as temporary:
     time.sleep(2)
     assert rerun.poll() is None, "rerun --wait returned the old failure"
     write_state(reviewed=[(second, 0, "main"), (head, 5, "main")])
+    time.sleep(3)
+    assert rerun.poll() is None, "rerun --wait accepted another request's result"
+    receipt, = support.glob("queue-*.reply")
+    write_state(reviewed=[(second, 0, "main"), (head, 5, "main")], request_id=receipt.stem.removeprefix("queue-"))
     output, _ = rerun.communicate(timeout=60)
     assert rerun.returncode == 0 and json.loads(output)["reviews"][0]["status"] == "completed", (rerun.returncode, output)
+
+    # The worktree it was asked for in can go before its turn comes. The result is still waited for.
+    write_state(reviewed=[(head, 5, "main"), (second, 5, "lane")])
+    rerun = subprocess.Popen(
+        [binary, "reviews", "rerun", f"lane:{second}", "--wait", "--timeout", "60", "--json"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=environment, cwd=repo,
+    )
+    receipts = []
+    while not receipts:
+        time.sleep(0.1)
+        receipts = list(support.glob("queue-*.reply"))
+    time.sleep(2)
+    write_state(reviewed=[(head, 5, "main")])
+    time.sleep(3)
+    assert rerun.poll() is None, rerun.communicate()
+    write_state(reviewed=[(head, 5, "main"), (second, 0, "lane")], request_id=receipts[0].stem.removeprefix("queue-"))
+    output, _ = rerun.communicate(timeout=60)
+    assert rerun.returncode == 0 and json.loads(output)["reviews"][0]["ledgerKey"] == f"lane:{second}", (rerun.returncode, output)
+
+    # Whoever asked for a new review hears that it failed, although the review from before is still there.
+    write_state(reviewed=[(second, 5, "main"), (head, 5, "main")])
+    rerun = subprocess.Popen(
+        [binary, "reviews", "rerun", second, "--wait", "--timeout", "60", "--json"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=environment, cwd=repo,
+    )
+    receipts = []
+    while not receipts:
+        time.sleep(0.1)
+        receipts = list(support.glob("queue-*.reply"))
+    write_state(reviewed=[(second, 5, "main")], failed=[(second, 0, "main", "claude exited with status 1")])
+    state = json.loads(state_path.read_text())
+    state["failed"][f"main:{second}"]["requestID"] = receipts[0].stem.removeprefix("queue-")
+    state_path.write_text(json.dumps(state))
+    output, _ = rerun.communicate(timeout=60)
+    report = json.loads(output)
+    assert rerun.returncode == 10 and report["reviews"][0]["status"] == "failed", (rerun.returncode, output)
+    shown = json.loads(run("reviews", "show", second, "--json").stdout)
+    assert shown["status"] == "completed" and shown["findings"] and shown["laterRun"]["failure"]["kind"] == "review-failed", shown
+    assert wait(second)["reviews"][0]["verdict"] == "WARN"
+
+    assert not list(support.glob("queue-*.reply"))
+    # The effective settings come from the saved result even when the bundle is gone.
+    state = json.loads(state_path.read_text())
+    settings = {"correctness": {"provider": "claude", "model": "claude-opus-5-5", "effort": "high"}}
+    state["reviewed"][f"main:{second}"]["execution"] = settings
+    state_path.write_text(json.dumps(state))
+    assert json.loads(run("reviews", "show", second, "--json").stdout)["execution"] == settings
+    assert wait(second)["reviews"][0]["execution"] == settings
 
     # A commit that is rewritten away while being waited for will never be reviewed.
     write_state()
@@ -182,4 +259,24 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-agent-cli-") as temporary:
     assert waiting.returncode == 1 and "no longer in a watched worktree" in errors, (waiting.returncode, errors)
     os.close(watcher)
 
-print("Agent command checks passed (default config, HEAD, wait outcomes and exit codes, rerun --wait).")
+    # Another project gets a ledger of its own, and the first one comes back with its own.
+    other = home / "other"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(other)], check=True)
+    subprocess.run(["git", "-C", str(other), *git[3:], "commit", "-q", "--allow-empty", "-m", "feat: other"], check=True)
+    settings = support / "config.json"
+    settings.write_text(json.dumps({key: value for key, value in config.items() if key != "statePath"}))
+    ledgers = []
+    for project in (repo, other, repo, other):
+        run("config", "set", "repoPath", str(project))
+        saved = json.loads(settings.read_text())
+        assert saved["repoPath"] == str(project), saved
+        ledgers.append(saved.get("statePath"))
+    assert ledgers[0] is ledgers[2] is None and ledgers[1] and ledgers[1] == ledgers[3], ledgers
+    assert json.loads(Path(ledgers[1]).read_text())["ignoreCommitsBefore"]
+    run("config", "set", "repoPath", str(home / "nowhere"), expected_exit=1)
+    assert json.loads(settings.read_text())["repoPath"] == str(other)
+    run("config", "set", "statePath", str(state_path))
+    run("config", "set", "repoPath", str(repo))
+    assert json.loads(settings.read_text())["statePath"] == str(state_path), "a chosen ledger stays"
+
+print("Agent command checks passed (default config, HEAD, wait outcomes and exit codes, rerun --wait, another project).")

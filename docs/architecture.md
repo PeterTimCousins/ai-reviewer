@@ -1,153 +1,101 @@
 # Architecture
 
+How the app is put together, and why. The [README](../README.md) says how to use it and lists every setting.
+
 ## Goals
 
-- Keep Codex away from the live repository on protected or removable storage.
-- Use one stable macOS permission identity for repository access.
-- Make review execution auditable, queue based, and bounded.
-- Avoid Full Disk Access for Codex and generic shell tools.
-- Prevent duplicate app instances and duplicate watcher loops.
+- Keep the AI provider away from the live repository, which may be on protected or removable storage.
+- Use one stable macOS permission identity for repository access, and no Full Disk Access.
+- Make reviews queue based, bounded and auditable.
+- Only ever run one app and one watcher.
 
-## Process Boundary
+## Process boundary
 
-AI Reviewer owns external repository access. Codex only receives a local review
-bundle and runs with:
+The app is the only process that reads the watched repository. A provider gets the commit's details, its diff and the smaller
+changed files in its instructions. Everything else it looks up in a clean copy of the project at that commit, which the app
+takes out of Git and deletes after the review.
 
-- `env -i`
-- scratch `HOME`
-- scratch `TMPDIR`
-- explicit `CODEX_HOME` for auth
-- minimal `PATH`
-- `codex --ask-for-approval never exec`
-- `-c approval_policy="never"` (required by Codex 0.174+, which ignores the global flag for `exec`)
-- `--sandbox read-only`
-- `--ephemeral`
-- `--ignore-user-config`
-- `--ignore-rules`
+Every provider looks things up with the same three read-only tools, which are the app's own (`ProjectTools.swift`). So they
+all see the same, and what they can reach is decided in one place and not by the rules of each provider.
 
-Review instructions are supplied by AI Reviewer profiles. The app reads a
-profile JSON file, materializes that profile into the local bundle, and passes
-the relevant profile instructions to each Codex subprocess. Codex does not read
-repo-local agent files or scripts from the watched repository.
+| Provider | How it runs |
+| --- | --- |
+| Codex, Claude, Antigravity | Their own command line tool, under `sandbox-exec`, with a stripped environment and a home folder made for that one run |
+| Cursor | The same, but in the sandbox that Cursor's tool brings itself |
+| OpenRouter | An HTTPS request from the app |
 
-## Review Flow
+- The app's `sandbox-exec` profile keeps a run away from the repository and from the provider's own home folder.
+- Codex runs without the apps, plugins and web search of the ChatGPT account: those work outside the sandbox. Its commands are
+  off too, because they cannot start inside ours.
+- A run's folder is removed afterwards. Folders of runs that were cut short are removed at the next start.
+- A provider starts in an empty folder, so it does not take the project's agent files, rules or scripts for instructions. All
+  instructions come from the review profile and the settings.
 
-1. Run the AI Reviewer watcher inside the app process, or use the foreground
-   CLI helper for development.
-2. Poll the configured repository HEAD from the AI Reviewer process.
-3. Walk recent commits and skip already reviewed, bypassed, merge, empty, and
-   oversized commits.
-4. Materialize a bundle under `~/Library/Caches/com.ai-reviewer/bundles/<sha>/`.
-5. Copy the active review profile into the bundle as `review-profile.json`.
-6. Run Codex specialists from the profile against the bundle, not the live repo.
-7. Write the final report locally as `review.md`.
-8. Copy the report back to `<repoPath>/<reportsPath>/`.
-9. Record the SHA in local state.
+## Signing in
 
-## Current Implementation Milestone
+- Codex, Cursor and Antigravity use the sign-in of their own tool. Claude's token and any API keys are in the macOS keychain,
+  never in the settings file.
+- A Codex run gets a copy of the sign-in without its refresh token. That token works once, so a copy that used it would sign
+  the original out. When the sign-in would end during a run, the app first has Codex renew the original.
+- Everything a provider writes goes to its private folder first. The app takes out the keys that run was given, checks the
+  answer, and only then publishes it. A finished answer in the cache is therefore always a usable one.
 
-Build a minimal app plus foreground CLI that:
+## From commit to report
 
-- Loads a supplied config path.
-- Validates repository and report paths.
-- Reads repository state through Git commands.
-- Prints the detected repo status.
-- Starts and stops an app-owned polling watcher from the settings window.
-- Registers and unregisters the app as a macOS login item from the settings
-  window.
-- Starts the watcher automatically when the app opens if
-  `startWatcherOnLaunch` is enabled.
-- Hides the Dock icon if `hideDockIcon` is enabled, while keeping the status
-  item available.
-- Opens to a review manager view that joins recent Git history with local
-  reviewed, failed, skipped, running, and pending review state.
-- Loads selected review output and watcher logs in the app.
-- Supports intentional manual reruns by clearing the selected commit's ledger
-  entries, placing the commit in an in-app queue, and draining that queue up to
-  `maxParallelCommitReviews`.
-- Runs a foreground `--watch` polling loop for CLI development. Startup HEAD
-  reconciliation is controlled by `reviewCurrentHeadOnStartup`; failed-review
-  retries are also checked while HEAD is stable.
-- Reconciles pending commits by walking recent history up to `sweepDepth`,
-  skipping already reviewed SHAs, merge commits, and `[skip-review]` or
-  `[no-review]` commit messages. Failed SHAs are retried only after
-  `retryFailedAfterSeconds`, including while HEAD is stable. Deterministic
-  oversize commits are recorded as skipped so later commits continue reviewing.
-- Materializes HEAD into a local cache bundle.
-- Binds diff and snapshot reads before buffering so configured size caps protect
-  watcher memory.
-- Runs the configured review profile against a local bundle using the stripped
-  environment and read-only sandbox. Profile agents run concurrently up to
-  `maxParallelReviews` inside each commit review, then findings are merged
-  deterministically in profile order. Whole commit reviews can run concurrently
-  up to `maxParallelCommitReviews`. Codex child processes are bounded by
-  `codexTimeoutSeconds`.
-- Wraps Codex in a per-run `sandbox-exec` profile and a narrowed per-run
-  `CODEX_HOME`, so prompt-controlled reads cannot traverse into the watched
-  repository or the user's full Codex home.
-- Caps aggregate snapshot prompt content with `maxPromptSnapshotBytes` before
-  passing snapshots to profile agents. The default is 150000 bytes to keep
-  specialist prompts below the failure-prone oversized range.
-- Copies successful reports back through AI Reviewer and records reviewed or
-  failed SHAs in local state.
-- Validates repositories through Git so linked worktrees are accepted, and
-  creates the configured reports directory on first run.
-- Uses one watcher lock for GUI and CLI watch modes.
+1. The watcher looks at the HEAD of every watched worktree and walks its recent commits, up to `sweepDepth`.
+2. Commits that are already in the ledger, merges, empty commits, and those marked `[skip-review]` or `[no-review]` are passed
+   over. One that is too large is recorded as skipped.
+3. The commit's diff and documents are saved in a bundle in the cache folder, with the review profile. The project as it was at
+   the commit goes into the folder of the run.
+4. The agents that apply run side by side, up to `maxParallelReviews` for each commit. Up to `maxParallelCommitReviews` commits
+   are reviewed at once. Every run has a time limit.
+5. Their findings are merged in the profile's order into one report, which is copied to the reports folder.
+6. The result is recorded in the ledger as reviewed, skipped or failed.
 
-## Concrete Implementation Plan
+A failed review is tried again after `retryFailedAfterSeconds`. When a provider cannot be used at all, such as when it is
+signed out or has reached its limit, its reviews wait until that is put right.
 
-1. Keep AI Reviewer as the only process that opens the watched repository on
-   removable storage.
-2. Build and install a stable app bundle at `~/Applications/AI Reviewer.app`
-   with bundle identifier `com.ai-reviewer`; use a real signing identity before
-   relying on persistent TCC permissions across rebuilds.
-3. Poll `.git/logs/HEAD` first, then replace or augment that with FSEvents from
-   the app/helper once the core app flow is stable.
-4. Store state under `~/Library/Application Support/com.ai-reviewer/`, including
-   reviewed SHAs, failed SHAs, last seen HEAD, and last output paths.
-   The same app-support directory stores lock files for single-instance and
-   watcher-loop ownership.
-5. Materialize bundles under `~/Library/Caches/com.ai-reviewer/bundles/<sha>/`
-   containing only commit metadata, capped diffs, and capped changed-file
-   snapshots. Do not include absolute watched-repo paths in bundles that Codex
-   will read.
-6. Run Codex from the bundle directory under an OS sandbox with `env -i`,
-   scratch `HOME`, scratch `TMPDIR`, narrowed per-run `CODEX_HOME`, minimal
-   `PATH`, read-only sandbox, ephemeral execution, ignored user config, and
-   ignored repo rules.
-7. Write AI output to the local cache first as `review.md`, then have
-   AI Reviewer copy the final report back to the configured repo reports path.
-8. Define review behavior through JSON profiles with global instructions,
-   specialist agents, model overrides, ignore paths, and size gates.
-9. Keep the manager and settings UI thin over the same app-owned operations
-   used by the CLI and menu-bar controls.
-10. Keep watcher lifecycle logs under `~/Library/Logs/com.ai-reviewer/` so
-   validation does not require Accessibility, AppleScript, or UI automation.
+Asking for a review again puts the commit in a queue. The earlier report stays until there is a new one; if the new review
+fails or is skipped, both are shown.
 
-## Public App Roadmap
+## What is kept where
 
-The app is now a menu-bar-oriented review manager, with the UI remaining thin
-over the same operations used by the CLI:
+| Place | What |
+| --- | --- |
+| `~/Library/Application Support/com.ai-reviewer/` | Settings, a ledger for each project, which findings are done, and lock files |
+| `~/Library/Caches/com.ai-reviewer/` | Bundles, logs of each agent, and the lists of models |
+| `~/Library/Logs/com.ai-reviewer/` | The watcher's log |
+| The reports folder in the project | The finished reports |
+| macOS keychain | Claude's token and API keys |
 
-- choose watched repository with `NSOpenPanel`
-- configure reports path, cache path, Codex home, poll interval, commit-review
-  concurrency, per-review agent concurrency, Codex timeout, max reviewable diff
-  bytes, and prompt snapshot limits
-- choose a review profile JSON file
-- validate permissions and Git status
-- materialize HEAD and run a local-bundle Codex review
-- run the one-shot review workflow with copy-back and state recording
-- start and stop the app-owned watcher
-- register and unregister the app as a macOS login item
-- hide the Dock icon for menu-bar-only operation
-- keep a menu bar status item available after the settings window is closed
-- open cache and log locations
-- show last seen commit, last materialized bundle, recent errors, review
-  history, skipped reviews, failed reviews, completed reviews, and pending
-  review state
-- load selected review output and watcher logs in-app
-- manually rerun a selected commit when the review failed, was skipped, or the
-  copied report artifact was removed
+Lock files make sure that there is one app, one watcher (in the app or in the command line) and one review of each commit.
 
-Picking the repository through a native open panel is important because it gives
-macOS a clear user-intent signal for removable volume access.
+## The window and the command line
+
+The window is a page in `window/`, without dependencies or a build step, shown by WebKit with no network access. The app sends
+it plain data (`WindowState.swift`), and it can only ask for the actions listed in `perform` in `App.swift`.
+
+The command line is the same program. It reads the same settings and ledger, and passes requests for reviews to the running app.
+
+## Where to look
+
+| File | What it holds |
+| --- | --- |
+| `App.swift`, `AppWindow.swift` | The app itself: menu bar, window, and what the window can ask for |
+| `WindowState.swift` | What the window shows, worked out from the ledger and the settings |
+| `ReviewWatcher.swift` | Finding commits, the queue, retries and pauses |
+| `Git.swift`, `ReviewBundle.swift` | Reading the repository and its worktrees, and copying a commit for review |
+| `ReviewAgents.swift`, `ReviewPrompt.swift`, `ReviewReport.swift` | Running the agents of one review, what each is told, and the report made of what they found |
+| `Engines.swift`, `CodexEngine.swift` and one more for each provider | Running a provider, and the sandbox around it |
+| `ProjectTools.swift` | What an agent can look up in the project, and the server that offers it |
+| `EngineProcess.swift` | Starting a provider's tool, its time limit, and stopping it with everything it started |
+| `ReviewLedger.swift`, `ReviewHistory.swift` | The ledger, and the list of reviews made of it |
+| `Settings.swift`, `SettingsFile.swift`, `ReviewProfile.swift`, `AgentSettings.swift` | The settings, and which agents there are and what each is told |
+| `Providers.swift`, `ModelCatalog.swift`, `ModelChoices.swift` | What is installed and signed in, and which models each provider offers |
+| `SecretStore.swift` | The keychain, and keeping keys out of what is saved |
+| `Findings.swift` | Reading findings from reports, and which are done |
+| `main.swift`, `CommandLine.swift`, `ReviewsCommand.swift`, `ReviewOverrides.swift` | Where the program starts, and the command line |
+| `AgentCLI.swift`, `Activity.swift` | `reviews wait` and `reviews rerun`, and what `activity` and `status` report |
+| `ReviewCache.swift`, `Support.swift` | Keeping the cache small, and small things everything else uses |
+
+`scripts/check.sh` builds the app and runs every check. None of them needs a network, a real provider or the real settings.
