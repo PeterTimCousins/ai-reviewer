@@ -19,6 +19,15 @@ enum ProviderSecret: String, CaseIterable, Sendable {
         case .claudeAPIKey: return \.claudeAPIKey
         }
     }
+
+    var title: String {
+        switch self {
+        case .cursorAPIKey: return "Cursor API key"
+        case .openRouterAPIKey: return "OpenRouter API key"
+        case .claudeOAuthToken: return "Claude subscription token"
+        case .claudeAPIKey: return "Anthropic API key"
+        }
+    }
 }
 
 private let secretService = "com.ai-reviewer"

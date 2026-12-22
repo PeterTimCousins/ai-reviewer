@@ -60,7 +60,7 @@ struct ReviewOverrides: Codable, Sendable, Equatable {
     }
 }
 
-struct AgentExecution: Codable, Sendable {
+struct AgentExecution: Codable, Sendable, Equatable {
     let provider: AIProvider
     let model: String?
     let effort: String?

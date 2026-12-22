@@ -299,13 +299,35 @@ final class SidebarItem: NSView {
     private var hovering = false
     private var hoverArea: NSTrackingArea?
 
-    var isSelected = false { didSet { refresh() } }
+    var isSelected = false {
+        didSet {
+            refresh()
+            setAccessibilitySelected(isSelected)
+        }
+    }
+
+    override var acceptsFirstResponder: Bool { true }
+    override var canBecomeKeyView: Bool { true }
+    override var focusRingMaskBounds: NSRect { bounds }
+
+    override func drawFocusRingMask() {
+        NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7).fill()
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if event.charactersIgnoringModifiers == " " || event.charactersIgnoringModifiers == "\r" {
+            onSelect()
+        } else {
+            super.keyDown(with: event)
+        }
+    }
 
     init(title: String, symbol: String, onSelect: @escaping () -> Void) {
         self.onSelect = onSelect
         titleLabel = textLabel(title, size: 13, weight: .medium, color: Theme.inkMuted)
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
+        setAccessibilityElement(true)
         setAccessibilityRole(.button)
         setAccessibilityLabel(title)
 

@@ -1,0 +1,371 @@
+import Darwin
+import Foundation
+
+// The ledger (state.json) holds every review ever recorded, so reading it is not free. One decoded copy is
+// kept in memory and read again only when the file on disk has changed, and it is written only when a
+// review has something to record.
+
+/// What the ledger says, looked up by commit rather than by worktree and commit.
+struct ReviewLedgerIndexes: Sendable {
+    let reviewedByCommit: [String: ReviewRecord]
+    let failedByCommit: [String: ReviewFailureRecord]
+    let skippedByCommit: [String: ReviewSkipRecord]
+    /// The newest review that worked, as an ISO date. ISO dates sort as text.
+    let lastSuccess: String?
+
+    init(state: ReviewState) {
+        var reviewed: [String: ReviewRecord] = [:]
+        reviewed.reserveCapacity(state.reviewed.count)
+        for record in state.reviewed.values where (reviewed[record.sha]?.reviewedAt ?? "") < record.reviewedAt {
+            reviewed[record.sha] = record
+        }
+        var failed: [String: ReviewFailureRecord] = [:]
+        for record in state.failed.values where (failed[record.sha]?.failedAt ?? "") < record.failedAt {
+            failed[record.sha] = record
+        }
+        var skipped: [String: ReviewSkipRecord] = [:]
+        for record in (state.skipped ?? [:]).values where (skipped[record.sha]?.skippedAt ?? "") < record.skippedAt {
+            skipped[record.sha] = record
+        }
+        reviewedByCommit = reviewed
+        failedByCommit = failed
+        skippedByCommit = skipped
+        lastSuccess = reviewed.values.lazy.map(\.reviewedAt).max()
+    }
+}
+
+private struct FileStamp: Equatable {
+    var inode: UInt64
+    var size: Int64
+    var seconds: Int
+    var nanoseconds: Int
+
+    init?(_ url: URL) {
+        var info = stat()
+        guard stat(url.path, &info) == 0 else {
+            return nil
+        }
+        inode = info.st_ino
+        size = info.st_size
+        seconds = info.st_mtimespec.tv_sec
+        nanoseconds = info.st_mtimespec.tv_nsec
+    }
+
+    var text: String {
+        "\(inode).\(size).\(seconds).\(nanoseconds)"
+    }
+}
+
+/// Changes whenever the file is replaced or written to.
+func fileStamp(_ url: URL) -> String {
+    FileStamp(url)?.text ?? "missing"
+}
+
+private final class LedgerCache: @unchecked Sendable {
+    static let shared = LedgerCache()
+
+    private let lock = NSLock()
+    private var path = ""
+    private var stamp: FileStamp?
+    private var state: ReviewState?
+    private var indexes: ReviewLedgerIndexes?
+
+    func read(_ url: URL) throws -> ReviewState {
+        lock.lock()
+        defer { lock.unlock() }
+        // The stamp is taken first: a write that lands while reading is then noticed next time.
+        guard let current = FileStamp(url) else {
+            return .empty()
+        }
+        if path == url.path, stamp == current, let state {
+            return state
+        }
+        let loaded = try JSONDecoder().decode(ReviewState.self, from: Data(contentsOf: url))
+        remember(loaded, url: url, stamp: current)
+        return loaded
+    }
+
+    func indexes(_ url: URL) throws -> ReviewLedgerIndexes {
+        let state = try read(url)
+        lock.lock()
+        defer { lock.unlock() }
+        if let indexes {
+            return indexes
+        }
+        let built = ReviewLedgerIndexes(state: self.state ?? state)
+        if self.state != nil {
+            indexes = built
+        }
+        return built
+    }
+
+    func write(_ next: ReviewState, to url: URL) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        let data = try encoder.encode(next)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        lock.lock()
+        defer { lock.unlock() }
+        try data.write(to: url, options: .atomic)
+        remember(next, url: url, stamp: FileStamp(url))
+    }
+
+    private func remember(_ next: ReviewState, url: URL, stamp next_: FileStamp?) {
+        path = url.path
+        stamp = next_
+        state = next
+        indexes = nil
+    }
+}
+
+func loadState(config: AppConfig) throws -> ReviewState {
+    try LedgerCache.shared.read(stateURL(config: config))
+}
+
+func ledgerIndexes(config: AppConfig) throws -> ReviewLedgerIndexes {
+    try LedgerCache.shared.indexes(stateURL(config: config))
+}
+
+@discardableResult
+func mutateState(config: AppConfig, _ update: (inout ReviewState) throws -> Void) throws -> ReviewState {
+    let lock = FileLock(url: stateMutationLockURL())
+    try lock.lock()
+    defer { lock.unlock() }
+    var state = try loadState(config: config)
+    try update(&state)
+    state.skipped = state.skipped ?? [:]
+    // Worktrees come and go; only the ones that still exist are worth remembering.
+    state.worktreeHeads = (state.worktreeHeads ?? [:]).filter { FileManager.default.fileExists(atPath: $0.key) }
+    state.updatedAt = isoNow()
+    try LedgerCache.shared.write(state, to: stateURL(config: config))
+    return state
+}
+
+func recordSeenHead(_ state: inout ReviewState, config: AppConfig, head: String) {
+    state.lastSeenHead = head
+    state.worktreeHeads = state.worktreeHeads ?? [:]
+    state.worktreeHeads?[worktreeStateKey(config: config)] = head
+}
+
+/// Forgets what every worktree recorded about a commit, ready for its new result.
+func removeReviewLedgerEntries(_ state: inout ReviewState, commit: String) {
+    func others(_ key: String) -> Bool {
+        key != commit && !laneRecordKeyMatchesCommit(key, commit: commit)
+    }
+    state.reviewed = state.reviewed.filter { others($0.key) }
+    state.failed = state.failed.filter { others($0.key) }
+    state.skipped = state.skipped?.filter { others($0.key) }
+}
+
+// MARK: Retrying
+
+enum RetryDecision: Equatable {
+    case at(Date)
+    /// It keeps failing, or it is too old to be worth a surprise review. A person can still rerun it.
+    case never
+}
+
+/// How long to wait after a failure that is about the engine rather than about one commit.
+let engineRetrySeconds = 900
+let automaticReviewAttempts = 5
+let automaticRetryWindow: TimeInterval = 7 * 86_400
+
+/// When a failed review is tried again. Each failure doubles the wait, and it stops after a few, so a commit
+/// that can never be reviewed does not use up the plan. A usage limit or a missing sign-in clears for every
+/// commit at once, so those are tried again sooner.
+func retryDecision(_ failure: ReviewFailureRecord, retryAfterSeconds: Int, now: Date = Date()) -> RetryDecision {
+    guard let failedAt = isoDate(failure.failedAt), now.timeIntervalSince(failedAt) < automaticRetryWindow else {
+        return .never
+    }
+    let attempts = max(1, failure.attempts ?? 1)
+    guard attempts < automaticReviewAttempts else {
+        return .never
+    }
+    let base = max(0, retryAfterSeconds)
+    if diagnoseReviewerError(failure.error, sha: failure.sha).severity == .blocking {
+        return .at(failedAt.addingTimeInterval(TimeInterval(min(base, engineRetrySeconds))))
+    }
+    return .at(failedAt.addingTimeInterval(TimeInterval(base) * pow(2, Double(attempts - 1))))
+}
+
+/// Which attempt a new failure is. While an engine is down nothing succeeds, and those failures say nothing
+/// about the commit, so they do not use up its attempts.
+func nextAttempt(after previous: ReviewFailureRecord?, lastSuccess: String?) -> Int {
+    guard let previous else {
+        return 1
+    }
+    let attempts = max(1, previous.attempts ?? 1)
+    if diagnoseReviewerError(previous.error, sha: previous.sha).severity == .blocking,
+       (lastSuccess ?? "") < previous.failedAt {
+        return attempts
+    }
+    return attempts + 1
+}
+
+// MARK: What still needs a review
+
+struct PendingReviewTask: Sendable {
+    let config: AppConfig
+    let commit: String
+}
+
+struct PendingReviews {
+    var tasks: [PendingReviewTask] = []
+    /// When a failed review is next due, if any is.
+    var nextRetry: Date?
+}
+
+/// Remembers the recent commits of each worktree, so Git is only asked again when one moves.
+private final class RecentCommitCache: @unchecked Sendable {
+    static let shared = RecentCommitCache()
+
+    private let lock = NSLock()
+    private var entries: [String: (key: String, commits: [String])] = [:]
+
+    func commits(target: WorktreeTarget, depth: Int) throws -> [String] {
+        let key = "\(target.head)|\(depth)"
+        lock.lock()
+        let cached = entries[target.path]
+        lock.unlock()
+        if let cached, cached.key == key {
+            return cached.commits
+        }
+        let commits = try runGit(repoPath: target.path, arguments: ["rev-list", "--reverse", "--max-count=\(depth)", target.head])
+            .split(separator: "\n").map(String.init)
+        lock.lock()
+        entries[target.path] = (key, commits)
+        lock.unlock()
+        return commits
+    }
+
+    func keep(paths: Set<String>) {
+        lock.lock()
+        entries = entries.filter { paths.contains($0.key) }
+        lock.unlock()
+    }
+}
+
+/// Every commit in the watched worktrees that has no result yet, oldest first and each one once, plus the
+/// failed ones that are due again. Merges and commits that ask to be left alone are recorded as skipped.
+func pendingReviews(config: AppConfig, targets: [WorktreeTarget], now: Date = Date()) throws -> PendingReviews {
+    let index = try ledgerIndexes(config: config)
+    let baseline = try loadState(config: config).ignoreCommitsBefore.flatMap(isoDate)
+    var pending = PendingReviews()
+    var seen = Set<String>()
+    var skips: [String: ReviewSkipRecord] = [:]
+    RecentCommitCache.shared.keep(paths: Set(targets.map(\.path)))
+
+    func due(_ failure: ReviewFailureRecord) -> Bool {
+        guard case .at(let date) = retryDecision(failure, retryAfterSeconds: config.failedReviewRetrySeconds, now: now) else {
+            return false
+        }
+        if date <= now {
+            return true
+        }
+        pending.nextRetry = min(pending.nextRetry ?? date, date)
+        return false
+    }
+
+    func skip(_ commit: String, config target: AppConfig, reason: String) {
+        skips[reviewLedgerKey(config: target, commit: commit)] = ReviewSkipRecord(
+            sha: commit, shortSha: String(commit.prefix(9)),
+            worktreeID: reportWorktreeID(config: target),
+            worktreePath: standardizedWorktreePath(repoURL(config: target).path),
+            worktreeBranch: reportWorktreeBranch(config: target),
+            skippedAt: isoNow(), reason: reason
+        )
+    }
+
+    for target in targets {
+        let targetConfig = configForWorktree(config, path: target.path)
+        do {
+            let unrecorded = try RecentCommitCache.shared.commits(target: target, depth: config.reviewSweepDepth).filter { commit in
+                guard index.reviewedByCommit[commit] == nil, index.skippedByCommit[commit] == nil,
+                      seen.insert(commit).inserted else {
+                    return false
+                }
+                return index.failedByCommit[commit].map(due) ?? true
+            }
+            guard !unrecorded.isEmpty else {
+                continue
+            }
+            let details = try runGit(
+                repoPath: target.path,
+                arguments: ["log", "--no-walk=unsorted", "--format=%H%x1f%P%x1f%cI%x1f%B%x1e"] + unrecorded
+            )
+            for entry in details.components(separatedBy: "\u{1e}") {
+                let fields = entry.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "\u{1f}")
+                guard fields.count == 4 else {
+                    continue
+                }
+                if let baseline, let committed = isoDate(fields[2]), committed < baseline {
+                    continue
+                }
+                if fields[1].split(separator: " ").count > 1 {
+                    skip(fields[0], config: targetConfig, reason: "merge commit")
+                } else if asksToSkipReview(fields[3]) {
+                    skip(fields[0], config: targetConfig, reason: "commit message bypass marker")
+                } else {
+                    pending.tasks.append(PendingReviewTask(config: targetConfig, commit: fields[0]))
+                }
+            }
+        } catch {
+            // A worktree can be deleted between being listed and being read. That must not stop the others.
+            guard FileManager.default.fileExists(atPath: target.path) else {
+                continue
+            }
+            throw error
+        }
+    }
+
+    // A failed commit whose worktree is gone is still owed a review for as long as some branch holds it.
+    for (commit, failure) in index.failedByCommit where !seen.contains(commit)
+        && index.reviewedByCommit[commit] == nil && index.skippedByCommit[commit] == nil && due(failure) {
+        if commitIsOnABranch(commit, repoPath: repoURL(config: config).path) {
+            pending.tasks.append(PendingReviewTask(config: config, commit: commit))
+        } else if commitExists(commit, repoPath: repoURL(config: config).path) {
+            skip(commit, config: config, reason: abandonedCommitReason)
+        }
+    }
+
+    // New commits first, so ones that keep failing never hold them up.
+    pending.tasks = pending.tasks.filter { index.failedByCommit[$0.commit] == nil }
+        + pending.tasks.filter { index.failedByCommit[$0.commit] != nil }
+
+    if !skips.isEmpty {
+        try mutateState(config: config) { state in
+            for (key, record) in skips {
+                state.skipped?[key] = record
+                state.failed = state.failed.filter { $0.value.sha != record.sha }
+            }
+        }
+    }
+    return pending
+}
+
+let abandonedCommitReason = "The commit is no longer on any branch."
+
+func asksToSkipReview(_ message: String) -> Bool {
+    message.range(of: #"\[(skip-review|no-review)\]"#, options: .regularExpression) != nil
+}
+
+func commitExists(_ commit: String, repoPath: String) -> Bool {
+    (try? runGit(repoPath: repoPath, arguments: ["cat-file", "-e", "\(commit)^{commit}"])) != nil
+}
+
+func commitIsOnABranch(_ commit: String, repoPath: String) -> Bool {
+    let refs = try? runGit(repoPath: repoPath, arguments: ["for-each-ref", "--count=1", "--contains", commit, "--format=%(refname)"])
+    return refs.map { !$0.isEmpty } ?? false
+}
+
+/// On the very first run every old commit has no result. Review the current one, not the whole history.
+func setBaselineOnFirstRun(config: AppConfig, targets: [WorktreeTarget]) throws {
+    let state = try loadState(config: config)
+    guard state.reviewed.isEmpty, state.failed.isEmpty, (state.skipped ?? [:]).isEmpty,
+          state.ignoreCommitsBefore == nil, !config.shouldReviewCurrentHeadOnStartup,
+          let head = targets.first,
+          let committed = try? runGit(repoPath: head.path, arguments: ["log", "-1", "--format=%cI", head.head]) else {
+        return
+    }
+    try mutateState(config: config) { $0.ignoreCommitsBefore = committed }
+}

@@ -104,11 +104,12 @@ struct ActivityDiagnosis {
 
 /// Decides from an error's text whether it is noise, one failed review, or something that stops every review.
 func diagnoseReviewerError(_ message: String, sha: String?) -> ActivityDiagnosis {
-    let text = message.lowercased()
+    // What a specialist wrote is about the code under review, not about the engine.
+    let text = message.components(separatedBy: unusableAnswerNote)[0].lowercased()
     func has(_ needles: String...) -> Bool {
         needles.contains { text.contains($0) }
     }
-    let rerun = sha.map { "Rerun it and wait for the result with `reviews rerun \($0.prefix(12)) --wait`." } ?? "Rerun the review."
+    let rerun = sha.map { "`reviews rerun \($0.prefix(12)) --wait` reruns it now and waits for the result." } ?? "Rerun the review."
 
     if has("cannot change to") && has("no such file or directory") {
         return ActivityDiagnosis(
@@ -129,7 +130,7 @@ func diagnoseReviewerError(_ message: String, sha: String?) -> ActivityDiagnosis
         return ActivityDiagnosis(
             kind: "sign-in",
             severity: .blocking,
-            advice: "The review engine is not signed in. Fix it on the Providers page (or run the engine's login command), then rerun the failed reviews."
+            advice: "The review engine is not signed in. Fix it on the Providers page (or run the engine's login command), then the failed reviews are tried again."
         )
     }
     if has("cli not found", "not found. install") {
@@ -146,7 +147,7 @@ func diagnoseReviewerError(_ message: String, sha: String?) -> ActivityDiagnosis
             advice: "Git is blocked until the Xcode license is accepted. Run `sudo xcodebuild -license` in Terminal."
         )
     }
-    if has("usage limit", "rate limit", "rate_limit", "quota", "too many requests", "overloaded") {
+    if isUsageLimitMessage(text) {
         return ActivityDiagnosis(
             kind: "usage-limit",
             severity: .blocking,
@@ -183,7 +184,7 @@ func diagnoseReviewerError(_ message: String, sha: String?) -> ActivityDiagnosis
 
 // MARK: Clearing errors
 
-private func activityDismissalURL() -> URL {
+func activityDismissalURL() -> URL {
     appSupportURL().appendingPathComponent("activity.json")
 }
 
@@ -224,6 +225,7 @@ private struct ActivityLedgerEntry {
     var place: String
     var reportPaths: [String] = []
     var note = ""
+    var failure: ReviewFailureRecord?
 }
 
 private struct ActivityReportSummary {
@@ -244,10 +246,7 @@ private final class ActivityCache: @unchecked Sendable {
 
     func ledger(config: AppConfig) -> (recent: [ActivityLedgerEntry], failures: [ActivityLedgerEntry]) {
         let url = stateURL(config: config)
-        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
-        let modified = (attributes?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
-        let size = (attributes?[.size] as? NSNumber)?.intValue ?? 0
-        let stamp = "\(url.path)|\(modified)|\(size)"
+        let stamp = "\(url.path)|\(fileStamp(url))"
 
         lock.lock()
         if stamp == ledgerStamp {
@@ -289,7 +288,8 @@ private final class ActivityCache: @unchecked Sendable {
                     sha: record.sha,
                     date: record.failedAt,
                     place: place(record.worktreeID, record.worktreeBranch),
-                    note: record.error
+                    note: record.error,
+                    failure: record
                 )
                 entries.append(entry)
                 failed.append(entry)
@@ -451,6 +451,8 @@ private struct WatcherLogEntry {
     var date: Date
     var title = ""
     var message = ""
+    var isFailedCheck = false
+    var recovered = false
 }
 
 /// The parts of the watcher's status log the ledger cannot tell us: starts, stops, and errors
@@ -474,6 +476,12 @@ private func watcherLogEntries(iso: ISO8601DateFormatter) -> [WatcherLogEntry] {
         let status = (line as NSString).substring(with: match.range(at: 2))
         let error = (line as NSString).substring(with: match.range(at: 6))
         lastWasProblem = false
+        if status.hasPrefix("Watching") || status.hasPrefix("Reviewing"), error.isEmpty {
+            // The next check worked, so whatever stopped an earlier one has passed.
+            for index in entries.indices where entries[index].kind == .problem && entries[index].isFailedCheck {
+                entries[index].recovered = true
+            }
+        }
         if status.hasPrefix("Starting watcher") {
             entries.append(WatcherLogEntry(kind: .started, date: date))
         } else if status.hasPrefix("Watcher stopped") {
@@ -492,7 +500,9 @@ private func watcherLogEntries(iso: ISO8601DateFormatter) -> [WatcherLogEntry] {
                 // The error from an earlier line is repeated on every status until it clears.
                 continue
             }
-            entries.append(WatcherLogEntry(kind: .problem, date: date, title: title, message: error))
+            entries.append(WatcherLogEntry(
+                kind: .problem, date: date, title: title, message: error, isFailedCheck: status.hasPrefix("Watcher poll failed")
+            ))
             lastWasProblem = true
         }
     }
@@ -621,6 +631,16 @@ func buildActivitySnapshot(config: AppConfig, includeTimeline: Bool = true) -> A
             diagnosis.advice = "The cause looks fixed, because reviews have succeeded since. "
                 + "Rerun this one with `reviews rerun \(failure.sha.prefix(12))`."
         }
+        if let record = failure.failure {
+            switch retryDecision(record, retryAfterSeconds: config.failedReviewRetrySeconds, now: now) {
+            case .at(let due) where due <= now:
+                diagnosis.advice += " The watcher tries it again at its next check."
+            case .at(let due):
+                diagnosis.advice += " The watcher tries it again at \(due.formatted(date: .omitted, time: .shortened))."
+            case .never:
+                diagnosis.advice += " It has failed too often to be tried again by itself."
+            }
+        }
         problems.append(ActivityProblem(
             date: date,
             firstSeen: date,
@@ -645,9 +665,10 @@ func buildActivitySnapshot(config: AppConfig, includeTimeline: Bool = true) -> A
         if var existing = grouped[key] {
             existing.count += 1
             existing.firstSeen = min(existing.firstSeen, entry.date)
-            if entry.date > existing.date {
+            if entry.date >= existing.date {
                 existing.date = entry.date
                 existing.message = entry.message
+                existing.resolved = entry.recovered
             }
             grouped[key] = existing
         } else {
@@ -659,11 +680,15 @@ func buildActivitySnapshot(config: AppConfig, includeTimeline: Bool = true) -> A
                 message: entry.message,
                 kind: diagnosis.kind,
                 severity: diagnosis.severity,
-                advice: diagnosis.advice
+                advice: diagnosis.advice,
+                resolved: entry.recovered
             )
         }
     }
     for var problem in grouped.values {
+        if problem.resolved {
+            problem.advice = "Nothing to do now. Checking has worked again since."
+        }
         if problem.severity != .transient, let lastSuccess, lastSuccess > problem.date {
             problem.resolved = true
             problem.advice = "Nothing to do now. Reviews have succeeded since this last happened."

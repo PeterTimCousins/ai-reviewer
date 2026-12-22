@@ -115,9 +115,12 @@ func agent(_ id: String, _ category: String) -> ReviewAgentProfile {
 }
 let minor = requiredFindings(from: [
     (agent("quality", "quality"), "[20|naming nit] a.ts:3 - name differs from its sibling\\n[55|Duplication] b.ts:9 - third copy of the digest\\nNO_ISSUES"),
-    (agent("bug", "correctness"), "[5|x] c.ts:1 - below the scale\\n[40|whatever] a.ts:3 - same line, scored higher"),
+    (agent("bug", "correctness"), "[5|x] c.ts:1 - below the scale\\n[40|whatever] a.ts:3 - sibling uses another name\\n[30|x] a.ts:3 - drops the currency when saving"),
 ])
-precondition(minor == ["[55|quality] b.ts:9 - third copy of the digest", "[40|correctness] a.ts:3 - same line, scored higher", "[10|correctness] c.ts:1 - below the scale"], "\\(minor)")
+// The same point about a line is one finding, a different point about it is another.
+precondition(minor == ["[55|quality] b.ts:9 - third copy of the digest", "[40|correctness] a.ts:3 - sibling uses another name", "[30|correctness] a.ts:3 - drops the currency when saving", "[10|correctness] c.ts:1 - below the scale"], "\\(minor)")
+let own = requiredFindings(from: [(agent("bug", "bug"), "[80|bug] a.ts:3 - total ignores refunds\\n[40|bug] a.ts:3 - total ignores refunds twice\\n[80|bug] a.ts:3 - total ignores refunds")])
+precondition(own.count == 2, "\\(own)")
 precondition(reviewVerdict(findings: minor) == "PASS")
 let mixed = requiredFindings(from: [
     (agent("quality", "quality"), "[30|q] a.ts:3 - small\\n[80|q] d.ts:4 - real risk"),
@@ -126,6 +129,33 @@ let mixed = requiredFindings(from: [
 precondition(mixed.map { findingScore($0) ?? 0 } == [100, 80, 80, 30] && mixed[1].contains("d.ts:4") && mixed[0].hasPrefix("[100|security] "), "\\(mixed)")
 precondition(reviewVerdict(findings: mixed) == "FAIL" && reviewVerdict(findings: Array(mixed.dropFirst())) == "WARN" && reviewVerdict(findings: []) == "PASS")
 print("Finding scale passed")
+
+// Shapes that real models have used. Each one is a finding; none may be dropped.
+let drifted: [(String, Int, String)] = [
+    ("[40] a/b.ts:7 - plain number", 40, "a/b.ts:7 - plain number"),
+    ("[score] 15 a/b.ts:7 - after the tag", 15, "a/b.ts:7 - after the tag"),
+    ("[score|quality] 15 a/b.ts:7 - after the tag", 15, "a/b.ts:7 - after the tag"),
+    ("[quality] a/b.ts:7 - Score 25. in words", 25, "a/b.ts:7 - in words"),
+    ("[score|quality] a/b.ts:7 - Score: 35 in words", 35, "a/b.ts:7 - in words"),
+    ("[quality] a/b.ts:7 - [65] bracketed", 65, "a/b.ts:7 - bracketed"),
+    ("[quality] a/b.ts:7 - [score 20] bracketed", 20, "a/b.ts:7 - bracketed"),
+    ("[quality] a/b.ts:7 - 40: colon", 40, "a/b.ts:7 - colon"),
+    ("[quality] a/b.ts:7 - 55 - dash", 55, "a/b.ts:7 - dash"),
+    ("[score 30] a/b.ts:7 - in the tag", 30, "a/b.ts:7 - in the tag"),
+    ("- **[90|security]** a/b.ts:7 - bulleted and bold", 90, "a/b.ts:7 - bulleted and bold"),
+    ("2. [90|security] a/b.ts:7 - numbered", 90, "a/b.ts:7 - numbered"),
+    ("[90|security] snapshots/a/b.ts:7 - bundle path", 90, "a/b.ts:7 - bundle path"),
+    ("[quality] a/b.ts:7 - 2 callers differ. Score 45.", 45, "a/b.ts:7 - 2 callers differ. Score 45."),
+    ("[quality] a/b.ts:7 - no score anywhere", 80, "a/b.ts:7 - no score anywhere (the reviewer gave no score)"),
+]
+for (line, score, text) in drifted {
+    let found = requiredFindings(from: [(agent("quality", "quality"), line)])
+    precondition(found == ["[\\(score)|quality] \\(text)"], "\\(line) -> \\(found)")
+}
+for line in ["NO_ISSUES", "- none", "[x] done", "See [the guide] for more", "I checked [3] items."] {
+    precondition(parsedFinding(line) == nil, line)
+}
+print("Drifted finding formats passed")
 ''')
     executable = home/'routing'
     subprocess.run(['swiftc',str(harness),'-o',str(executable)],check=True)

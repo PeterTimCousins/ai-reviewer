@@ -118,6 +118,22 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-activity-") as temporary:
     report = activity()
     assert report["health"] == "ok" and report["errors"][0]["resolved"] is True, report
 
+    # A failed check has passed as soon as a later one works, even if no commit has needed a review since.
+    write_state(reviewed=[(shas[0], 500)])
+    write_log((60, "Watcher poll failed", "Invalid config: the file is not valid JSON"), (50, "Watching 1 worktree", ""))
+    report = activity()
+    assert report["health"] == "ok" and report["errors"][0]["resolved"] is True, report
+    write_log((60, "Watching 1 worktree", ""), (50, "Watcher poll failed", "Invalid config: the file is not valid JSON"))
+    assert activity(expected_exit=20)["errors"][0]["kind"] == "configuration"
+    write_log()
+
+    # What a specialist wrote about the code must not be taken for an engine problem.
+    answer = "tests returned neither findings nor NO_ISSUES: the quota check returns 401 unauthorized"
+    write_state(reviewed=[(shas[0], 500)], failed=[(shas[1], 30, answer)])
+    [error] = activity(expected_exit=10)["errors"]
+    assert error["kind"] == "review-failed" and "tries it again" in error["advice"], error
+    write_log((60, "Watcher poll failed", license), (50, "Watching 1 worktree", license))
+
     # Clearing hides what was recorded so far and nothing after it.
     write_state(reviewed=[(shas[0], 500)], failed=[(shas[1], 30, "claude exited with status 1")])
     activity(expected_exit=20)
