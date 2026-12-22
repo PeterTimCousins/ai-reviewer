@@ -2,18 +2,44 @@ import Foundation
 
 // What the ledger records about each commit, and the list of reviews that is made of it.
 
-struct ReviewRecord: Codable, Sendable {
-    var sha: String
-    var shortSha: String
-    var worktreeID: String?
-    var worktreePath: String?
-    var worktreeBranch: String?
-    var reviewedAt: String
-    var bundlePath: String
-    var localReviewPath: String
-    var copiedReportPath: String
-    var requestID: UUID?
-    var execution: [String: AgentExecution]?
+/// Shared rather than copied: there are many thousands, and they are looked up in more than one way.
+final class ReviewRecord: Codable, Sendable {
+    let sha: String
+    let shortSha: String
+    let worktreeID: String?
+    let worktreePath: String?
+    let worktreeBranch: String?
+    let reviewedAt: String
+    let bundlePath: String
+    let localReviewPath: String
+    let copiedReportPath: String
+    let requestID: UUID?
+    let execution: [String: AgentExecution]?
+
+    init(
+        sha: String, shortSha: String, worktreeID: String?, worktreePath: String?, worktreeBranch: String?, reviewedAt: String,
+        bundlePath: String, localReviewPath: String, copiedReportPath: String, requestID: UUID?, execution: [String: AgentExecution]?
+    ) {
+        self.sha = sha
+        self.shortSha = shortSha
+        self.worktreeID = worktreeID
+        self.worktreePath = worktreePath
+        self.worktreeBranch = worktreeBranch
+        self.reviewedAt = reviewedAt
+        self.bundlePath = bundlePath
+        self.localReviewPath = localReviewPath
+        self.copiedReportPath = copiedReportPath
+        self.requestID = requestID
+        self.execution = execution
+    }
+
+    func with(report path: String) -> ReviewRecord {
+        ReviewRecord(
+            sha: sha, shortSha: shortSha, worktreeID: worktreeID, worktreePath: worktreePath, worktreeBranch: worktreeBranch,
+            reviewedAt: reviewedAt, bundlePath: bundlePath, localReviewPath: localReviewPath, copiedReportPath: path,
+            requestID: requestID, execution: execution
+        )
+    }
 }
 
 struct ReviewFailureRecord: Codable, Sendable {
@@ -126,19 +152,19 @@ enum ReviewHistoryStatus: String {
 
 struct ReviewHistoryItem: Sendable, Equatable {
     let sha: String
-    let shortSha: String
+    var shortSha: String
     let worktreeID: String
     let worktreePath: String
     let worktreeBranch: String?
     let ledgerKey: String
     let date: String
     let subject: String
-    let status: ReviewHistoryStatus
-    let detail: String
-    let reviewPath: String?
-    let localReviewPath: String?
-    let bundlePath: String?
-    let logPath: String?
+    var status: ReviewHistoryStatus
+    var detail: String
+    var reviewPath: String?
+    var localReviewPath: String?
+    var bundlePath: String?
+    var logPath: String?
     var requestID: UUID?
     var execution: [String: AgentExecution]?
     var reviewedAt: String?
@@ -230,7 +256,7 @@ func listedHistoryLines(
     for line in lines where newest.count < config.reviewSweepDepth && newest.insert(line.sha).inserted {
         oldest = Date(timeIntervalSince1970: TimeInterval(line.committed))
     }
-    let since = ISO8601DateFormatter().string(from: oldest)
+    let since = oldest.ISO8601Format()
     let inUse = config.enginesInUse()
     var wanted = active.union(state.owed ?? []).union(open)
     for record in state.reviewed.values where record.reviewedAt > since {
@@ -274,7 +300,10 @@ func reviewHistoryLines(
     var failed = 0
     let primaryPath = primaryWorktreePath(config: config)
 
-    for target in targets {
+    let outputs = inParallel(targets) { target in
+        Result { try runGit(repoPath: standardizedWorktreePath(target.path), arguments: arguments) }
+    }
+    for (target, read) in zip(targets, outputs) {
         let worktreePath = standardizedWorktreePath(target.path)
         let worktreeID: String
         if let codexID = codexWorktreeID(from: worktreePath) {
@@ -288,7 +317,7 @@ func reviewHistoryLines(
         }
         let output: String
         do {
-            output = try runGit(repoPath: worktreePath, arguments: arguments)
+            output = try read.get()
         } catch {
             failed += 1
             guard failed < targets.count else {
@@ -340,137 +369,53 @@ func loadReviewHistory(
     }
     let activeLockDetails = activeReviewLockDetails(for: Array(Set(historyCommits)))
 
-    let rows = historyLines
-        .compactMap { row -> ReviewHistoryItem? in
-            let parts = row.line.split(separator: "\u{1f}", maxSplits: 3, omittingEmptySubsequences: false).map(String.init)
-            guard parts.count == 4 else {
-                return nil
-            }
-
-            let sha = parts[0]
-            let shortSha = parts[1]
-            let date = parts[2]
-            let subject = parts[3]
-            let ledgerKey = "\(row.worktreeID):\(sha)"
-
-            if runningCommits.contains(ledgerKey) || runningCommits.contains(sha) || activeLockDetails[sha] != nil {
-                return ReviewHistoryItem(
-                    sha: sha,
-                    shortSha: shortSha,
-                    worktreeID: row.worktreeID,
-                    worktreePath: row.worktreePath,
-                    worktreeBranch: row.worktreeBranch,
-                    ledgerKey: ledgerKey,
-                    date: date,
-                    subject: subject,
-                    status: .running,
-                    detail: activeLockDetails[sha] ?? "Review is currently running.",
-                    reviewPath: nil,
-                    localReviewPath: nil,
-                    bundlePath: nil,
-                    logPath: nil
-                )
-            }
-
-            if queuedCommits.contains(ledgerKey) || queuedCommits.contains(sha) {
-                return ReviewHistoryItem(
-                    sha: sha,
-                    shortSha: shortSha,
-                    worktreeID: row.worktreeID,
-                    worktreePath: row.worktreePath,
-                    worktreeBranch: row.worktreeBranch,
-                    ledgerKey: ledgerKey,
-                    date: date,
-                    subject: subject,
-                    status: .queued,
-                    detail: "Review is queued.",
-                    reviewPath: nil,
-                    localReviewPath: nil,
-                    bundlePath: nil,
-                    logPath: nil
-                )
-            }
-
-            if let reviewed = state.reviewed[ledgerKey] ?? byCommit.reviewedByCommit[sha] {
-                let reviewPath = preferredReviewPath(reviewed)
-                return ReviewHistoryItem(
-                    sha: sha,
-                    shortSha: reviewed.shortSha,
-                    worktreeID: row.worktreeID,
-                    worktreePath: row.worktreePath,
-                    worktreeBranch: row.worktreeBranch,
-                    ledgerKey: ledgerKey,
-                    date: date,
-                    subject: subject,
-                    status: .completed,
-                    detail: FileManager.default.fileExists(atPath: reviewed.copiedReportPath) ? "Review completed." : "Review completed, but the copied report file is missing.",
-                    reviewPath: reviewPath,
-                    localReviewPath: reviewed.localReviewPath,
-                    bundlePath: reviewed.bundlePath,
-                    logPath: logPathForReviewPath(reviewed.localReviewPath),
-                    execution: reviewed.execution,
-                    reviewedAt: reviewed.reviewedAt,
-                    reportPaths: reportPaths(reviewed),
-                    laterRun: byCommit.laterRun(of: sha)
-                )
-            }
-
-            if let failure = state.failed[ledgerKey] ?? byCommit.failedByCommit[sha] {
-                return ReviewHistoryItem(
-                    sha: sha,
-                    shortSha: failure.shortSha,
-                    worktreeID: row.worktreeID,
-                    worktreePath: row.worktreePath,
-                    worktreeBranch: row.worktreeBranch,
-                    ledgerKey: ledgerKey,
-                    date: date,
-                    subject: subject,
-                    status: .failed,
-                    detail: failure.error,
-                    reviewPath: failure.localReviewPath,
-                    localReviewPath: failure.localReviewPath,
-                    bundlePath: failure.bundlePath,
-                    logPath: logPathForReviewPath(failure.localReviewPath),
-                    execution: failure.execution
-                )
-            }
-
-            if let skipped = state.skipped?[ledgerKey] ?? byCommit.skippedByCommit[sha] {
-                return ReviewHistoryItem(
-                    sha: sha,
-                    shortSha: skipped.shortSha,
-                    worktreeID: row.worktreeID,
-                    worktreePath: row.worktreePath,
-                    worktreeBranch: row.worktreeBranch,
-                    ledgerKey: ledgerKey,
-                    date: date,
-                    subject: subject,
-                    status: .skipped,
-                    detail: skipped.reason,
-                    reviewPath: nil,
-                    localReviewPath: nil,
-                    bundlePath: nil,
-                    logPath: nil
-                )
-            }
-
-            return ReviewHistoryItem(
-                sha: sha,
-                shortSha: shortSha,
-                worktreeID: row.worktreeID,
-                worktreePath: row.worktreePath,
-                worktreeBranch: row.worktreeBranch,
-                ledgerKey: ledgerKey,
-                date: date,
-                subject: subject,
-                status: .pending,
-                detail: "No review ledger entry yet.",
-                reviewPath: nil,
-                localReviewPath: nil,
-                bundlePath: nil,
-                logPath: nil
-            )
+    let rows = historyLines.compactMap { row -> ReviewHistoryItem? in
+        let parts = row.line.split(separator: "\u{1f}", maxSplits: 3, omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 4 else {
+            return nil
         }
+        let sha = parts[0]
+        let key = "\(row.worktreeID):\(sha)"
+        var item = ReviewHistoryItem(
+            sha: sha, shortSha: parts[1], worktreeID: row.worktreeID, worktreePath: row.worktreePath,
+            worktreeBranch: row.worktreeBranch, ledgerKey: key, date: parts[2], subject: parts[3],
+            status: .pending, detail: "No review ledger entry yet."
+        )
+        if runningCommits.contains(key) || runningCommits.contains(sha) || activeLockDetails[sha] != nil {
+            item.status = .running
+            item.detail = activeLockDetails[sha] ?? "Review is currently running."
+        } else if queuedCommits.contains(key) || queuedCommits.contains(sha) {
+            item.status = .queued
+            item.detail = "Review is queued."
+        } else if let reviewed = state.reviewed[key] ?? byCommit.reviewedByCommit[sha] {
+            item.status = .completed
+            item.shortSha = reviewed.shortSha
+            item.detail = FileManager.default.fileExists(atPath: reviewed.copiedReportPath)
+                ? "Review completed." : "Review completed, but the copied report file is missing."
+            item.reviewPath = preferredReviewPath(reviewed)
+            item.localReviewPath = reviewed.localReviewPath
+            item.bundlePath = reviewed.bundlePath
+            item.logPath = logPathForReviewPath(reviewed.localReviewPath)
+            item.execution = reviewed.execution
+            item.reviewedAt = reviewed.reviewedAt
+            item.reportPaths = reportPaths(reviewed)
+            item.laterRun = byCommit.laterRun(of: sha)
+        } else if let failure = state.failed[key] ?? byCommit.failedByCommit[sha] {
+            item.status = .failed
+            item.shortSha = failure.shortSha
+            item.detail = failure.error
+            item.reviewPath = failure.localReviewPath
+            item.localReviewPath = failure.localReviewPath
+            item.bundlePath = failure.bundlePath
+            item.logPath = logPathForReviewPath(failure.localReviewPath)
+            item.execution = failure.execution
+        } else if let skipped = state.skipped?[key] ?? byCommit.skippedByCommit[sha] {
+            item.status = .skipped
+            item.shortSha = skipped.shortSha
+            item.detail = skipped.reason
+        }
+        return item
+    }
 
     var preferredRowsByCommit: [String: ReviewHistoryItem] = [:]
     for row in rows {

@@ -142,6 +142,7 @@ func runProfileAgents(
     }
     try? writeData(JSONEncoder().encode(agents.map(\.id)), to: plannedAgentsURL(bundleURL: bundleURL))
 
+    let sharing = SharedPrompts(agents: agents.compactMap { settings[$0.id] })
     let queue = OperationQueue()
     queue.maxConcurrentOperationCount = parallelism
     for (index, agent) in agents.enumerated() {
@@ -161,7 +162,7 @@ func runProfileAgents(
                 }
                 let output = try runProfileAgent(
                     index: index, agent: agent, selection: selection,
-                    config: config, bundleURL: bundleURL, projectURL: projectURL, profile: profile, runURL: runURL
+                    config: config, bundleURL: bundleURL, projectURL: projectURL, profile: profile, runURL: runURL, sharing: sharing
                 )
                 finished.keep(output, profile: profile, agent: agent, selection: selection)
                 results.finish(index, output)
@@ -189,7 +190,7 @@ func plannedAgentsURL(bundleURL: URL) -> URL {
 /// not when the engine itself is unavailable.
 private func runProfileAgent(
     index: Int, agent: ReviewAgentProfile, selection: AgentExecution,
-    config shared: AppConfig, bundleURL: URL, projectURL: URL, profile: ReviewProfile, runURL: URL
+    config shared: AppConfig, bundleURL: URL, projectURL: URL, profile: ReviewProfile, runURL: URL, sharing: SharedPrompts
 ) throws -> String {
     let config = shared.using(selection.provider)
     let outputURL = agentOutputURL(bundleURL: bundleURL, index: index, agent: agent)
@@ -206,7 +207,7 @@ private func runProfileAgent(
         let logURL = bundleURL.appendingPathComponent("agent-\(name).log")
         try keepingKeysOut(in: agentURL, log: logURL, output: outputURL) { logURL, outputURL, keys in
             try runReviewExecution(
-                config: config, projectURL: projectURL, prompt: prompt,
+                config: config, projectURL: projectURL, prompt: prompt, sharing: sharing,
                 model: selection.model, reasoningEffort: selection.effort, outputURL: outputURL, logURL: logURL,
                 homeURL: agentURL.appendingPathComponent("home"), tmpURL: agentURL.appendingPathComponent("tmp"), keys: keys
             )

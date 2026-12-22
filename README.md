@@ -718,7 +718,8 @@ Codex subprocesses run with:
 - `codex --ask-for-approval never exec`
 - `-c approval_policy="never"` (required by Codex 0.174+, which ignores the global flag for `exec`)
 - `--sandbox read-only`
-- `--ephemeral`
+- `--ephemeral`, except for the session that reads the commit once for all agents;
+  each agent continues a copy of it, and it is deleted with the run
 - `--ignore-user-config`
 - `--ignore-rules`
 - `-c features.<name>=false` for the apps, plugins, browser and other features that

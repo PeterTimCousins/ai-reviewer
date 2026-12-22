@@ -14,7 +14,10 @@ let package = Package(
     targets: [
         .executableTarget(
             name: "AIReviewerWatcher",
-            path: "Sources/AIReviewerWatcher"
+            path: "Sources/AIReviewerWatcher",
+            // Half the size, and no slower at anything it does.
+            swiftSettings: [.unsafeFlags(["-Osize"], .when(configuration: .release))],
+            linkerSettings: [.unsafeFlags(["-Xlinker", "-dead_strip"], .when(configuration: .release))]
         )
     ]
 )

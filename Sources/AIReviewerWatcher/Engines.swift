@@ -137,7 +137,8 @@ func sandboxProfile(
 func runReviewExecution(
     config: AppConfig,
     projectURL: URL,
-    prompt: String,
+    prompt: AgentPrompt,
+    sharing: SharedPrompts,
     model: String?,
     reasoningEffort: String?,
     outputURL: URL,
@@ -150,62 +151,27 @@ func runReviewExecution(
     switch config.resolvedAIProvider {
     case .codex:
         try runCodexExecution(
-            config: config,
-            projectURL: projectURL,
-            prompt: prompt,
-            model: model,
-            reasoningEffort: reasoningEffort,
-            outputURL: outputURL,
-            logURL: logURL,
-            homeURL: homeURL,
-            tmpURL: tmpURL,
-            keys: keys
+            config: config, projectURL: projectURL, prompt: prompt, sharing: sharing, model: model, reasoningEffort: reasoningEffort,
+            outputURL: outputURL, logURL: logURL, homeURL: homeURL, tmpURL: tmpURL, keys: keys
         )
     case .cursor:
         try runCursorExecution(
-            config: config,
-            projectURL: projectURL,
-            prompt: prompt,
-            model: model,
-            outputURL: outputURL,
-            logURL: logURL,
-            homeURL: homeURL,
-            tmpURL: tmpURL,
-            keys: keys
+            config: config, projectURL: projectURL, prompt: prompt.text, model: model,
+            outputURL: outputURL, logURL: logURL, homeURL: homeURL, tmpURL: tmpURL, keys: keys
         )
     case .openrouter:
         try runOpenRouterExecution(
-            config: config,
-            projectURL: projectURL,
-            prompt: prompt,
-            model: model,
-            outputURL: outputURL,
-            logURL: logURL,
-            keys: keys
+            config: config, projectURL: projectURL, prompt: prompt.text, model: model, outputURL: outputURL, logURL: logURL, keys: keys
         )
     case .claude:
         try runClaudeExecution(
-            config: config,
-            projectURL: projectURL,
-            prompt: prompt,
-            model: model,
-            reasoningEffort: reasoningEffort,
-            outputURL: outputURL,
-            logURL: logURL,
-            homeURL: homeURL,
-            tmpURL: tmpURL,
-            keys: keys
+            config: config, projectURL: projectURL, prompt: prompt, sharing: sharing, model: model, reasoningEffort: reasoningEffort,
+            outputURL: outputURL, logURL: logURL, homeURL: homeURL, tmpURL: tmpURL, keys: keys
         )
     case .antigravity:
         try runAntigravityExecution(
-            config: config,
-            projectURL: projectURL,
-            prompt: prompt,
-            model: model,
-            outputURL: outputURL,
-            logURL: logURL,
-            homeURL: homeURL,
-            tmpURL: tmpURL
+            config: config, projectURL: projectURL, prompt: prompt.text, model: model,
+            outputURL: outputURL, logURL: logURL, homeURL: homeURL, tmpURL: tmpURL
         )
     }
 }

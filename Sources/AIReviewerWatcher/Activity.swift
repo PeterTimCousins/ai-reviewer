@@ -227,7 +227,7 @@ func activityErrorsDismissedAt() -> Date? {
           let value = object["errorsDismissedAt"] as? String else {
         return nil
     }
-    return ISO8601DateFormatter().date(from: value)
+    return isoDate(value)
 }
 
 /// Hides every error recorded so far.
@@ -236,7 +236,7 @@ func dismissActivityErrors(at date: Date = Date()) throws {
     let url = activityDismissalURL()
     try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
     let data = try JSONSerialization.data(
-        withJSONObject: ["errorsDismissedAt": ISO8601DateFormatter().string(from: date)],
+        withJSONObject: ["errorsDismissedAt": date.ISO8601Format()],
         options: [.prettyPrinted]
     )
     try data.write(to: url, options: .atomic)
@@ -330,8 +330,8 @@ private final class ActivityCache: @unchecked Sendable {
             }
         }
         // ISO timestamps sort as text.
-        entries.sort { $0.date > $1.date }
-        failed.sort { $0.date > $1.date }
+        entries = entries.newestFirst(\.date)
+        failed = failed.newestFirst(\.date)
 
         lock.lock()
         ledgerStamp = stamp
@@ -486,7 +486,7 @@ private final class WatcherLogCache: @unchecked Sendable {
 
 /// The parts of the watcher's status log the ledger cannot tell us: starts, stops, and errors
 /// that were not about one commit.
-private func watcherLogEntries(iso: ISO8601DateFormatter) -> [WatcherLogEntry] {
+private func watcherLogEntries() -> [WatcherLogEntry] {
     let pattern = #"^(\S+) status=(.*?) running=(true|false) head=(\S*) review=(.*?) error=(.*)$"#
     guard let regex = try? NSRegularExpression(pattern: pattern) else {
         return []
@@ -495,7 +495,7 @@ private func watcherLogEntries(iso: ISO8601DateFormatter) -> [WatcherLogEntry] {
     var lastWasProblem = false
     for line in readLogText(lineLimit: 1200).split(separator: "\n", omittingEmptySubsequences: true).map(String.init) {
         guard let match = regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
-              let date = iso.date(from: (line as NSString).substring(with: match.range(at: 1))) else {
+              let date = isoDate((line as NSString).substring(with: match.range(at: 1))) else {
             // A long error wraps on to lines of its own.
             if lastWasProblem, !entries.isEmpty, entries[entries.count - 1].message.count < 600 {
                 entries[entries.count - 1].message += "\n" + line
@@ -545,7 +545,6 @@ func buildActivitySnapshot(config: AppConfig, targets listed: Result<[WorktreeTa
     var snapshot = ActivitySnapshot()
     let repoPath = repoURL(config: config).path
     snapshot.repoName = URL(fileURLWithPath: repoPath).lastPathComponent
-    let iso = ISO8601DateFormatter()
     let now = Date()
 
     do {
@@ -581,7 +580,7 @@ func buildActivitySnapshot(config: AppConfig, targets listed: Result<[WorktreeTa
         if let engines = entry.engines, engines.isDisjoint(with: inUse), entry.kind == .reviewed || !engines.isEmpty {
             continue
         }
-        guard let date = iso.date(from: entry.date) else {
+        guard let date = isoDate(entry.date) else {
             continue
         }
         if entry.kind == .reviewed {
@@ -608,7 +607,7 @@ func buildActivitySnapshot(config: AppConfig, targets listed: Result<[WorktreeTa
     var problems: [ActivityProblem] = []
     var ledgerMessages = Set<String>()
     for failure in ledger.failures {
-        guard let date = iso.date(from: failure.date) else {
+        guard let date = isoDate(failure.date) else {
             continue
         }
         ledgerMessages.insert(failure.note)
@@ -624,7 +623,7 @@ func buildActivitySnapshot(config: AppConfig, targets listed: Result<[WorktreeTa
         }
         var diagnosis = diagnoseReviewerError(failure.note, sha: failure.sha)
         let failedOn = failure.engines?.first ?? engine
-        let workedSince = (try? ledgerIndexes(config: config))?.lastSuccess(of: failedOn).flatMap { iso.date(from: $0) }
+        let workedSince = (try? ledgerIndexes(config: config))?.lastSuccess(of: failedOn).flatMap { isoDate($0) }
         if diagnosis.severity == .blocking, !inUse.contains(failedOn) {
             diagnosis.severity = .attention
             diagnosis.advice = "This was on \(providerDisplayName(failedOn)), which is no longer the review engine. "
@@ -673,7 +672,7 @@ func buildActivitySnapshot(config: AppConfig, targets listed: Result<[WorktreeTa
         ))
     }
 
-    let logEntries = WatcherLogCache.shared.entries { watcherLogEntries(iso: iso) }
+    let logEntries = WatcherLogCache.shared.entries { watcherLogEntries() }
     var grouped: [String: ActivityProblem] = [:]
     for entry in logEntries where entry.kind == .problem && entry.date >= windowStart && !dismissed(entry.date) {
         let firstLine = entry.message.components(separatedBy: "\n").first ?? entry.message
@@ -774,9 +773,8 @@ func watcherIsRunningSomewhere() -> Bool {
 
 /// The same as data, for agents and scripts deciding whether to carry on.
 func activityJSONObject(snapshot: ActivitySnapshot, watcherRunning: Bool) -> [String: Any] {
-    let iso = ISO8601DateFormatter()
     func stamp(_ date: Date?) -> Any {
-        date.map { iso.string(from: $0) as Any } ?? NSNull()
+        date.map { $0.ISO8601Format() as Any } ?? NSNull()
     }
     let errors: [[String: Any]] = snapshot.problems.map { problem in
         [
@@ -788,8 +786,8 @@ func activityJSONObject(snapshot: ActivitySnapshot, watcherRunning: Bool) -> [St
             "message": problem.message,
             "advice": problem.advice,
             "count": problem.count,
-            "firstSeen": iso.string(from: problem.firstSeen),
-            "lastSeen": iso.string(from: problem.date),
+            "firstSeen": problem.firstSeen.ISO8601Format(),
+            "lastSeen": problem.date.ISO8601Format(),
             "sha": problem.sha.map { $0 as Any } ?? NSNull(),
             "worktree": problem.place.map { $0 as Any } ?? NSNull()
         ]
@@ -836,13 +834,12 @@ func activityJSONObject(snapshot: ActivitySnapshot, watcherRunning: Bool) -> [St
 }
 
 func activityText(snapshot: ActivitySnapshot, watcherRunning: Bool) -> String {
-    let iso = ISO8601DateFormatter()
     var lines = ["AI Reviewer Activity", "health: \(snapshot.health.rawValue)", "summary: \(snapshot.healthSummary)"]
 
     let count = snapshot.worktreeNames.count
     let covered = "\(count) worktree\(count == 1 ? "" : "s") in \(snapshot.repoName)"
     if watcherRunning {
-        let since = snapshot.watchingSince.map { ", since \(iso.string(from: $0))" } ?? ""
+        let since = snapshot.watchingSince.map { ", since \($0.ISO8601Format())" } ?? ""
         lines.append("watcher: running, \(covered)\(since)")
     } else {
         lines.append("watcher: stopped (it would cover \(covered)); new commits are not being reviewed")
@@ -857,7 +854,7 @@ func activityText(snapshot: ActivitySnapshot, watcherRunning: Bool) -> String {
                 parts.append("in \(review.place)")
             }
             if let startedAt = review.startedAt {
-                parts.append("started \(iso.string(from: startedAt))")
+                parts.append("started \(startedAt.ISO8601Format())")
             }
             if review.agentsStarted > 0 {
                 parts.append("\(review.agentsFinished)/\(review.agentsStarted) agents finished")
@@ -872,7 +869,7 @@ func activityText(snapshot: ActivitySnapshot, watcherRunning: Bool) -> String {
     for problem in snapshot.problems {
         let label = problem.resolved ? "resolved" : problem.severity.rawValue
         let times = problem.count > 1 ? ", \(problem.count) times" : ""
-        lines.append("  [\(label)] \(problem.title) (last \(iso.string(from: problem.date))\(times))")
+        lines.append("  [\(label)] \(problem.title) (last \(problem.date.ISO8601Format())\(times))")
         if let firstLine = problem.message.components(separatedBy: "\n").first, !firstLine.isEmpty {
             lines.append("      \(firstLine)")
         }
@@ -882,11 +879,11 @@ func activityText(snapshot: ActivitySnapshot, watcherRunning: Bool) -> String {
         lines.append("failed reviews in a row: \(snapshot.consecutiveFailures)")
     }
     if snapshot.olderFailures > 0 {
-        let latest = snapshot.newestOlderFailure.map { ", latest \(iso.string(from: $0))" } ?? ""
+        let latest = snapshot.newestOlderFailure.map { ", latest \($0.ISO8601Format())" } ?? ""
         lines.append("older failed reviews: \(snapshot.olderFailures)\(latest)")
     }
     if let dismissed = snapshot.dismissedBefore {
-        lines.append("errors before \(iso.string(from: dismissed)) were cleared and are not shown")
+        lines.append("errors before \(dismissed.ISO8601Format()) were cleared and are not shown")
     }
     return lines.joined(separator: "\n")
 }

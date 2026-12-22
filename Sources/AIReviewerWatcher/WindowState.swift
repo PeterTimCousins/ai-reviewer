@@ -188,7 +188,7 @@ func windowProviderKeys(_ provider: AIProvider) -> [ProviderSecret] {
 extension ReviewHistoryItem {
     /// Whether the watcher gets to this commit by itself. One made since the last check is not on its list yet.
     func isComing(waiting: Set<String>, isWatching: Bool, baseline: Date) -> Bool {
-        waiting.contains(sha) || isWatching && (reviewDate(date).map { $0 >= baseline } ?? false)
+        waiting.contains(sha) || isWatching && (isoDate(date).map { $0 >= baseline } ?? false)
     }
 }
 
@@ -345,8 +345,7 @@ final class WindowStateBuilder: @unchecked Sendable {
         // Not from the problems: one that is ignored is no longer among them, and is still tried again.
         let failures = (try? ledgerIndexes(config: config))?.failedByCommit ?? [:]
         let inUse = config.enginesInUse()
-        let iso = ISO8601DateFormatter()
-        let baseline = (try? loadState(config: config))?.ignoreCommitsBefore.flatMap(reviewDate) ?? .distantPast
+        let baseline = (try? loadState(config: config))?.ignoreCommitsBefore.flatMap(isoDate) ?? .distantPast
         return items(config: config, input: input, targets: targets).map { item in
             var review = WindowReview(
                 key: item.ledgerKey, short: item.shortSha, subject: item.subject, at: item.date,
@@ -364,7 +363,7 @@ final class WindowStateBuilder: @unchecked Sendable {
             case .pending:
                 let isComing = item.isComing(waiting: input.waiting, isWatching: input.isWatching, baseline: baseline)
                 review.state = isComing ? .waiting : .missed
-                review.reason = input.isWatching || reviewDate(item.date).map { $0 < baseline } ?? false
+                review.reason = input.isWatching || isoDate(item.date).map { $0 < baseline } ?? false
                     ? "It was already there when AI Reviewer started watching this branch."
                     : "Reviews \(input.startProblem == nil ? "are paused" : "could not start"), so it has not been looked at."
             case .skipped:
@@ -380,7 +379,7 @@ final class WindowStateBuilder: @unchecked Sendable {
                 if let failure, case .at(let date) = retryDecision(
                     failure, retryAfterSeconds: config.failedReviewRetrySeconds, inUse: inUse
                 ) {
-                    review.retryAt = iso.string(from: date)
+                    review.retryAt = date.ISO8601Format()
                 }
                 review.agents = (item.execution ?? [:]).keys.sorted()
             case .completed:
@@ -487,7 +486,7 @@ final class WindowStateBuilder: @unchecked Sendable {
         let addedAgents = config.instructionSet?.addedAgents ?? []
         var result = WindowAgents()
         result.shared = profile.globalInstructions
-        result.rules = builtInReviewRules(category: "category")
+        result.rules = builtInReviewRules
         result.standard = WindowModel(config.modelChoice(for: nil, in: profile))
         for agent in original + addedAgents + profile.agents {
             result.titles[agent.category] = agent.title
@@ -583,12 +582,11 @@ final class WindowStateBuilder: @unchecked Sendable {
         guard hasProject else {
             return status
         }
-        let iso = ISO8601DateFormatter()
         let past = pastReviews(config: config)
         status.project = snapshot.repoName
         status.folder = repoURL(config: config).path
         status.lastReview = past.last
-        status.today = past.dates.prefix { iso.date(from: $0).map(Calendar.current.isDateInToday) ?? false }.count
+        status.today = past.dates.prefix { isoDate($0).map(Calendar.current.isDateInToday) ?? false }.count
         status.worktrees = targets.map { target in
             let branch = target.branch.flatMap { $0.isEmpty ? nil : $0 }
             return WindowStatus.Worktree(
@@ -601,7 +599,7 @@ final class WindowStateBuilder: @unchecked Sendable {
         if let latest = snapshot.problems.filter({ $0.severity != .transient }).max(by: { $0.date < $1.date }) {
             status.lastProblem = WindowStatus.Past(
                 text: plainProblem(latest.kind, engine: latest.engine, message: latest.message),
-                at: iso.string(from: latest.date), over: snapshot.lastSuccess.map { $0 > latest.date } ?? false, passed: latest.resolved, kept: latest.keepsReview
+                at: latest.date.ISO8601Format(), over: snapshot.lastSuccess.map { $0 > latest.date } ?? false, passed: latest.resolved, kept: latest.keepsReview
             )
         }
         status.unfinished = snapshot.problems.filter { $0.sha != nil && $0.needsAction && $0.severity != .blocking }.count
@@ -659,7 +657,7 @@ final class WindowStateBuilder: @unchecked Sendable {
         }
         let change = instead.map { WindowAction(label: "Use \($0.name) instead", action: "replaceProvider", value: "\(engine.rawValue):\($0.id)") }
         var problem = WindowProblem(title: "", detail: "", provider: engine.rawValue, stops: true)
-        problem.retryAt = blocking?.retryAt.map(ISO8601DateFormatter().string(from:))
+        problem.retryAt = blocking?.retryAt.map { $0.ISO8601Format() }
         guard let blocking else {
             // Nothing holds the next one up, so this is a warning.
             problem.stops = false

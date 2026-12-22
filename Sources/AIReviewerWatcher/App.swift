@@ -890,7 +890,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let config = try currentConfig()
         let (reviewing, waiting) = (running, Set(queued.map(\.ledgerKey)))
         let (coming, watching) = (Set(update.waiting), isWatching)
-        let baseline = try loadState(config: config).ignoreCommitsBefore.flatMap(reviewDate) ?? .distantPast
+        let baseline = try loadState(config: config).ignoreCommitsBefore.flatMap(isoDate) ?? .distantPast
         let items = try await builder.perform { _ in
             Result { try loadReviewHistory(config: config, runningCommits: reviewing, queuedCommits: waiting) }
         }.get().filter {

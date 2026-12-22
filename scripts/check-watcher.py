@@ -43,6 +43,9 @@ case "$mode" in
   tells) cat > /dev/null; echo "cannot sign in with $CLAUDE_CODE_OAUTH_TOKEN" >&2; exit 3 ;;
   repeats) cat > /dev/null; echo "using $CLAUDE_CODE_OAUTH_TOKEN" >&2; result false "[85] file.txt:1 the token is $CLAUDE_CODE_OAUTH_TOKEN" ;;
   finding) cat > /dev/null; result false "[85] file.txt:1 the text is wrong" ;;
+  shares)
+    tell prompts "$(base64 | tr -d '\n')"; tell order "asked $agent"; sleep 1
+    tell order "answers $agent"; echo '{"type":"stream_event","event":{"type":"message_start"}}'; sleep 0.5; result false NO_ISSUES ;;
   *) cat > /dev/null; result false NO_ISSUES ;;
 esac
 """
@@ -662,7 +665,7 @@ def what_the_model_says(home):
 
     def fails_with(text):
         codex.write_text(
-            "#!/bin/bash\ncat > /dev/null\ncd \"$CODEX_HOME\"\n"
+            "#!/bin/bash\n[ \"$1\" = features ] && exit 0\ncat > /dev/null\ncd \"$CODEX_HOME\" || exit 1\n"
             "if grep -rq sk-throwaway . || ! grep -q plan auth.json || [ \"$(stat -f %Lp auth.json)\" != 600 ]; then\n"
             "  printf 'codex\\nthe sign-in was copied wrongly\\n' >&2; exit 1\nfi\n"
             f"printf '{text}' >&2\nexit 1\n"
@@ -998,8 +1001,79 @@ def every_provider_sees_the_same(home):
     s.until("the copy to go", lambda: not list((s.home / "cache").rglob("guide.md")))
 
 
+def shared_part_is_paid_for_once(home):
+    """The agents are sent the same text up to their own assignment, marked so that the provider keeps it, and the first goes
+    ahead until it is there to be reused."""
+    s = Setup(home)
+    s.mode("shares")
+    sha = s.commit("the text to review")
+    s.start()
+    s.reviewed(sha)
+    order = [line.split() for line in (s.control / "order").read_text().splitlines()]
+    first = order[0][1]
+    assert order[:2] == [["asked", first], ["answers", first]], order
+    assert sorted(agent for what, agent in order if what == "asked") == ["one", "three", "two"], order
+    prompts = [json.loads(base64.b64decode(line))["message"]["content"] for line in (s.control / "prompts").read_text().split()]
+    shared, own = zip(*prompts)
+    assert len(shared) == 3 and all(part == shared[0] for part in shared), shared
+    assert shared[0]["cache_control"] == {"type": "ephemeral"} and "the text to review" in shared[0]["text"], shared[0]
+    assert len({part["text"] for part in own}) == 3 and all(len(part["text"]) < 5_000 and "cache_control" not in part for part in own), own
+
+
+def codex_continues_one_session(home):
+    """OpenAI only reuses text within a session. One reads what all agents get, and each continues its own copy of it. When that
+    does not work the agents send everything themselves."""
+    s = Setup(home, aiProvider="codex")
+    (s.home / "auth.json").write_text(json.dumps({"tokens": {"access_token": "plan"}}))
+    codex = s.home / ".local/bin/codex"
+    calls = s.control / "calls"
+    session = "0199aaaa-bbbb-7ccc-8ddd-eeeeffff0000"
+    codex.write_text(f"""#!/bin/bash
+[ "$1" = features ] && exit 0
+continues=none; keeps=yes
+while [ $# -gt 0 ]; do
+  case "$1" in --output-last-message) out=$2; shift;; --ephemeral) keeps=no;; resume) continues=$2; shift;; esac; shift
+done
+file=$CODEX_HOME/sessions/2026/01/01/rollout-2026-01-01T00-00-00-{session}.jsonl
+prompt=$(base64 | tr -d '\\n')
+[ $continues = none ] || had=$(cat "$file")
+/usr/bin/nc 127.0.0.1 {s.listen()} <<< "calls $keeps $continues ${{had:-nothing}} $prompt"
+if [ $keeps = yes ]; then
+  [ "$(cat '{s.control}/reader')" = works ] || exit 1
+  sleep 1; mkdir -p "$(dirname "$file")"; echo has-read > "$file"; touch "$CODEX_HOME/state.sqlite"; echo READY > "$out"; exit 0
+fi
+[ -e "$CODEX_HOME/state.sqlite" ] && exit 1
+[ $continues != none ] && [ "$(cat '{s.control}/agents')" = refuse ] && exit 1
+echo written >> "$file"; echo NO_ISSUES > "$out"
+""")
+    codex.chmod(0o755)
+
+    def review(text, reader="works", agents="work"):
+        (s.control / "reader").write_text(reader)
+        (s.control / "agents").write_text(agents)
+        calls.unlink(missing_ok=True)
+        s.reviewed(s.commit(text))
+        found = [line.split() for line in calls.read_text().splitlines()]
+        return [(*call[:3], base64.b64decode(call[3]).decode()) for call in found]
+
+    (s.control / "reader").write_text("breaks")
+    before = s.commit("before")
+    s.start()
+    s.reviewed(before)
+    reader, *agents = review("the text to review")
+    assert reader[:3] == ("yes", "none", "nothing") and "the text to review" in reader[3], reader
+    assert len(agents) == 3 and all(call[:3] == ("no", session, "has-read") for call in agents), agents
+    assert len({call[3] for call in agents}) == 3 and all("the text to review" not in call[3] for call in agents), agents
+
+    reader, *agents = review("more to review", reader="breaks")
+    assert len(agents) == 3 and all(call[1] == "none" and "more to review" in call[3] for call in agents), agents
+    reader, *agents = review("even more to review", agents="refuse")
+    whole = [call for call in agents if call[1] == "none"]
+    assert len(whole) == 3 and all("even more to review" in call[3] for call in whole), agents
+
+
 scenarios = [
-    every_provider_sees_the_same,
+    every_provider_sees_the_same, shared_part_is_paid_for_once, codex_continues_one_session,
     waiting_commit_whose_branch_moves, waiting_commit_after_a_restart, result_that_cannot_be_saved, outage_with_docs_commits, what_the_model_says,
     commit_nobody_reads, cursor_sign_in, asked_for_and_failed, cursor_takes_its_time, first_start_with_worktrees, fresh_start_with_damaged_project,
     asked_for_in_a_worktree_that_went, sign_in_renewed_while_running, sign_in_that_ends_soon, failed_again, key_printed_before_a_hang, provider_that_repeats_a_key, interrupted_command, helper_that_will_not_stop, renamed_branch, damaged_worktree, repaired_worktree, unreadable_ledger,

@@ -314,7 +314,7 @@ func materializeCommit(config: AppConfig, profile: ReviewProfile, commit: String
         worktreeID: worktreeID,
         worktreePath: worktreePath,
         worktreeBranch: branch.isEmpty ? nil : branch,
-        createdAt: ISO8601DateFormatter().string(from: Date()),
+        createdAt: isoNow(),
         reviewProfile: profile.name,
         changedFiles: changedFiles
     )

@@ -130,10 +130,70 @@ func codexProjectToolArguments(_ server: ProjectToolServer) throws -> [String] {
     ]
 }
 
+/// OpenAI only reuses text within a session. So one session reads what every agent gets, and each agent continues a copy of it
+/// with its own assignment. Forking it would not do: a fork is a new session.
 func runCodexExecution(
     config: AppConfig,
     projectURL: URL,
+    prompt: AgentPrompt,
+    sharing: SharedPrompts,
+    model: String?,
+    reasoningEffort: String?,
+    outputURL: URL,
+    logURL: URL,
+    homeURL: URL,
+    tmpURL: URL,
+    keys: SuppliedKeys
+) throws {
+    let session = sharing.session(.codex, model: model) {
+        let folder = homeURL.deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("codex-shared-\(safeFilenameComponent(model ?? "", fallback: "default"))", isDirectory: true)
+        do {
+            var quick = config
+            quick.codexTimeoutSeconds = SharedPrompts.patienceSeconds
+            try runCodex(
+                config: quick, projectURL: projectURL,
+                prompt: prompt.shared + "\n\nYour assignment follows in the next message. Answer this one with READY and nothing else.",
+                keepsSession: true, model: model, reasoningEffort: reasoningEffort,
+                outputURL: folder.appendingPathComponent("answer.md"), logURL: folder.appendingPathComponent("codex.log"),
+                homeURL: folder.appendingPathComponent("home"), tmpURL: folder.appendingPathComponent("tmp"), keys: keys
+            )
+            return folder.appendingPathComponent("codex-home/sessions", isDirectory: true)
+        } catch {
+            print("sharedPromptFailed: \(removing(keys.all, from: "\(error)").prefix(240))")
+            return nil
+        }
+    }
+    do {
+        try runCodex(
+            config: config, projectURL: projectURL, prompt: session == nil ? prompt.text : prompt.own, continuing: session,
+            model: model, reasoningEffort: reasoningEffort,
+            outputURL: outputURL, logURL: logURL, homeURL: homeURL, tmpURL: tmpURL, keys: keys
+        )
+    } catch {
+        sharing.forgetSession(.codex, model: model)
+        throw error
+    }
+}
+
+/// The session in a folder of them. Codex ends the name of its file with it.
+private func codexSessionID(in sessions: URL) throws -> String {
+    let files = FileManager.default.enumerator(at: sessions, includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? []
+    guard let id = files.lazy.compactMap({ file in
+        file.lastPathComponent.range(of: #"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}(?=\.jsonl)"#, options: .regularExpression)
+            .map { String(file.lastPathComponent[$0]) }
+    }).first else {
+        throw AIReviewerError.missingPath(sessions.path)
+    }
+    return id
+}
+
+private func runCodex(
+    config: AppConfig,
+    projectURL: URL,
     prompt: String,
+    continuing session: URL? = nil,
+    keepsSession: Bool = false,
     model: String?,
     reasoningEffort: String?,
     outputURL: URL,
@@ -153,6 +213,12 @@ func runCodexExecution(
     renewCodexSignIn(ifItEndsWithin: config.runTimeoutSeconds + 600, home: config.codexHome, executable: codexExecutable)
     try copyCodexAuthMaterial(from: config.codexHome, to: runCodexHomeURL)
     keys.add(signIn: runCodexHomeURL.appendingPathComponent("auth.json"))
+    if let session {
+        // Only this: the rest of the folder says where the original is, and Codex would write to that.
+        let copy = runCodexHomeURL.appendingPathComponent("sessions", isDirectory: true)
+        try? FileManager.default.removeItem(at: copy)
+        try FileManager.default.copyItem(at: session, to: copy)
+    }
     let folder = try ProjectToolServer.emptyFolder(in: runURL)
     let sandboxURL = runURL.appendingPathComponent("codex.sb")
     try writeData(
@@ -195,7 +261,6 @@ func runCodexExecution(
         "--skip-git-repo-check",
         "--cd", folder.path,
         "--sandbox", "read-only",
-        "--ephemeral",
         "--color", "never",
         // Codex 0.174+ no longer applies the global --ask-for-approval flag to exec.
         "-c", "approval_policy=\"never\"",
@@ -210,7 +275,14 @@ func runCodexExecution(
         arguments += ["-c", "model_reasoning_effort=\"\(reasoningEffort)\""]
     }
 
-    arguments += ["--output-last-message", outputURL.path, "-"]
+    if !keepsSession {
+        arguments.append("--ephemeral")
+    }
+    arguments += ["--output-last-message", outputURL.path]
+    if let session {
+        arguments += ["resume", try codexSessionID(in: session)]
+    }
+    arguments.append("-")
 
     let status = try runEngineProcess(
         "codex", executable: "/usr/bin/sandbox-exec", arguments: arguments, directory: folder,
