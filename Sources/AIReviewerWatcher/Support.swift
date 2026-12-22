@@ -169,7 +169,21 @@ final class PipeBuffer: @unchecked Sendable {
     }
 }
 
-let gitExecutionLock = NSLock()
+/// Does the same to every item at the same time and returns the results in their order.
+func inParallel<Item: Sendable, Value: Sendable>(_ items: [Item], _ work: @Sendable (Item) -> Value) -> [Value] {
+    let lock = NSLock()
+    nonisolated(unsafe) var values = [Value?](repeating: nil, count: items.count)
+    DispatchQueue.concurrentPerform(iterations: items.count) { index in
+        let value = work(items[index])
+        lock.lock()
+        values[index] = value
+        lock.unlock()
+    }
+    return values.compactMap { $0 }
+}
+
+/// Enough to read many worktrees at once without starting a process for each at the same moment.
+let gitSlots = DispatchSemaphore(value: 8)
 
 final class URLSessionResultBox: @unchecked Sendable {
     private let lock = NSLock()
@@ -331,11 +345,19 @@ func installedAppURL() -> URL {
 }
 
 func isoNow() -> String {
-    ISO8601DateFormatter().string(from: Date())
+    Date().ISO8601Format()
 }
 
 func isoDate(_ value: String) -> Date? {
-    ISO8601DateFormatter().date(from: value)
+    (try? Date(value, strategy: .iso8601)) ?? (try? Date(value, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)))
+}
+
+extension Array {
+    /// The highest first. The keys are taken once and only positions move, which counts for long lists of large records.
+    func newestFirst(_ key: (Element) -> String) -> [Element] {
+        let keys = map(key)
+        return indices.sorted { keys[$0] > keys[$1] }.map { self[$0] }
+    }
 }
 
 func timestampForFilename() -> String {

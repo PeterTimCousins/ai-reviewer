@@ -56,108 +56,61 @@ func cliReviewHistory(config: AppConfig, activeCommitQueries: [String] = []) thr
     let activeLocks = activeCLIReviewLockDetails(config: config, commits: activeCandidates)
     var itemsByLedgerKey: [String: ReviewHistoryItem] = [:]
 
-    func recentMetadata(ledgerKey: String, sha: String, worktreeID: String) -> ReviewHistoryItem? {
-        recentItems.first { $0.ledgerKey == ledgerKey }
-            ?? recentItems.first { $0.sha == sha && $0.worktreeID == worktreeID }
-            ?? recentItems.first { $0.sha == sha }
-    }
+    // Every commit is in the list once.
+    let recentByCommit = Dictionary(recentItems.map { ($0.sha, $0) }) { first, _ in first }
 
-    func makeItem(
-        ledgerKey: String,
-        sha: String,
-        shortSha: String,
-        storedWorktreeID: String?,
-        storedWorktreePath: String?,
-        storedWorktreeBranch: String?,
-        timestamp: String,
-        terminalStatus: ReviewHistoryStatus,
-        detail: String,
-        reviewPath: String?,
-        localReviewPath: String?,
-        bundlePath: String?,
-        logPath: String?
-    ) -> ReviewHistoryItem {
-        let worktreeID = ledgerWorktreeID(
-            ledgerKey: ledgerKey,
-            storedID: storedWorktreeID,
-            defaultWorktreeID: defaultWorktreeID
+    func add(
+        _ key: String, _ sha: String, _ shortSha: String, worktree: (id: String?, path: String?, branch: String?),
+        at timestamp: String, _ status: ReviewHistoryStatus, _ detail: String, requestID: UUID?, fill: (inout ReviewHistoryItem) -> Void
+    ) {
+        let recent = recentByCommit[sha]
+        var item = ReviewHistoryItem(
+            sha: sha, shortSha: shortSha,
+            worktreeID: ledgerWorktreeID(ledgerKey: key, storedID: worktree.id, defaultWorktreeID: defaultWorktreeID),
+            worktreePath: worktree.path ?? recent?.worktreePath ?? repoURL(config: config).path,
+            worktreeBranch: worktree.branch ?? recent?.worktreeBranch, ledgerKey: key,
+            date: recent?.date ?? timestamp, subject: recent?.subject ?? "Commit \(shortSha)",
+            status: status, detail: detail, requestID: requestID
         )
-        let metadata = recentMetadata(ledgerKey: ledgerKey, sha: sha, worktreeID: worktreeID)
-        let runningDetail = activeLocks[sha]
-        return ReviewHistoryItem(
-            sha: sha,
-            shortSha: shortSha,
-            worktreeID: worktreeID,
-            worktreePath: storedWorktreePath ?? metadata?.worktreePath ?? repoURL(config: config).path,
-            worktreeBranch: storedWorktreeBranch ?? metadata?.worktreeBranch,
-            ledgerKey: ledgerKey,
-            date: metadata?.date ?? timestamp,
-            subject: metadata?.subject ?? "Commit \(shortSha)",
-            status: runningDetail == nil ? terminalStatus : .running,
-            detail: runningDetail ?? detail,
-            reviewPath: runningDetail == nil ? reviewPath : nil,
-            localReviewPath: runningDetail == nil ? localReviewPath : nil,
-            bundlePath: runningDetail == nil ? bundlePath : nil,
-            logPath: runningDetail == nil ? logPath : nil,
-            requestID: state.reviewed[ledgerKey]?.requestID ?? state.failed[ledgerKey]?.requestID ?? state.skipped?[ledgerKey]?.requestID,
-            execution: runningDetail == nil ? (state.reviewed[ledgerKey]?.execution ?? state.failed[ledgerKey]?.execution) : nil,
-            laterRun: runningDetail == nil ? byCommit.laterRun(of: sha) : nil
-        )
+        if let running = activeLocks[sha] {
+            item.status = .running
+            item.detail = running
+        } else {
+            item.laterRun = byCommit.laterRun(of: sha)
+            fill(&item)
+        }
+        itemsByLedgerKey[key] = item
     }
 
     // A commit that has a report is listed with that, and with what came of trying again.
-    for (ledgerKey, skipped) in state.skipped ?? [:] where byCommit.reviewedByCommit[skipped.sha] == nil {
-        itemsByLedgerKey[ledgerKey] = makeItem(
-            ledgerKey: ledgerKey,
-            sha: skipped.sha,
-            shortSha: skipped.shortSha,
-            storedWorktreeID: skipped.worktreeID,
-            storedWorktreePath: skipped.worktreePath,
-            storedWorktreeBranch: skipped.worktreeBranch,
-            timestamp: skipped.skippedAt,
-            terminalStatus: .skipped,
-            detail: skipped.reason,
-            reviewPath: nil,
-            localReviewPath: nil,
-            bundlePath: nil,
-            logPath: nil
-        )
+    for (key, skipped) in state.skipped ?? [:] where byCommit.reviewedByCommit[skipped.sha] == nil {
+        add(
+            key, skipped.sha, skipped.shortSha, worktree: (skipped.worktreeID, skipped.worktreePath, skipped.worktreeBranch),
+            at: skipped.skippedAt, .skipped, skipped.reason, requestID: skipped.requestID
+        ) { _ in }
     }
-
-    for (ledgerKey, failure) in state.failed where byCommit.reviewedByCommit[failure.sha] == nil {
-        itemsByLedgerKey[ledgerKey] = makeItem(
-            ledgerKey: ledgerKey,
-            sha: failure.sha,
-            shortSha: failure.shortSha,
-            storedWorktreeID: failure.worktreeID,
-            storedWorktreePath: failure.worktreePath,
-            storedWorktreeBranch: failure.worktreeBranch,
-            timestamp: failure.failedAt,
-            terminalStatus: .failed,
-            detail: failure.error,
-            reviewPath: failure.localReviewPath,
-            localReviewPath: failure.localReviewPath,
-            bundlePath: failure.bundlePath,
-            logPath: logPathForReviewPath(failure.localReviewPath)
-        )
+    for (key, failure) in state.failed where byCommit.reviewedByCommit[failure.sha] == nil {
+        add(
+            key, failure.sha, failure.shortSha, worktree: (failure.worktreeID, failure.worktreePath, failure.worktreeBranch),
+            at: failure.failedAt, .failed, failure.error, requestID: failure.requestID
+        ) {
+            $0.reviewPath = failure.localReviewPath
+            $0.localReviewPath = failure.localReviewPath
+            $0.bundlePath = failure.bundlePath
+            $0.logPath = logPathForReviewPath(failure.localReviewPath)
+            $0.execution = failure.execution
+        }
     }
-
-    for (ledgerKey, reviewed) in state.reviewed {
-        itemsByLedgerKey[ledgerKey] = makeItem(
-            ledgerKey: ledgerKey,
-            sha: reviewed.sha,
-            shortSha: reviewed.shortSha,
-            storedWorktreeID: reviewed.worktreeID,
-            storedWorktreePath: reviewed.worktreePath,
-            storedWorktreeBranch: reviewed.worktreeBranch,
-            timestamp: reviewed.reviewedAt,
-            terminalStatus: .completed,
-            detail: "Review completed.",
-            reviewPath: reviewed.copiedReportPath,
-            localReviewPath: reviewed.localReviewPath,
-            bundlePath: reviewed.bundlePath,
-            logPath: nil
-        )
+    for (key, reviewed) in state.reviewed {
+        add(
+            key, reviewed.sha, reviewed.shortSha, worktree: (reviewed.worktreeID, reviewed.worktreePath, reviewed.worktreeBranch),
+            at: reviewed.reviewedAt, .completed, "Review completed.", requestID: reviewed.requestID
+        ) {
+            $0.reviewPath = reviewed.copiedReportPath
+            $0.localReviewPath = reviewed.localReviewPath
+            $0.bundlePath = reviewed.bundlePath
+            $0.execution = reviewed.execution
+        }
     }
 
     for recent in recentItems {
@@ -173,12 +126,10 @@ func cliReviewHistory(config: AppConfig, activeCommitQueries: [String] = []) thr
         }
     }
 
-    return itemsByLedgerKey.values.sorted {
-        if $0.date != $1.date {
-            return $0.date > $1.date
-        }
-        return $0.ledgerKey < $1.ledgerKey
-    }
+    // Only the keys are moved around: there are many reviews and each is a large record.
+    return itemsByLedgerKey.map { (date: $0.value.date, key: $0.value.ledgerKey, place: $0.key) }
+        .sorted { $0.date != $1.date ? $0.date > $1.date : $0.key < $1.key }
+        .compactMap { itemsByLedgerKey[$0.place] }
 }
 
 func enrichedReviewMetadata(config: AppConfig, item: ReviewHistoryItem) -> (date: String, subject: String) {

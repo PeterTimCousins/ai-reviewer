@@ -147,7 +147,7 @@ final class DoneFindings: @unchecked Sendable {
 
     init(url: URL = appSupportURL().appendingPathComponent("done-findings.json"), now: Date = Date()) {
         self.url = url
-        saved = Saved(since: ISO8601DateFormatter().string(from: now), done: [])
+        saved = Saved(since: now.ISO8601Format(), done: [])
         keys = []
         guard FileManager.default.fileExists(atPath: url.path) else {
             try? writeData(JSONEncoder().encode(saved), to: url)
@@ -197,7 +197,7 @@ final class DoneFindings: @unchecked Sendable {
     /// Puts a file that cannot be read aside and begins a new one, as on the first day. Returns the name it has now.
     func startAgain(now: Date = Date()) throws -> String {
         try lock.withLock {
-            let stamp = ISO8601DateFormatter().string(from: now)
+            let stamp = now.ISO8601Format()
             let aside = url.appendingPathExtension("unreadable-\(stamp.filter(\.isNumber))")
             if unreadable != nil {
                 try FileManager.default.copyItem(at: url, to: aside)
@@ -248,7 +248,7 @@ final class DoneFindings: @unchecked Sendable {
     func asksAbout(reviewed date: String) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        guard let date = reviewDate(date), let since = reviewDate(saved.since) else {
+        guard let date = isoDate(date), let since = isoDate(saved.since) else {
             return true
         }
         return date >= since
@@ -272,11 +272,6 @@ final class DoneFindings: @unchecked Sendable {
         saved = next
         keys = Set(next.done)
     }
-}
-
-/// Hundreds of these are read for every refresh, and this is far quicker than a formatter.
-func reviewDate(_ isoDate: String) -> Date? {
-    (try? Date(isoDate, strategy: .iso8601)) ?? (try? Date(isoDate, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)))
 }
 
 /// Opens a finding's file at its line in a code editor, or shows it in Finder. The path was written by a model, so

@@ -48,7 +48,9 @@ all see the same, and what they can reach is decided in one place and not by the
 3. The commit's diff and documents are saved in a bundle in the cache folder, with the review profile. The project as it was at
    the commit goes into the folder of the run.
 4. The agents that apply run side by side, up to `maxParallelReviews` for each commit. Up to `maxParallelCommitReviews` commits
-   are reviewed at once. Every run has a time limit.
+   are reviewed at once. Every run has a time limit. They are all sent the same text first and their own assignment last, so
+   that a provider can reuse what it has read. For Claude the first agent goes a moment ahead of the others: they then pay a
+   twentieth for that text, which is most of what a review costs. Codex reuses nothing between separate runs.
 5. Their findings are merged in the profile's order into one report, which is copied to the reports folder.
 6. The result is recorded in the ledger as reviewed, skipped or failed.
 

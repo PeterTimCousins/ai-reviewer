@@ -136,6 +136,8 @@ private final class LedgerCache: @unchecked Sendable {
             )
         }
         remember(loaded, url: url, stamp: current)
+        // Reading and writing it takes many times its size for a moment, which is otherwise kept until something else needs it.
+        malloc_zone_pressure_relief(nil, 0)
         return loaded
     }
 
@@ -163,6 +165,7 @@ private final class LedgerCache: @unchecked Sendable {
         defer { lock.unlock() }
         try data.write(to: url, options: .atomic)
         remember(next, url: url, stamp: FileStamp(url))
+        malloc_zone_pressure_relief(nil, 0)
     }
 
     private func remember(_ next: ReviewState, url: URL, stamp next_: FileStamp?) {

@@ -286,13 +286,12 @@ private func reviewWaitSummary(_ result: ReviewWaitResult) -> (summary: String, 
 
 /// `reviews wait` as data: the outcome, each review in full, and whether the reviewer itself is healthy.
 func reviewWaitJSONObject(_ result: ReviewWaitResult, config: AppConfig) -> [String: Any] {
-    let iso = ISO8601DateFormatter()
     let text = reviewWaitSummary(result)
     let reviews: [[String: Any]] = result.items.map { item in
         var object = reviewItemJSONObject(config: config, item: item)
         if item.status == .running, let running = reviewRunning(item, in: result) {
             object["progress"] = [
-                "startedAt": running.startedAt.map { iso.string(from: $0) as Any } ?? NSNull(),
+                "startedAt": running.startedAt.map { $0.ISO8601Format() as Any } ?? NSNull(),
                 "agentsStarted": running.agentsStarted,
                 "agentsFinished": running.agentsFinished
             ] as [String: Any]
@@ -319,7 +318,6 @@ func reviewWaitJSONObject(_ result: ReviewWaitResult, config: AppConfig) -> [Str
 
 /// `reviews wait` for reading: the outcome first, then each review with its findings.
 func reviewWaitText(_ result: ReviewWaitResult, config: AppConfig) -> String {
-    let iso = ISO8601DateFormatter()
     let text = reviewWaitSummary(result)
     var lines = [
         "\(result.outcome.rawValue): \(text.summary)",
@@ -361,7 +359,7 @@ func reviewWaitText(_ result: ReviewWaitResult, config: AppConfig) -> String {
                     parts.append("\(running.agentsFinished) of \(running.agentsStarted) agents finished")
                 }
                 if let startedAt = running.startedAt {
-                    parts.append("started \(iso.string(from: startedAt))")
+                    parts.append("started \(startedAt.ISO8601Format())")
                 }
                 if !parts.isEmpty {
                     lines.append("  progress: \(parts.joined(separator: ", "))")

@@ -43,6 +43,9 @@ case "$mode" in
   tells) cat > /dev/null; echo "cannot sign in with $CLAUDE_CODE_OAUTH_TOKEN" >&2; exit 3 ;;
   repeats) cat > /dev/null; echo "using $CLAUDE_CODE_OAUTH_TOKEN" >&2; result false "[85] file.txt:1 the token is $CLAUDE_CODE_OAUTH_TOKEN" ;;
   finding) cat > /dev/null; result false "[85] file.txt:1 the text is wrong" ;;
+  shares)
+    tell prompts "$(base64 | tr -d '\n')"; tell order "asked $agent"; sleep 1
+    tell order "answers $agent"; echo '{"type":"stream_event","event":{"type":"message_start"}}'; sleep 0.5; result false NO_ISSUES ;;
   *) cat > /dev/null; result false NO_ISSUES ;;
 esac
 """
@@ -998,8 +1001,27 @@ def every_provider_sees_the_same(home):
     s.until("the copy to go", lambda: not list((s.home / "cache").rglob("guide.md")))
 
 
+def shared_part_is_paid_for_once(home):
+    """The agents are sent the same text up to their own assignment, marked so that the provider keeps it, and the first goes
+    ahead until it is there to be reused."""
+    s = Setup(home)
+    s.mode("shares")
+    sha = s.commit("the text to review")
+    s.start()
+    s.reviewed(sha)
+    order = [line.split() for line in (s.control / "order").read_text().splitlines()]
+    first = order[0][1]
+    assert order[:2] == [["asked", first], ["answers", first]], order
+    assert sorted(agent for what, agent in order if what == "asked") == ["one", "three", "two"], order
+    prompts = [json.loads(base64.b64decode(line))["message"]["content"] for line in (s.control / "prompts").read_text().split()]
+    shared, own = zip(*prompts)
+    assert len(shared) == 3 and all(part == shared[0] for part in shared), shared
+    assert shared[0]["cache_control"] == {"type": "ephemeral"} and "the text to review" in shared[0]["text"], shared[0]
+    assert len({part["text"] for part in own}) == 3 and all(len(part["text"]) < 5_000 and "cache_control" not in part for part in own), own
+
+
 scenarios = [
-    every_provider_sees_the_same,
+    every_provider_sees_the_same, shared_part_is_paid_for_once,
     waiting_commit_whose_branch_moves, waiting_commit_after_a_restart, result_that_cannot_be_saved, outage_with_docs_commits, what_the_model_says,
     commit_nobody_reads, cursor_sign_in, asked_for_and_failed, cursor_takes_its_time, first_start_with_worktrees, fresh_start_with_damaged_project,
     asked_for_in_a_worktree_that_went, sign_in_renewed_while_running, sign_in_that_ends_soon, failed_again, key_printed_before_a_hang, provider_that_repeats_a_key, interrupted_command, helper_that_will_not_stop, renamed_branch, damaged_worktree, repaired_worktree, unreadable_ledger,

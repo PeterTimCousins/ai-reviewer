@@ -34,6 +34,10 @@ fi
 mkdir -p "$app_root/Contents/MacOS"
 mkdir -p "$app_root/Contents/Resources"
 cp "$binary_path/$binary_name" "$app_root/Contents/MacOS/$binary_name"
+if [[ "$build_configuration" == release ]]; then
+  # The names are only of use to a debugger, and are still in the build folder.
+  strip -rSTx "$app_root/Contents/MacOS/$binary_name"
+fi
 mkdir -p "$app_root/Contents/Resources/profiles"
 # Every profile travels with the app, so an installed app never has to read one from a source checkout.
 cp "$repo_root"/profiles/*.json "$app_root/Contents/Resources/profiles/"

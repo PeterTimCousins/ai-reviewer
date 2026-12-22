@@ -131,19 +131,6 @@ func resolvedProviderReasoningEffort(
     return options.defaultEffort
 }
 
-func resolvedCodexReasoningEffort(config: AppConfig, model: String?, requested: String?) -> String? {
-    let options = codexReasoningEffortOptions(config: config, model: model)
-    guard !options.supported.isEmpty else {
-        return nil
-    }
-
-    if let requested = requested?.trimmingCharacters(in: .whitespacesAndNewlines),
-       options.supported.contains(requested) {
-        return requested
-    }
-    return options.defaultEffort
-}
-
 func availableCodexModels(config: AppConfig) -> [String] {
     let cacheURL = URL(fileURLWithPath: expandedPath(config.codexHome))
         .appendingPathComponent("models_cache.json")

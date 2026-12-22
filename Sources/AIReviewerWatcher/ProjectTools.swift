@@ -153,16 +153,12 @@ struct ProjectTools {
         if pathsOnly { options.append("-l") }
         if context > 0, !pathsOnly { options += ["-C", "\(context)"] }
 
-        var lines: [String] = []
-        var size = 0
-        // In parts, because there is a limit to the length of a command.
-        for start in stride(from: 0, to: files.count, by: 2_000) where size <= Self.outputLimit {
-            let part = files[start..<min(files.count, start + 2_000)]
-            let output = try runGrep(options + ["-e", pattern, "--"] + part)
-            for line in output.split(separator: "\n") {
-                lines.append(line.count > 400 ? line.prefix(400) + "…" : String(line))
-                size += lines[lines.count - 1].utf8.count + 1
-            }
+        // In parts, side by side: an agent searches dozens of times, and there is a limit to the length of a command.
+        let size = min(2_000, max(100, files.count / 8 + 1))
+        let parts = stride(from: 0, to: files.count, by: size).map { Array(files[$0..<min(files.count, $0 + size)]) }
+        let command = options + ["-e", pattern, "--"]
+        let lines = try inParallel(parts) { part in Result { try runGrep(command + part) } }.flatMap { output in
+            try output.get().split(separator: "\n").map { $0.utf8.count > 400 && $0.count > 400 ? $0.prefix(400) + "…" : String($0) }
         }
         return lines.isEmpty ? "No matches." : fitted(lines, hint: "Use a narrower pattern or glob.")
     }

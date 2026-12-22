@@ -146,8 +146,8 @@ func gitInvocationPrefix(repoPath: String) -> [String] {
 }
 
 func runGitData(repoPath: String, arguments: [String], maxOutputBytes: Int? = nil, allowTruncatedOutput: Bool = false) throws -> Data {
-    gitExecutionLock.lock()
-    defer { gitExecutionLock.unlock() }
+    gitSlots.wait()
+    defer { gitSlots.signal() }
 
     let process = Process()
     process.executableURL = gitExecutableURL()
@@ -246,7 +246,7 @@ func repoURL(config: AppConfig) -> URL {
     URL(fileURLWithPath: expandedPath(config.repoPath))
 }
 
-struct WorktreeTarget {
+struct WorktreeTarget: Sendable {
     let path: String
     let head: String
     let branch: String?

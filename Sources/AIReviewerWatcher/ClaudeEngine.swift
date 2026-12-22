@@ -88,7 +88,8 @@ func claudeSandboxSubpaths(for claudeExecutable: String) -> [String] {
 func claudeReviewArguments(server: ProjectToolServer, model: String?, reasoningEffort: String?) throws -> [String] {
     var arguments = [
         "-p",
-        "--output-format", "json",
+        // As a stream, because it says when the first answer starts.
+        "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--verbose",
         // None of its own tools, only the project's. Anything that would prompt is denied.
         "--tools", "",
         "--mcp-config", String(decoding: try server.configuration(["alwaysLoad": true]), as: UTF8.self),
@@ -107,6 +108,47 @@ func claudeReviewArguments(server: ProjectToolServer, model: String?, reasoningE
         arguments += ["--effort", reasoningEffort]
     }
     return arguments
+}
+
+/// The agents of a review that send the same text first. A provider can only reuse it once it has started to answer the first
+/// one, so that one goes alone and the others follow as soon as it has.
+final class SharedPrompts: @unchecked Sendable {
+    private let changed = NSCondition()
+    private var sent: Set<String> = []
+    private var ready: Set<String> = []
+
+    /// True for the first, which has to call `isReady`. The others return when it has, and in any case after a while.
+    func isFirst(_ key: String) -> Bool {
+        changed.lock()
+        defer { changed.unlock() }
+        guard !sent.insert(key).inserted else {
+            return true
+        }
+        let limit = Date().addingTimeInterval(30)
+        while !ready.contains(key), changed.wait(until: limit) {}
+        return false
+    }
+
+    func isReady(_ key: String) {
+        changed.lock()
+        ready.insert(key)
+        changed.broadcast()
+        changed.unlock()
+    }
+}
+
+/// The shared part is marked, so that it is kept apart from what differs.
+func claudePromptMessage(_ prompt: AgentPrompt) throws -> Data {
+    try JSONSerialization.data(withJSONObject: [
+        "type": "user",
+        "message": [
+            "role": "user",
+            "content": [
+                ["type": "text", "text": prompt.shared, "cache_control": ["type": "ephemeral"]],
+                ["type": "text", "text": prompt.own]
+            ] as [[String: Any]]
+        ] as [String: Any]
+    ] as [String: Any], options: [.sortedKeys]) + Data("\n".utf8)
 }
 
 func parseClaudePrintResult(_ data: Data) -> [String: Any]? {
@@ -164,7 +206,8 @@ func claudeFailureMessage(result: [String: Any]) -> String {
 func runClaudeExecution(
     config: AppConfig,
     projectURL: URL,
-    prompt: String,
+    prompt: AgentPrompt,
+    sharing: SharedPrompts,
     model: String?,
     reasoningEffort: String?,
     outputURL: URL,
@@ -222,7 +265,9 @@ func runClaudeExecution(
         "SHELL": "/bin/bash",
         "DISABLE_AUTOUPDATER": "1",
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
-        "MAX_MCP_OUTPUT_TOKENS": "50000"
+        "MAX_MCP_OUTPUT_TOKENS": "50000",
+        // A review is over in minutes, and keeping its text for an hour costs more.
+        "FORCE_PROMPT_CACHING_5M": "1"
     ]
     switch credential {
     case .oauthToken(let token):
@@ -233,12 +278,30 @@ func runClaudeExecution(
         keys.add(key)
     }
 
+    let input = try claudePromptMessage(prompt)
+    let sharedKey = "\(model ?? "") \(reasoningEffort ?? "")"
+    let watch = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+    if sharing.isFirst(sharedKey) {
+        watch.setEventHandler {
+            if let written = try? Data(contentsOf: resultURL), written.range(of: Data("\"message_start\"".utf8)) != nil {
+                sharing.isReady(sharedKey)
+                watch.cancel()
+            }
+        }
+        watch.schedule(deadline: .now(), repeating: .milliseconds(100))
+    }
+    watch.activate()
+    defer {
+        watch.cancel()
+        sharing.isReady(sharedKey)
+    }
+
     let exitStatus = try runEngineProcess(
         "claude", executable: "/usr/bin/sandbox-exec",
         arguments: ["-f", sandboxURL.path, claudeExecutable]
             + claudeReviewArguments(server: ProjectToolServer(projectURL: projectURL), model: model, reasoningEffort: reasoningEffort),
         environment: environment, directory: try ProjectToolServer.emptyFolder(in: runURL),
-        input: Data(prompt.utf8), scratch: runURL, output: resultHandle, errors: logHandle,
+        input: input, scratch: runURL, output: resultHandle, errors: logHandle,
         timeoutSeconds: config.runTimeoutSeconds
     )
 
@@ -252,6 +315,9 @@ func runClaudeExecution(
     }
 
     let denials = (result["permission_denials"] as? [Any])?.count ?? 0
+    let usage = result["usage"] as? [String: Any]
+    let tokens = [("new", "input_tokens"), ("kept", "cache_creation_input_tokens"), ("reused", "cache_read_input_tokens"), ("written", "output_tokens")]
+        .map { "\((usage?[$1] as? NSNumber)?.intValue ?? 0) \($0)" }.joined(separator: ", ")
     let summary = [
         "claude",
         "auth: \(credential.summary)",
@@ -265,6 +331,7 @@ func runClaudeExecution(
         "numTurns: \((result["num_turns"] as? NSNumber)?.intValue ?? 0)",
         "durationMs: \((result["duration_ms"] as? NSNumber)?.intValue ?? 0)",
         "permissionDenials: \(denials)",
+        "tokens: \(tokens)",
         "estimatedCostUSD (client estimate, not a bill): \((result["total_cost_usd"] as? NSNumber)?.doubleValue ?? 0)"
     ].joined(separator: "\n")
     logHandle.write(Data("\n\(summary)\n".utf8))
