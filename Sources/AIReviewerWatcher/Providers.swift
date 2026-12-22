@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 
-// What the Providers page knows about each review engine on this Mac: whether its command line
+// What the window knows about each review engine on this Mac: whether its command line
 // tool is installed, which version, whether a newer one exists, and whether it is signed in.
 
 struct ProviderHealth: Sendable {
@@ -37,28 +37,13 @@ func providerDisplayName(_ provider: AIProvider) -> String {
     case .codex:
         return "Codex"
     case .cursor:
-        return "Cursor Agent"
+        return "Cursor"
     case .openrouter:
         return "OpenRouter"
     case .claude:
-        return "Claude Code"
+        return "Claude"
     case .antigravity:
         return "Antigravity"
-    }
-}
-
-func providerMaker(_ provider: AIProvider) -> String {
-    switch provider {
-    case .codex:
-        return "OpenAI"
-    case .cursor:
-        return "Cursor"
-    case .openrouter:
-        return "Any hosted model, with an API key"
-    case .claude:
-        return "Anthropic"
-    case .antigravity:
-        return "Google Gemini"
     }
 }
 
@@ -285,53 +270,52 @@ func inspectProvider(_ provider: AIProvider, config: AppConfig) -> ProviderHealt
             health.signedIn = true
             let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
             if object?["tokens"] is [String: Any] {
-                health.signInSummary = "Signed in with your ChatGPT plan."
+                health.signInSummary = "Signed in with your ChatGPT plan"
             } else if object?["OPENAI_API_KEY"] is String {
-                health.signInSummary = "Using an OpenAI API key, billed to the API."
+                health.signInSummary = "Using an OpenAI key, which is billed separately from any plan"
             } else {
-                health.signInSummary = "Signed in."
+                health.signInSummary = "Signed in"
             }
         } else {
-            health.signInSummary = "Not signed in. Sign in once and reviews reuse that login."
+            health.signInSummary = "Not signed in"
         }
     case .cursor:
         if resolvedCursorAPIKey(config: config) != nil {
             health.signedIn = true
-            health.signInSummary = "Using a Cursor API key."
+            health.signInSummary = "Connected with a key"
         } else if cursorAuthMaterialExists(at: config.resolvedCursorHome) {
             health.signedIn = true
-            health.signInSummary = "Signed in through agent login."
+            health.signInSummary = "Signed in with your Cursor account"
         } else {
-            health.signInSummary = "Not signed in. Sign in, or save an API key below."
+            health.signInSummary = "Not signed in"
         }
     case .openrouter:
         if configuredSecret(.openRouterAPIKey, config: config) != nil {
             health.signedIn = true
-            health.signInSummary = "An API key is saved."
+            health.signInSummary = "Connected with a key"
         } else if resolvedOpenRouterAPIKey(config: config) != nil {
             health.signedIn = true
-            health.signInSummary = "Using OPENROUTER_API_KEY from the environment."
+            health.signInSummary = "Using OPENROUTER_API_KEY from the environment"
         } else {
-            health.signInSummary = "No API key yet. Paste one below."
+            health.signInSummary = "Not connected"
         }
     case .claude:
         switch resolvedClaudeCredential(config: config) {
         case .oauthToken:
             health.signedIn = true
-            health.signInSummary = "Using your Claude plan through a subscription token."
+            health.signInSummary = "Signed in with your Claude plan"
         case .apiKey:
             health.signedIn = true
-            health.signInSummary = "Using an Anthropic API key, billed to the API rather than your plan."
+            health.signInSummary = "Using an Anthropic key, which is billed separately from your plan"
         case nil:
-            health.signInSummary = "No token saved. Reviews run in a sandbox and can't reuse the login from claude itself, "
-                + "so get a token and paste it below."
+            health.signInSummary = "Not signed in"
         }
     case .antigravity:
         if antigravitySignInExists() {
             health.signedIn = true
-            health.signInSummary = "Signed in with Google. Reviews use your Google AI plan."
+            health.signInSummary = "Signed in with your Google account"
         } else {
-            health.signInSummary = "Not signed in. Sign in with the Google account that has your Google AI plan."
+            health.signInSummary = "Not signed in"
         }
     }
     return health

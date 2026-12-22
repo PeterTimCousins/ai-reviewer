@@ -28,7 +28,7 @@ binary="$app/Contents/MacOS/ai-reviewer-watcher"
 # Each check has a throwaway home of its own, so they can run side by side.
 logs=$(mktemp -d)
 trap 'rm -rf "$logs"' EXIT
-checks=(models secrets activity agent-cli context sandbox settings watcher)
+checks=(models secrets activity agent-cli context sandbox window watcher)
 for check in "${checks[@]}"; do
   python3 "scripts/check-$check.py" "$binary" >"$logs/$check" 2>&1 && touch "$logs/$check.ok" &
 done

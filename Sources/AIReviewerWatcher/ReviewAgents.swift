@@ -50,13 +50,14 @@ private final class AgentResults: @unchecked Sendable {
     private let lock = NSLock()
     private var outputs: [Int: String] = [:]
     private var failures: [Int: Error] = [:]
-    private var stopped = false
+    private var stopped: Set<AIProvider> = []
+    private var interrupted = false
 
-    /// True once a failure means the remaining specialists would fail the same way.
-    var isStopped: Bool {
+    /// True once a failure means the remaining specialists on that engine would fail the same way.
+    func isStopped(_ engine: AIProvider?) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        return stopped
+        return interrupted || engine.map(stopped.contains) ?? false
     }
 
     func finish(_ index: Int, _ output: String) {
@@ -65,16 +66,20 @@ private final class AgentResults: @unchecked Sendable {
         lock.unlock()
     }
 
-    func fail(_ index: Int, _ error: Error) {
+    func fail(_ index: Int, _ error: Error, on engine: AIProvider?) {
         lock.lock()
         failures[index] = error
-        stopped = stopped || failureStopsEveryAgent(error)
+        if case AIReviewerError.interrupted = error {
+            interrupted = true
+        } else if failureStopsEveryAgent(error), let engine {
+            stopped.insert(engine)
+        }
         lock.unlock()
     }
 
     /// Every specialist's output, or an error that says which ones are missing. A review with a gap in it is
     /// never passed off as a finished one.
-    func complete(_ agents: [ReviewAgentProfile]) throws -> [(agent: ReviewAgentProfile, output: String)] {
+    func complete(_ agents: [ReviewAgentProfile], settings: [String: AgentExecution]) throws -> [(agent: ReviewAgentProfile, output: String)] {
         lock.lock()
         defer { lock.unlock() }
         let missing = agents.indices.filter { outputs[$0] == nil }
@@ -87,11 +92,14 @@ private final class AgentResults: @unchecked Sendable {
         let ordered = failures.sorted { $0.key < $1.key }
         // The one that stops everything explains the rest.
         let cause = ordered.first { failureStopsEveryAgent($0.value) } ?? ordered.first
+        let engine = cause.flatMap { settings[agents[$0.key].id]?.provider }
         guard missing.count < agents.count, let cause else {
-            throw cause?.value ?? AIReviewerError.commandFailed("No specialist finished.")
+            let message = cause.map { "\($0.value)" } ?? "No specialist finished."
+            throw AIReviewerError.engineFailed(engine, message)
         }
         let names = missing.map { agents[$0].id }.joined(separator: ", ")
-        throw AIReviewerError.commandFailed(
+        throw AIReviewerError.engineFailed(
+            engine,
             "\(missing.count) of \(agents.count) specialists did not finish (\(names)), so the review is incomplete.\n"
                 + "\(agents[cause.key].id): \(cause.value)"
         )
@@ -123,14 +131,19 @@ func runProfileAgents(
 
     print("profileAgents: \(agents.map(\.id).joined(separator: ","))")
     print("profileAgentParallelism: \(parallelism)")
-    print("reviewEngine: \(config.resolvedAIProvider.rawValue)")
+    print("reviewEngine: \(Set(agents.compactMap { settings[$0.id]?.provider.rawValue }).sorted().joined(separator: ","))")
     print("defaultProfileModel: \(profile.defaultModel ?? "default")")
+
+    for (index, agent) in agents.enumerated() {
+        try? FileManager.default.removeItem(at: agentOutputURL(bundleURL: bundleURL, index: index, agent: agent))
+    }
+    try? writeData(JSONEncoder().encode(agents.map(\.id)), to: plannedAgentsURL(bundleURL: bundleURL))
 
     let queue = OperationQueue()
     queue.maxConcurrentOperationCount = parallelism
     for (index, agent) in agents.enumerated() {
         queue.addOperation {
-            guard !results.isStopped else {
+            guard !results.isStopped(settings[agent.id]?.provider) else {
                 return
             }
             do {
@@ -139,6 +152,7 @@ func runProfileAgents(
                 }
                 if let earlier = reuse?.output(profile: profile, agent: agent, selection: selection) {
                     print("profileAgentReused: \(agent.id)")
+                    try? writeData(Data(earlier.utf8), to: agentOutputURL(bundleURL: bundleURL, index: index, agent: agent))
                     results.finish(index, earlier)
                     return
                 }
@@ -150,23 +164,34 @@ func runProfileAgents(
                 results.finish(index, output)
             } catch {
                 print("profileAgentFailed: \(agent.id): \(conciseAgentFailureMessage(error))")
-                results.fail(index, error)
+                results.fail(index, error, on: settings[agent.id]?.provider)
             }
         }
     }
     queue.waitUntilAllOperationsAreFinished()
-    return try results.complete(agents)
+    return try results.complete(agents, settings: settings)
+}
+
+/// Where an agent's answer is written. It exists once the agent has finished, which is how progress is shown.
+func agentOutputURL(bundleURL: URL, index: Int, agent: ReviewAgentProfile) -> URL {
+    bundleURL.appendingPathComponent("agent-\(index + 1)-\(safeFilenameComponent(agent.id, fallback: "agent")).md")
+}
+
+/// The agents of the review that is running or ran last in this bundle, in order.
+func plannedAgentsURL(bundleURL: URL) -> URL {
+    bundleURL.appendingPathComponent("agents.json")
 }
 
 /// Runs one specialist, and once more if it stumbles. Not after a timeout, which would double a long wait, and
 /// not when the engine itself is unavailable.
 private func runProfileAgent(
     index: Int, agent: ReviewAgentProfile, selection: AgentExecution,
-    config: AppConfig, bundleURL: URL, profile: ReviewProfile, runURL: URL
+    config shared: AppConfig, bundleURL: URL, profile: ReviewProfile, runURL: URL
 ) throws -> String {
-    let name = "\(index + 1)-\(safeFilenameComponent(agent.id, fallback: "agent"))"
+    let config = shared.using(selection.provider)
+    let outputURL = agentOutputURL(bundleURL: bundleURL, index: index, agent: agent)
+    let name = String(outputURL.deletingPathExtension().lastPathComponent.dropFirst("agent-".count))
     let agentURL = runURL.appendingPathComponent(name, isDirectory: true)
-    let outputURL = bundleURL.appendingPathComponent("agent-\(name).md")
     let prompt = try profileAgentPrompt(
         config: config, bundleURL: bundleURL, profile: profile, agent: agent,
         snapshotByteLimit: config.promptSnapshotByteLimit

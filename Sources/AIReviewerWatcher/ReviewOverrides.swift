@@ -39,21 +39,39 @@ struct ReviewOverrides: Codable, Sendable, Equatable {
         for id in Set(models.keys).union(efforts.keys) where !ids.contains(id) {
             throw AIReviewerError.invalidReviewOption("Unknown agent '\(id)' in \(profile.name)")
         }
-        if model != nil || !models.isEmpty {
-            let names = Array(models.values) + [model].compactMap { $0 }
+        // Naming an engine or a model for the whole review puts every agent on it. Otherwise each keeps its own.
+        func engineOf(_ agent: ReviewAgentProfile) -> AIProvider {
+            provider == nil && model == nil ? agent.ownProvider ?? engine : engine
+        }
+        var named: [AIProvider: [String]] = [:]
+        if let model {
+            named[engine] = [model]
+        }
+        for agent in profile.agents {
+            if let name = models[agent.id] {
+                named[engineOf(agent), default: []].append(name)
+            }
+        }
+        for (engine, names) in named {
             let known = currentModels(for: engine, config: config, naming: names)
             for name in names where !known.contains(name) {
                 throw AIReviewerError.invalidReviewOption("Model '\(name)' is not available for \(engine.rawValue)")
             }
         }
         var settings: [String: AgentExecution] = [:]
-        for agent in profile.agents {
-            let chosen = models[agent.id] ?? model ?? resolvedReviewModel(config: config, profile: profile, agent: agent)
-            let requested = efforts[agent.id] ?? effort
+        for var agent in profile.agents {
+            let engine = engineOf(agent)
+            if agent.ownProvider != engine {
+                agent.provider = nil
+            }
+            let agentConfig = config.using(engine)
+            let chosen = models[agent.id] ?? model ?? config.modelChoice(for: agent, in: profile).model
+            // An effort for the whole review does not apply to an engine that has none.
+            let requested = efforts[agent.id] ?? (agent.ownProvider == nil || providerSupportsReasoningEffort(engine) ? effort : nil)
             if let requested, !reasoningEffortOptions(provider: engine, config: config, model: chosen).supported.contains(requested) {
                 throw AIReviewerError.invalidReviewOption("Unsupported effort '\(requested)' for \(agent.id) (\(chosen ?? engine.rawValue))")
             }
-            let level = requested ?? resolvedReviewReasoningEffort(config: config, profile: profile, agent: agent, model: chosen)
+            let level = requested ?? resolvedReviewReasoningEffort(config: agentConfig, profile: profile, agent: agent, model: chosen)
             settings[agent.id] = AgentExecution(provider: engine, model: chosen, effort: level)
         }
         return PreparedReview(config: config, profile: profile, settings: settings)

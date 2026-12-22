@@ -1,0 +1,373 @@
+"""Use the real window on a throwaway project: what it shows, and that each change saves that change and nothing else."""
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+binary = str(Path(sys.argv[1]).resolve())
+root = Path(__file__).resolve().parent.parent
+now = datetime.now(timezone.utc)
+
+HELPERS = """
+const wrong = [];
+const check = (name, ok, extra) => { if (!ok) wrong.push(name + (extra === undefined ? '' : ': ' + JSON.stringify(extra))) };
+const until = async (test, what) => {
+  for (let n = 0; n < 100; n++) { const found = test(); if (found) return found; await new Promise((r) => setTimeout(r, 40)) }
+  wrong.push('waited in vain for ' + what);
+  throw new Error(wrong.join('; ') + ' | ' + document.getElementById('root').innerText.slice(0, 1500));
+};
+const $ = (selector) => document.querySelector(selector);
+const all = (selector) => [...document.querySelectorAll(selector)];
+const button = (text, within = '') => all(within + ' button').find((b) => b.innerText.trim().startsWith(text));
+const click = async (what, within) => { const b = await until(() => what.startsWith('[') || what.startsWith('.') ? $(what) : button(what, within), 'the button ' + what); b.click(); };
+const type = async (selector, text) => { const box = await until(() => $(selector), selector); box.focus(); box.value = text; box.dispatchEvent(new Event('input', { bubbles: true })) };
+const text = (selector) => $(selector)?.innerText ?? '';
+await until(() => data.status && data.reviews && all('.row, .blank').length, 'the first reviews');
+"""
+
+
+def stamp(ago):
+    return (now - ago).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+with tempfile.TemporaryDirectory(prefix="ai-reviewer-window-") as temporary:
+    home = Path(temporary).resolve()
+    keychain = home / "check.keychain-db"
+    subprocess.run(["security", "create-keychain", "-p", "check", str(keychain)], check=True)
+    subprocess.run(["security", "unlock-keychain", "-p", "check", str(keychain)], check=True)
+    environment = dict(
+        os.environ, CFFIXED_USER_HOME=str(home), HOME=str(home), AI_REVIEWER_DISABLE_APP_COMMANDS="1",
+        AI_REVIEWER_KEYCHAIN=str(keychain),
+    )
+    for name in ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "CURSOR_API_KEY"):
+        environment.pop(name, None)
+    repo = home / "repo"
+    repo.mkdir()
+
+    def git(*arguments, date=None):
+        dates = dict(GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date) if date else {}
+        return subprocess.run(
+            ["git", "-C", str(repo), "-c", "user.name=check", "-c", "user.email=check@example.com", *arguments],
+            check=True, capture_output=True, text=True, env=dict(environment, **dates),
+        ).stdout.strip()
+
+    git("init", "-q", "-b", "main")
+    subjects = ["Old commit", "Skipped commit", "Failed commit", "Clean commit", "<img src=x onerror=window.hacked=1> commit", "Newest commit"]
+    shas = {}
+    for index, subject in enumerate(subjects):
+        ago = timedelta(days=5) if index == 0 else timedelta(minutes=10 * (len(subjects) - index))
+        (repo / "file.txt").write_text(subject)
+        git("add", ".")
+        git("commit", "-q", "-m", subject, date=stamp(ago))
+        shas[subject] = git("rev-parse", "HEAD")
+
+    support = home / "Library/Application Support/com.ai-reviewer"
+    support.mkdir(parents=True)
+    (home / "Library/Logs/com.ai-reviewer").mkdir(parents=True)
+    reports = {
+        "Newest commit": """VERDICT: FAIL
+
+[95|correctness] file.txt:3 - Refunds are paid twice. What goes wrong: a retry `pays` again. How to fix it: keep the payment key. Evidence: pay() has no key.
+[85|security, quality] src/deep/other.ts:9 - Any member can delete an order. What goes wrong: the route has no check. How to fix it: ask for the role.
+[30|quality] file.txt:1 - A name is misleading
+""",
+        subjects[4]: "VERDICT: WARN\n\n[80|security] <script>window.hacked=1</script>:1 - <img src=x onerror=window.hacked=1> is shown. It runs <b>as code</b> for everyone.\n",
+        "Clean commit": "VERDICT: PASS\n\nNO_ISSUES\n",
+        "Old commit": "VERDICT: WARN\n\n[80|quality] file.txt:1 - An old problem. It was there before.\n",
+    }
+
+    def reviewed(subject):
+        report = home / f"{shas[subject][:9]}.md"
+        report.write_text(reports[subject])
+        return {
+            "sha": shas[subject], "shortSha": shas[subject][:9], "worktreeID": "main", "worktreeBranch": "main",
+            "worktreePath": str(repo), "reviewedAt": stamp(timedelta(minutes=1)), "bundlePath": "", "localReviewPath": "",
+            "copiedReportPath": str(report),
+            "execution": {agent: {"provider": "claude", "model": "claude-opus-5-6"} for agent in ("correctness", "security", "quality")},
+        }
+
+    state = {
+        "schemaVersion": 1,
+        "reviewed": {f"main:{shas[s]}": reviewed(s) for s in reports},
+        "failed": {f"main:{shas['Failed commit']}": {
+            "sha": shas["Failed commit"], "shortSha": shas["Failed commit"][:9], "worktreeID": "main", "worktreeBranch": "main",
+            "failedAt": stamp(timedelta(seconds=20)), "engine": "claude", "attempts": 1,
+            "error": "Claude usage limit reached; the review will be retried later.\nYou've hit your weekly limit · resets Dec 23 at 4am (Europe/London)",
+        }},
+        "skipped": {f"main:{shas['Skipped commit']}": {
+            "sha": shas["Skipped commit"], "shortSha": shas["Skipped commit"][:9], "worktreeID": "main",
+            "skippedAt": stamp(timedelta(minutes=30)), "reason": "The commit message says [skip-review]",
+        }},
+    }
+    (home / "state.json").write_text(json.dumps(state))
+    (home / "auth.json").write_text(json.dumps({"tokens": {"access_token": "x"}}))
+    config = json.loads((root / "config/local.example.json").read_text())
+    config.update(
+        repoPath=str(repo), statePath=str(home / "state.json"), reviewCachePath=str(home / "cache"), codexHome=str(home),
+        aiProvider="claude", reviewProfilePath=str(root / "profiles/default-review.json"), somethingUnknown=None,
+    )
+    config["instructionSet"] = {"engineModels": {
+        "claude": {"defaultModel": "claude-opus-5-6", "defaultReasoningEffort": "medium"},
+        "codex": {"defaultModel": "gpt-6.3-astra"},
+    }}
+    path = support / "config.json"
+    path.write_text(json.dumps(config))
+
+    def saved():
+        return json.loads(path.read_text())
+
+    def run(name, script, appearances=("light",)):
+        """Runs a script in the window. It lists what it found wrong in `wrong`."""
+        file = home / "script.js"
+        file.write_text(HELPERS + script + "\nreturn wrong.length ? wrong.join('\\n') : 'ok'")
+        for look in appearances:
+            result = subprocess.run(
+                [binary, "window-check", str(path), str(file), look], capture_output=True, text=True, env=environment, timeout=60, cwd=root
+            )
+            assert result.returncode == 0 and result.stdout.strip() == "ok", f"{name} ({look})\n{result.stdout}{result.stderr}"
+
+    def difference(before, after, at=""):
+        if isinstance(before, dict) and isinstance(after, dict):
+            return [d for key in sorted({*before, *after}) for d in difference(before.get(key), after.get(key), f"{at}.{key}" if at else key)]
+        return [] if before == after else [at]
+
+    # What there is to see. Nothing here may change the settings.
+    before = path.read_text()
+    run("reviews", """
+check('order', all('.row .t').map((r) => r.innerText).join('|') === data.reviews.map((r) => r.subject).join('|') && data.reviews[0].subject === 'Newest commit', all('.row .t').map((r) => r.innerText));
+const results = Object.fromEntries(all('.row').map((r) => [r.querySelector('.t').innerText, r.querySelector(':scope > .res').innerText]));
+check('result', results['Newest commit'] === '1 to fix, 1 to check', results);
+check('clean', results['Clean commit'] === 'Nothing found', results);
+check('old ones are not asked about', results['Old commit'] === '1 finding', results);
+check('failed', results['Failed commit'] === 'Did not finish' && results['Skipped commit'] === 'Skipped', results);
+check('tabs', all('.tab span').map((t) => t.innerText).join() === '6,2,0,2', all('.tab').map((t) => t.innerText));
+check('problem', text('.strip b') === 'Claude has reached its limit, so new commits are not being reviewed.' && text('.strip').includes('It resets on Dec 23 at 4am'), text('.strip'));
+check('rail', text('.watch').includes('Reviews have stopped') && text('.watch').includes('Last review'), text('.watch'));
+
+await click('.row');
+await until(() => all('.f').length === 2, 'two findings');
+check('headline', text('.f h4') === 'Refunds are paid twice.', text('.f h4'));
+check('code is marked', $('.f code')?.innerText === 'pays');
+check('fix', text('.f .txt').includes('keep the payment key'), text('.f .txt'));
+check('parts', all('.sec').map((s) => s.innerText).join() === 'Must fix1,Worth checking1,Minor1', all('.sec').map((s) => s.innerText));
+check('several agents', /Found by Security and Authorization and \\w+/.test(all('.f')[1].innerText), all('.f')[1].innerText);
+await click('.chip[aria-pressed]');
+await until(() => all('.f').length === 1, 'one agent to be shown');
+await click('.chip[aria-pressed=true]');
+const copied = await bridge.postMessage({ do: 'copy', key: ui.open });
+check('copy', copied.includes('Must fix:') && copied.includes('file.txt:3 - Refunds are paid twice') && copied.includes('Minor:'), copied);
+
+await click('Done', '.f');
+await until(() => all('.f.gone').length === 1 && data.reviews[0].must === 0, 'the finding to be done');
+check('done count', result(data.reviews[0]) === '1 to check', result(data.reviews[0]));
+check('done is not copied', !(await bridge.postMessage({ do: 'copy', key: ui.open })).includes('Refunds'));
+await click('Undo', '.f');
+await until(() => data.reviews[0].must === 1, 'the finding to be back');
+
+const search = $('#search');
+await type('#search', 'failed');
+await until(() => all('.row').length === 1, 'the search');
+check('typing keeps its place', document.activeElement === $('#search') && $('#search') === search && search.value === 'failed');
+await click('.row');
+await until(() => text('.one').includes('This review did not finish') && text('.one').includes('Claude has reached its limit.'), 'why it failed');
+await click('Show what was reported');
+check('the error itself', text('pre').includes('weekly limit'), text('pre'));
+document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+await until(() => !ui.open, 'Escape to close it');
+await act('clearSearch');
+
+await click('To check');
+await click('Mark all as done');
+await until(() => text('.list').includes('Nothing left to check'), 'everything to be done');
+await click('Undo', '.toast');
+await until(() => all('.row').length === 2, 'the undo');
+""")
+    assert path.read_text() == before, "looking around changed the settings"
+
+    # What only happens while something is going on, and the same colours in light and dark being readable.
+    run("states", """
+const base = data.reviews[0], status = { ...data.status, problem: null, watching: true };
+const running = { ...base, key: 'r', subject: 'Being reviewed', state: 'running', must: 0, look: 0, serious: 0, agents: ['security', 'quality', 'x'], stages: { security: 'done', quality: 'reading', x: 'waiting' }, version: 'r' };
+const waiting = { ...base, key: 'w', subject: 'Next', state: 'waiting', must: 0, look: 0, serious: 0, agents: [], version: 'w' };
+show({ status, reviews: [base, waiting, running], checked: Date.now() - 12000 });
+check('running first', all('.row .t').map((r) => r.innerText).join() === 'Being reviewed,Next,Newest commit' && text('.day') === 'Now', all('.row').map((r) => r.innerText));
+check('progress', all('.row')[0].innerText.includes('1 of 3 agents done') && all('.row')[1].innerText.includes('Waiting its turn'), all('.row').map((r) => r.innerText));
+check('rail', text('.watch').startsWith('Reviewing 1 commit') && /1[2-4] seconds ago/.test(text('.watch')), text('.watch'));
+await act('open:r');
+check('who is reading', text('.one').includes('2 agents still reading this commit') && all('.chip').length === 3, text('.one'));
+const spinner = $('.row .spin'), scroller = $('.list .scroll');
+show({ reviews: [base, waiting, { ...running, stages: { security: 'done', quality: 'done', x: 'reading' } }] });
+check('redrawn in place', $('.row .spin') === spinner && $('.list .scroll') === scroller && text('.one').includes('1 agent still reading'));
+show({ reviews: [base], status: { ...status, unfinished: 2 } });
+check('closed when gone', !ui.open && text('.watch').startsWith('2 did not finish'), text('.watch'));
+show({ status: { ...status, watching: false } });
+check('paused', text('.watch').startsWith('Paused'), text('.watch'));
+await act('open:' + base.key);
+await until(() => all('.f').length === 2, 'the findings');
+
+const canvas = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+const colour = (value, under) => { canvas.fillStyle = under; canvas.fillRect(0, 0, 1, 1); canvas.fillStyle = value; canvas.fillRect(0, 0, 1, 1); const [r, g, b] = canvas.getImageData(0, 0, 1, 1).data; return `rgb(${r}, ${g}, ${b})` };
+const light = (value) => { const [r, g, b] = value.match(/\\d+/g).map((v) => (v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4); return 0.2126 * r + 0.7152 * g + 0.0722 * b };
+const readable = (where) => {
+  for (const element of all('#root *')) {
+    if (!element.offsetParent || element.closest('[inert], :disabled, .isoff') || ![...element.childNodes].some((n) => n.nodeType === 3 && n.nodeValue.trim())) continue;
+    let under = '#141416';
+    const chain = []; for (let e = element; e; e = e.parentElement) chain.unshift(getComputedStyle(e).backgroundColor);
+    for (const value of chain) under = colour(value, under);
+    const a = light(colour(getComputedStyle(element).color, under)), b = light(under);
+    const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+    if (ratio < 4.5) check(where + ' is hard to read', false, [element.innerText.slice(0, 40), Math.round(ratio * 10) / 10]);
+  }
+};
+document.head.insertAdjacentHTML('beforeend', '<style>* { animation: none !important; transition: none !important }</style>');
+const places = [['a review', ''], ['agents', 'page:agents'], ['status', 'status'], ['providers', 'set:providers'], ['project', 'set:project']];
+show({ status: { ...status, problem: { title: 'Something stopped', detail: 'What to do', stops: true, actions: [{ label: 'Fix it', action: 'x', value: '' }] } } });
+for (const [name, action] of places) {
+  if (action) { if (ui.over) uncover(); act(action); }
+  readable(name);
+}
+""", appearances=("light", "dark"))
+
+    # Text from commits and reports is only ever text, and the page can go nowhere.
+    run("untrusted text", """
+const row = await until(() => all('.row').find((r) => r.innerText.includes('<img')), 'the commit with markup in it');
+row.click();
+await until(() => all('.f').length === 1, 'its finding');
+check('markup', !$('#root img:not(.m)') && !$('#root script') && !$('.f b') && window.hacked === undefined && text('.f').includes('<b>as code</b>'), text('.f'));
+location.href = 'https://example.com/';
+const frame = document.createElement('iframe'); frame.src = 'https://example.com/'; document.body.append(frame);
+let reached = false;
+try { await fetch('https://example.com/'); reached = true } catch {}
+await new Promise((r) => setTimeout(r, 300));
+check('no way out', !reached && location.protocol === 'file:');
+let refused = false;
+try { await bridge.postMessage({ do: 'somethingElse' }) } catch { refused = true }
+check('unknown requests', refused);
+check('no keys', !JSON.stringify(data).includes('access_token'));
+""")
+
+    # One agent gets a model of its own; the others stay as they are.
+    before = saved()
+    run("one agent's model", """
+goTo('agents');
+await until(() => all('.at .r').length === data.agents.list.length && data.agents.list.length > 5, 'the agents');
+check('all the same', text('.model h2') === 'Every agent uses claude-opus-5-6', text('.model h2'));
+await click('[data-a="pop:agent-security"]');
+await click('[aria-label="Codex"]', '.pop');
+await click('[data-a^="model:codex:"]');
+await until(() => data.agents.list.find((a) => a.id === 'security').ownModel, 'its own model');
+check('the rest', data.agents.list.filter((a) => a.ownModel).length === 1 && text('.model h2').startsWith('Most agents use'), text('.model h2'));
+""")
+    after = saved()
+    assert after["instructionSet"]["agents"]["security"]["provider"] == "codex", after["instructionSet"]
+    assert all(d.startswith(("instructionSet.agents", "instructionSet.engineModels.codex")) for d in difference(before, after)), difference(before, after)
+
+    run("every agent's model", """
+goTo('agents');
+await click('[data-a="pop:standard"]');
+await click('High', '.pop');
+await until(() => data.agents.standard.effort === 'high', 'the effort');
+await click('[data-a="pop:agent-security"]');
+await click('Use the same', '.pop');
+await until(() => data.agents.list.every((a) => !a.ownModel), 'the same model again');
+""")
+    after = saved()
+    assert after["instructionSet"]["engineModels"]["claude"]["defaultReasoningEffort"] == "high"
+    assert "security" not in after["instructionSet"].get("agents", {}), after["instructionSet"].get("agents")
+
+    # Adding, changing, switching off, removing and bringing back.
+    run("agents", """
+goTo('agents');
+await click('Add agent');
+await click('Tests', '.pop');
+await until(() => $('#looksFor')?.value.includes('would fail without it'), 'the starting text');
+await click('When certain folders change');
+await click('Add agent', '.side footer');
+await until(() => ui.toast?.text.includes('Add at least one folder'), 'what is missing');
+await click('Every commit', '.side');
+await type('#name', 'Our tests');
+await click('Add agent', '.side footer');
+await until(() => data.agents.list.some((a) => a.id === 'our-tests' && a.added), 'the new agent');
+check('the panel closed', !ui.over);
+
+await click('[data-a="edit:security"].name');
+await type('#name', 'Safety');
+await type('#looksFor', 'Look for leaks.');
+await click('Save', '.side footer');
+await until(() => text('.at').includes('Safety'), 'the new name');
+await click('[data-a="switchAgent:correctness"]');
+await until(() => data.agents.list.find((a) => a.id === 'correctness').on === false, 'it to be off');
+await click('[data-a="edit:our-tests"].name');
+await click('Remove agent');
+await until(() => !data.agents.list.some((a) => a.id === 'our-tests'), 'it to be gone');
+await click('[data-a="edit:data-integrity"].name, [data-a="edit:data"].name');
+const gone = ui.draft.id;
+await click('Remove agent');
+await until(() => data.agents.removed.some((a) => a.id === gone), 'one from the profile to be removed');
+await click('Add agent');
+await click('[data-a="restoreAgent:' + gone + '"]');
+await until(() => !data.agents.removed.length, 'it to be back');
+
+await click('[data-a="editShared"]');
+await type('#shared', 'This is a shop.');
+await click('Save', '.side footer');
+await until(() => data.agents.shared === 'This is a shop.', 'the shared text');
+""")
+    instructions = saved()["instructionSet"]
+    assert instructions["agents"] == {
+        "security": {"title": "Safety", "instructions": "Look for leaks."}, "correctness": {"enabled": False},
+    }, instructions["agents"]
+    assert instructions["globalInstructions"] == "This is a shop." and not instructions.get("addedAgents"), instructions
+
+    # Settings, providers, and moving everything to another provider when one stops working.
+    before = saved()
+    run("settings", """
+goTo('settings');
+await click('Project', '.dlg nav');
+await click('[data-a="setting:allWorktrees"]');
+await until(() => data.settings.allWorktrees, 'every worktree');
+await click('[data-a="atOnce:3"]');
+await until(() => data.settings.atOnce === 3, 'three at once');
+await click('App', '.dlg nav');
+await click('[data-a="setting:showInDock"]');
+await until(() => data.settings.showInDock, 'the Dock');
+""")
+    after = saved()
+    assert difference(before, after) == ["hideDockIcon", "maxParallelCommitReviews", "watchAllWorktrees"], difference(before, after)
+
+    run("providers", """
+goTo('providers');
+await until(() => data.providers.every((p) => p.checked), 'the providers to be looked at');
+check('codex', data.providers.find((p) => p.id === 'codex').sentence === 'Signed in with your ChatGPT plan' || !data.providers.find((p) => p.id === 'codex').installed, data.providers);
+await click('[data-a="signIn:openrouter"]');
+await type('#key', 'sk-or-throwaway-for-the-check');
+await click('Save', '.connect');
+await until(() => data.providers.find((p) => p.id === 'openrouter').ready, 'the key to be saved');
+check('the key is nowhere in the window', !document.documentElement.outerHTML.includes('throwaway') && !JSON.stringify(data).includes('throwaway') && $('#key') === null);
+await click('[data-a="pop:provider-openrouter"]');
+await click('Remove what is saved');
+await until(() => !data.providers.find((p) => p.id === 'openrouter').ready, 'the key to be removed');
+await act('shut');
+await act('fix:replaceProvider:claude:codex');
+await until(() => data.agents.standard.provider === 'codex', 'the other provider');
+check('its own model', data.agents.standard.model === 'gpt-6.3-astra', data.agents.standard);
+""")
+    assert saved()["aiProvider"] == "codex" and "throwaway" not in path.read_text()
+
+    # A settings file that cannot be read is never written over.
+    path.write_text('{"repoPath": 12}')
+    broken = path.read_text()
+    run("unreadable settings", """
+check('says so', text('.strip').startsWith('The settings file could not be read'), text('.strip'));
+let refused = false;
+try { await bridge.postMessage({ do: 'setting', name: 'atOnce', value: 2 }) } catch { refused = true }
+check('refuses changes', refused);
+""")
+    assert path.read_text() == broken
+    run("starting again", "await click('Start again with new settings');\nawait until(() => text('.blank').includes('Choose the project'), 'a fresh start');")
+    assert any("unreadable" in p.name and p.read_text() == broken for p in support.iterdir())
+
+print("Window checks passed (reviews, findings, done and undo, search, untrusted text, no way out, models, agents, settings, keys, provider switch, unreadable file).")

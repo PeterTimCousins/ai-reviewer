@@ -207,6 +207,35 @@ def usage_limit(home):
     s.until("health to recover", lambda: s.activity()["health"] == "ok", 5)
 
 
+def agents_on_two_engines(home):
+    """One agent runs on another engine. When that one fails, the rest is kept, and it is the one that is named."""
+    s = Setup(home, retryFailedAfterSeconds=6, instructionSet={
+        "agents": {"two": {"provider": "cursor"}, "three": {"enabled": False}},
+        "engineModels": {"cursor": {"agents": {"two": "composer-2.5"}}},
+        "addedAgents": [{"id": "extra", "title": "Extra", "category": "extra", "instructions": "Look closer."}],
+    })
+    cursor = s.home / ".local/bin/agent"
+    cursor.write_text(f"#!/bin/bash\necho \"two $(basename \"$PWD\") cursor\" >> '{s.control}/calls'\n"
+                      f"[ -e '{s.control}/cursor-fails' ] && {{ echo 'you have hit your usage limit' >&2; exit 1; }}\necho '[85|x] file.txt:1 - from the other engine'\n")
+    cursor.chmod(0o755)
+    s.environment["CURSOR_API_KEY"] = "pretend"
+    (s.control / "cursor-fails").touch()
+    s.commit("0")
+    s.start()
+    sha = s.commit("1")
+    s.failed(sha)
+    record = s.of("failed", sha)[0]
+    assert record["engine"] == "cursor", record
+    assert s.activity()["health"] == "blocked", s.activity()
+    (s.control / "cursor-fails").unlink()
+    s.reviewed(sha)
+    assert s.calls(sha) == {"one": 1, "extra": 1, "two": 2}, s.calls(sha)
+    record = s.of("reviewed", sha)[0]
+    assert {agent: run["provider"] for agent, run in record["execution"].items()} == {"one": "claude", "extra": "claude", "two": "cursor"}
+    assert "from the other engine" in Path(record["copiedReportPath"]).read_text()
+    s.until("health to recover", lambda: s.activity()["health"] == "ok", 5)
+
+
 def shared_commit(home):
     """Two worktrees on one commit get one review, and merges and marked commits get none."""
     s = Setup(home, watchAllWorktrees=True, maxParallelCommitReviews=3)
@@ -450,7 +479,7 @@ def damaged_worktree(home):
 scenarios = [
     waiting_commit_whose_branch_moves, result_that_cannot_be_saved, outage_with_docs_commits, what_the_model_says,
     interrupted_command, helper_that_will_not_stop, renamed_branch, damaged_worktree,
-    incomplete_review, unusable_answer, engine_quits_early, engine_hangs, usage_limit, shared_commit,
+    incomplete_review, unusable_answer, engine_quits_early, engine_hangs, usage_limit, agents_on_two_engines, shared_commit,
     stopped_midway, removed_worktree, commits_during_a_review, quiet_when_idle,
 ]
 if len(sys.argv) > 2:

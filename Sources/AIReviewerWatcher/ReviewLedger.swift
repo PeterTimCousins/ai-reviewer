@@ -207,7 +207,7 @@ func nextAttempt(after previous: ReviewFailureRecord?, engineLastWorked: (AIProv
     }
     let attempts = max(1, previous.attempts ?? 1)
     if diagnoseReviewerError(previous.error, sha: previous.sha).severity == .blocking,
-       let provider = previous.execution?.values.first?.provider,
+       let provider = previous.engine ?? previous.execution?.values.first?.provider,
        (engineLastWorked(provider) ?? "") < previous.failedAt {
         return attempts
     }

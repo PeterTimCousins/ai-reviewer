@@ -15,10 +15,11 @@ final class EnginePauses: @unchecked Sendable {
     private let lock = NSLock()
     private var pauses: [AIProvider: Pause] = [:]
 
-    func current(_ provider: AIProvider, now: Date = Date()) -> Pause? {
+    /// The pause that holds reviews up, if any engine they need is paused. The one that ends last counts.
+    func current(_ engines: Set<AIProvider>, now: Date = Date()) -> Pause? {
         lock.lock()
         defer { lock.unlock() }
-        return pauses[provider].flatMap { $0.until > now ? $0 : nil }
+        return engines.compactMap { pauses[$0] }.filter { $0.until > now }.max { $0.until < $1.until }
     }
 
     fileprivate func noteFailure(_ provider: AIProvider, error: String, retryAfterSeconds: Int) {
@@ -153,8 +154,8 @@ func reviewCommit(
             }
             // Only now that the result is safe. Until then a retry must not have to ask again.
             FinishedAgents(config: config, bundleURL: materialized).clear(config: config)
-            if execution?.isEmpty == false {
-                EnginePauses.shared.clear(provider)
+            for engine in Set((execution ?? [:]).values.map(\.provider)) {
+                EnginePauses.shared.clear(engine)
             }
             print("reviewed: \(shortCommit)")
             return report
@@ -171,13 +172,16 @@ func reviewCommit(
             return try reviewCommit(config: base, commit: resolvedCommit, base: base)
         }
         let message = "\(error)"
+        if case AIReviewerError.engineFailed(let engine?, _) = error {
+            provider = engine
+        }
         EnginePauses.shared.noteFailure(provider, error: message, retryAfterSeconds: config.failedReviewRetrySeconds)
         try record { state in
             state.failed[ledgerKey] = ReviewFailureRecord(
                 sha: resolvedCommit, shortSha: shortCommit,
                 worktreeID: worktreeID, worktreePath: worktreePath, worktreeBranch: worktreeBranch,
                 failedAt: isoNow(), error: message, bundlePath: bundleURL?.path, localReviewPath: reviewURL?.path,
-                requestID: manual?.command?.id, execution: execution,
+                requestID: manual?.command?.id, execution: execution, engine: provider,
                 attempts: manual == nil
                     ? nextAttempt(after: known.failedByCommit[resolvedCommit], engineLastWorked: known.lastSuccess(of:)) : 1
             )
@@ -233,7 +237,7 @@ func reviewPendingNow(config: AppConfig) throws -> [URL] {
     queue.maxConcurrentOperationCount = config.commitReviewConcurrency
     for task in tasks {
         queue.addOperation {
-            guard EnginePauses.shared.current(config.resolvedAIProvider) == nil else {
+            guard EnginePauses.shared.current(config.enginesInUse()) == nil else {
                 return
             }
             results.add(Result { try reviewCommit(config: task.config, commit: task.commit, base: config) })
@@ -252,11 +256,12 @@ struct WatcherUpdate: Sendable, Equatable {
     var isRunning: Bool
     /// Commits being reviewed right now.
     var reviewing: [String] = []
-    var waiting = 0
+    /// Commits it will review next, in order.
+    var waiting: [String] = []
     var lastReview: String?
     /// What went wrong in the latest check, if it failed.
     var lastError: String?
-    /// The same verdict the Activity page and the `activity` command give.
+    /// The same verdict the `activity` command gives.
     var health = ActivityHealth.ok
     var healthSummary = ""
 }
@@ -279,6 +284,15 @@ final class ReviewWatcher: @unchecked Sendable {
     private var heldUntil: [String: Date] = [:]
     /// What the last full check looked at. While none of it has changed there is nothing to do.
     private var lastLook: String?
+    private let checkedLock = NSLock()
+    private var checkedAt: Date?
+
+    /// When the worktrees were last looked at without a problem.
+    var lastChecked: Date? {
+        checkedLock.lock()
+        defer { checkedLock.unlock() }
+        return checkedAt
+    }
     private var lookAgainAt = Date.distantPast
 
     private var watching = "Watching"
@@ -369,6 +383,9 @@ final class ReviewWatcher: @unchecked Sendable {
         do {
             let config = try currentConfig()
             let targets = try configuredWorktreeTargets(config: config)
+            checkedLock.lock()
+            checkedAt = Date()
+            checkedLock.unlock()
             let look = ([configStamp, fileStamp(stateURL(config: config)), fileStamp(activityDismissalURL())]
                 + targets.map { "\($0.path) \($0.head)" }).joined(separator: "\n")
             let now = Date()
@@ -396,7 +413,7 @@ final class ReviewWatcher: @unchecked Sendable {
     }
 
     private func startWaiting(config: AppConfig) {
-        if let pause = EnginePauses.shared.current(config.resolvedAIProvider) {
+        if let pause = EnginePauses.shared.current(config.enginesInUse()) {
             if !waiting.isEmpty {
                 lookAgainAt = min(lookAgainAt, pause.until)
             }
@@ -453,7 +470,7 @@ final class ReviewWatcher: @unchecked Sendable {
         if !inFlight.isEmpty {
             let count = inFlight.count
             send("Reviewing \(count) commit\(count == 1 ? "" : "s")" + (waiting.isEmpty ? "" : ", \(waiting.count) waiting"))
-        } else if !waiting.isEmpty, let config, let pause = EnginePauses.shared.current(config.resolvedAIProvider) {
+        } else if !waiting.isEmpty, let config, let pause = EnginePauses.shared.current(config.enginesInUse()) {
             let time = pause.until.formatted(date: .omitted, time: .shortened)
             send("Paused. \(pause.reason). \(waiting.count) waiting, next try at \(time)")
         } else {
@@ -463,12 +480,12 @@ final class ReviewWatcher: @unchecked Sendable {
 
     private func send(_ status: String, error: String? = nil) {
         var update = WatcherUpdate(
-            status: status, isRunning: isRunning, reviewing: inFlight.sorted(), waiting: waiting.count,
+            status: status, isRunning: isRunning, reviewing: inFlight.sorted(), waiting: waiting.map(\.commit),
             lastReview: lastReview, lastError: error ?? worktreeProblem
         )
         appendLog(update)
         if let config {
-            let activity = buildActivitySnapshot(config: config, includeTimeline: false)
+            let activity = buildActivitySnapshot(config: config)
             update.health = activity.health
             update.healthSummary = activity.healthSummary
             if let worktreeProblem, update.health == .ok {

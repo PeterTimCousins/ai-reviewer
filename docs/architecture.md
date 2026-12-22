@@ -52,8 +52,8 @@ Build a minimal app plus foreground CLI that:
 - Validates repository and report paths.
 - Reads repository state through Git commands.
 - Prints the detected repo status.
-- Starts and stops an app-owned polling watcher from the settings window.
-- Registers and unregisters the app as a macOS login item from the settings
+- Starts and stops an app-owned polling watcher from the menu bar and the window.
+- Registers and unregisters the app as a macOS login item from the
   window.
 - Starts the watcher automatically when the app opens if
   `startWatcherOnLaunch` is enabled.

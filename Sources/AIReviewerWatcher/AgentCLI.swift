@@ -119,7 +119,7 @@ func waitForReviews(
             outcome: outcome,
             items: items,
             waited: Date().timeIntervalSince(started),
-            snapshot: buildActivitySnapshot(config: config, includeTimeline: false),
+            snapshot: buildActivitySnapshot(config: config),
             watcherRunning: watching
         )
     }

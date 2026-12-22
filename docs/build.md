@@ -47,7 +47,7 @@ been verified. `scripts/check.sh` is the CI/local release gate: it checks shell
 syntax and tracked JSON, creates a release app bundle, verifies its plist and
 signature, and exercises the binary's help entry point.
 
-Launch the settings window with:
+Launch the app with:
 
 ```bash
 open build/AI\ Reviewer.app

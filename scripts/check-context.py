@@ -118,7 +118,7 @@ let minor = requiredFindings(from: [
     (agent("bug", "correctness"), "[5|x] c.ts:1 - below the scale\\n[40|whatever] a.ts:3 - sibling helper uses another currency name\\n[30|x] a.ts:3 - drops the currency when saving"),
 ])
 // The same point about a line is one finding, a different point about it is another.
-precondition(minor == ["[55|quality] b.ts:9 - third copy of the digest", "[40|correctness] a.ts:3 - sibling helper uses another currency name", "[30|correctness] a.ts:3 - drops the currency when saving", "[10|correctness] c.ts:1 - below the scale"], "\\(minor)")
+precondition(minor == ["[55|quality] b.ts:9 - third copy of the digest", "[40|correctness, quality] a.ts:3 - sibling helper uses another currency name", "[30|correctness] a.ts:3 - drops the currency when saving", "[10|correctness] c.ts:1 - below the scale"], "\\(minor)")
 let own = requiredFindings(from: [(agent("bug", "bug"), "[80|bug] a.ts:3 - total ignores refunds\\n[40|bug] a.ts:3 - total ignores refunds twice\\n[80|bug] a.ts:3 - total ignores refunds")])
 precondition(own.count == 2, "\\(own)")
 precondition(reviewVerdict(findings: minor) == "PASS")
@@ -136,6 +136,13 @@ let mixed = requiredFindings(from: [
 ])
 precondition(mixed.map { findingScore($0) ?? 0 } == [100, 80, 80, 30] && mixed[1].contains("d.ts:4") && mixed[0].hasPrefix("[100|security] "), "\\(mixed)")
 precondition(reviewVerdict(findings: mixed) == "FAIL" && reviewVerdict(findings: Array(mixed.dropFirst())) == "WARN" && reviewVerdict(findings: []) == "PASS")
+// One problem that several specialists worded differently is one finding, in the words of the highest score.
+func raised(_ score: Int, _ category: String, _ text: String) -> RaisedFinding { RaisedFinding(score: score, categories: [category], text: text) }
+let refund = "a.ts:40 - Refund totals skip cancelled orders. What goes wrong: cancelled orders never reach the refund total, so the supplier is overpaid."
+let sameRefund = "a.ts:47 - Cancelled orders are missing from refund totals. What goes wrong: the refund total leaves out cancelled orders and the supplier is overpaid."
+let merged = mergingRepeatedFindings([raised(70, "workflow", refund), raised(90, "impact", sameRefund), raised(30, "bug", "b.ts:40 - " + refund.dropFirst(10))])
+precondition(merged.map(\\.line) == ["[90|impact, workflow] " + sameRefund, "[30|bug] b.ts:40 - " + refund.dropFirst(10)], "\\(merged)")
+precondition(mergingRepeatedFindings([raised(70, "bug", refund), raised(90, "bug", sameRefund)]).count == 2)
 print("Finding scale passed")
 
 // Shapes that real models have used. Each one is a finding; none may be dropped.
