@@ -677,6 +677,17 @@ final class WindowStateBuilder: @unchecked Sendable {
             problem.detail = "There is nothing to fix. Reviews start again by themselves."
             actions = [change]
         case "sign-in":
+            if engine == .cursor, providers.contains(where: { $0.id == engine.rawValue && $0.hasSavedKey }) {
+                // It is used before the account, so signing in would change nothing.
+                problem.title = "Cursor did not accept the saved key, so new commits are not being reviewed."
+                problem.detail = "The commits that are waiting are reviewed as soon as this is put right."
+                actions = [
+                    WindowAction(label: "Use your account instead", action: "useAccount", value: engine.rawValue),
+                    WindowAction(label: "Change the key", action: "useKey", value: "cursor:\(ProviderSecret.cursorAPIKey.rawValue)"),
+                    change
+                ]
+                break
+            }
             problem.detail = "The commits that are waiting are reviewed as soon as you sign in."
             actions = [WindowAction(label: "Sign in", action: "signIn", value: engine.rawValue), change]
         case "engine-missing":

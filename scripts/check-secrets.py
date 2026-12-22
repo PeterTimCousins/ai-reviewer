@@ -103,7 +103,21 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-secrets-") as temporary:
         other.write_text(json.dumps({**base, "openRouterAPIKey": "check-value-other"}))
         assert "(configured)" in run("config", "--config", str(other), "get", "openRouterAPIKey")
         assert saved("openRouterAPIKey") is None and "check-value-other" in other.read_text()
+        # Changing it leaves the key where it was, and puts no copy of it anywhere.
+        run("config", "--config", str(other), "set", "maxParallelReviews", "2")
+        copy = Path(f"{other}.cli-backup")
+        assert "check-value-other" in other.read_text() and json.loads(other.read_text())["maxParallelReviews"] == 2
+        assert "check-value-other" not in copy.read_text() and json.loads(copy.read_text())["repoPath"] == str(root), copy
+        assert copy.stat().st_mode & 0o777 == 0o600
+
+        # Installing a config with a key in it would do the same.
+        before = config_path.read_bytes()
+        result = subprocess.run(
+            [str(root / "scripts/install.sh"), "--no-build", "--config", str(other)], capture_output=True, text=True, env=environment,
+        )
+        assert result.returncode == 1 and "holds a provider key" in result.stderr and "check-value" not in result.stderr, result
+        assert config_path.read_bytes() == before and not (home / "Applications").exists()
     finally:
         security("delete-keychain")
 
-print("Secret checks passed (migration, backups, refused keychain, no output or arguments, restore).")
+print("Secret checks passed (migration, backups, refused keychain, no output or arguments, restore, other configs).")

@@ -367,7 +367,7 @@ const STARTERS = {
 
 function sidePanel(title, look, body, foot) {
   return `<div class="side" role="dialog" aria-modal="true" aria-label="${esc(title)}" data-key="side ${esc(ui.over)}"><header>${look ? `<span class="tile">${icon(look)}</span>` : ''}<h2>${esc(title)}</h2>
-    <button class="btn ghost icon" data-a="shut" title="Close" aria-label="Close">${icon('x')}</button></header><div class="pad">${body}</div>${foot ? `<footer>${foot}</footer>` : ''}</div>`
+    <button class="btn ghost icon" data-a="close" title="Close" aria-label="Close">${icon('x')}</button></header><div class="pad">${body}</div>${foot ? `<footer>${foot}</footer>` : ''}</div>`
 }
 
 function editorPanel() {
@@ -381,7 +381,7 @@ function editorPanel() {
     <div class="fld"><div class="lb">Which model does it use?</div>${segments([['', 'Same as the others'], ['own', 'Its own']], own ? 'own' : '', 'draftModel')}
       ${own ? `<button class="pick" data-a="pop:draft" aria-haspopup="dialog">${mark(own.provider)}<span class="cut">${esc(modelName(own))}${own.effort ? `, ${effortName(own.effort).toLowerCase()} effort` : ''}</span>${icon('chevron-down')}</button>` : ''}</div>
     <div class="fld"><div class="lb">When does it run?</div>${segments([['always', 'Every commit'], ['folders', 'When certain folders change']], d.everyCommit ? 'always' : 'folders', 'draftWhen')}
-      ${d.everyCommit ? '' : `${d.hasOtherRules && !d.changingWhen ? '<p class="quiet hint">It also runs for certain file names. Changing the folders replaces that.</p>' : ''}<div class="folders">${folders.map((f) => `<span data-key="${esc(f)}">${icon('folder')}<span class="cut">${esc(f.replace(/\/$/, ''))}</span><button data-a="dropFolder:${esc(f)}" title="Remove" aria-label="Remove ${esc(f)}">${icon('x')}</button></span>`).join('')}
+      ${d.everyCommit ? '' : `${d.hasOtherRules && !runsDifferently(d) ? '<p class="quiet hint">It also runs for certain file names. Changing the folders replaces that.</p>' : ''}<div class="folders">${folders.map((f) => `<span data-key="${esc(f)}">${icon('folder')}<span class="cut">${esc(f.replace(/\/$/, ''))}</span><button data-a="dropFolder:${esc(f)}" title="Remove" aria-label="Remove ${esc(f)}">${icon('x')}</button></span>`).join('')}
         ${d.folders.length > 6 ? `<button class="btn ghost small" data-a="x:folders">${ui.expanded.has('folders') ? 'Show fewer' : `${d.folders.length - 6} more`}</button>` : ''}<button class="btn small" data-a="addFolder">${icon('plus')}Add folder</button></div>`}</div>`,
   `${d.id ? `<button class="btn ghost bad first" data-a="removeAgent">${icon('trash-2')}Remove agent</button>` : ''}<button class="btn" data-a="shut">Cancel</button><button class="btn main" data-a="saveAgent" ${busy}>${d.id ? 'Save' : 'Add agent'}</button>`)
 }
@@ -538,7 +538,6 @@ async function chooseModel(choice) {
   const { agent } = picking()
   if (ui.pop.name === 'draft') {
     ui.draft.choice = choice
-    ui.draft.changingModel = true
     return draw()
   }
   // Shown at once; the app sends the real state back in a moment.
@@ -607,7 +606,7 @@ function draw() {
   const next = document.createElement('div')
   const covered = ui.over ? 'inert' : ''
   next.innerHTML = `<div class="app" ${covered}>${rail()}<main class="work">${ui.page === 'agents' ? agentsPage() : reviewsPage()}</main></div>
-    ${ui.over ? `<div class="scrim" data-key="scrim" data-a="shut">${PANELS[ui.over]()}</div>` : ''}${ui.pop ? popover() : ''}
+    ${ui.over ? `<div class="scrim" data-key="scrim" data-a="close">${PANELS[ui.over]()}</div>` : ''}${ui.pop ? popover() : ''}
     ${ui.toast ? `<div class="toast" data-key="toast">${esc(ui.toast.text)}${ui.toast.undo ? '<button data-a="undo">Undo</button>' : ''}</div>` : ''}`
   patchChildren(root, next)
   placePopover()
@@ -657,12 +656,15 @@ function uncover() {
 
 const written = ({ title, instructions, everyCommit, folders, choice, text }) => JSON.stringify([title, instructions, everyCommit, folders, choice, text])
 function openEditor(name, draft) {
-  ui.draft = { ...draft, before: written(draft) }
+  ui.draft = { ...draft, before: draft }
   cover(name)
 }
+/** Whether it runs at other times than before. Its other rules stay as long as it does not. */
+const runsDifferently = ({ id, everyCommit, folders, before }) => !id || everyCommit !== before.everyCommit || String(folders) !== String(before.folders)
+
 /** Only Save and Cancel end an editor in which something was changed. A stray click or key does not. */
 function wouldLose(draft) {
-  if (!draft || written(draft) === draft.before) return false
+  if (!draft || written(draft) === written(draft.before)) return false
   say('Save or cancel your changes first')
   return true
 }
@@ -674,8 +676,8 @@ function leave() {
 }
 
 function draftOf(agent, title = '') {
-  if (!agent) return { id: '', title, instructions: STARTERS[title] ?? '', everyCommit: true, folders: [], choice: null, changingWhen: false, changingModel: false }
-  return { id: agent.id, title: agent.title, instructions: agent.instructions, everyCommit: agent.everyCommit, folders: [...agent.folders], hasOtherRules: agent.hasOtherRules, choice: agent.ownModel ? agent.model : null, changingWhen: false, changingModel: false }
+  if (!agent) return { id: '', title, instructions: STARTERS[title] ?? '', everyCommit: true, folders: [], choice: null }
+  return { id: agent.id, title: agent.title, instructions: agent.instructions, everyCommit: agent.everyCommit, folders: [...agent.folders], hasOtherRules: agent.hasOtherRules, choice: agent.ownModel ? agent.model : null }
 }
 
 const openFinding = (id) => details.get(ui.open)?.findings?.find((f) => f.id === id)
@@ -686,11 +688,6 @@ async function markDone(ids, done) {
   const mark = (value) => { for (const f of findings) f.done = value; draw() }
   mark(done)
   try { await ask({ do: 'done', ids, done }) } catch (error) { mark(!done); throw error }
-}
-
-async function forgetKeys(id) {
-  ui.pop = null
-  for (const name of provider(id).keys) await ask({ do: 'saveKey', provider: id, name, value: '' })
 }
 
 /** What is typed in a field is its own, so drawing it again does not empty it. */
@@ -742,16 +739,16 @@ const ACTIONS = {
   edit: (id) => openEditor('agent', draftOf(data.agents.list.find((a) => a.id === id))),
   new: (title) => openEditor('agent', draftOf(null, title)),
   editShared: () => openEditor('shared', { text: data.agents.shared }),
-  draftModel: (own) => { ui.draft.choice = own ? ui.draft.choice ?? data.agents.standard : null; ui.draft.changingModel = true },
-  draftWhen: (value) => { ui.draft.everyCommit = value === 'always'; ui.draft.changingWhen = true },
-  dropFolder: (folder) => { ui.draft.folders = ui.draft.folders.filter((f) => f !== folder); ui.draft.changingWhen = true },
+  draftModel: (own) => { ui.draft.choice = own ? ui.draft.choice ?? data.agents.standard : null },
+  draftWhen: (value) => { ui.draft.everyCommit = value === 'always' },
+  dropFolder: (folder) => { ui.draft.folders = ui.draft.folders.filter((f) => f !== folder) },
   addFolder: async () => {
     const folder = await ask({ do: 'chooseFolder' })
-    if (folder && ui.draft && !ui.draft.folders.includes(folder)) { ui.draft.folders.push(folder); ui.draft.changingWhen = true; ui.expanded.add('folders') }
+    if (folder && ui.draft && !ui.draft.folders.includes(folder)) { ui.draft.folders = [...ui.draft.folders, folder]; ui.expanded.add('folders') }
   },
   saveAgent: async () => {
     const d = ui.draft
-    await during('save', { do: 'saveAgent', id: d.id, title: d.title, instructions: d.instructions, changingWhen: d.changingWhen || !d.id, folders: d.everyCommit ? null : d.folders, changingModel: d.changingModel, choice: d.choice })
+    await during('save', { do: 'saveAgent', id: d.id, title: d.title, instructions: d.instructions, changingWhen: runsDifferently(d), folders: d.everyCommit ? null : d.folders, changingModel: JSON.stringify(d.choice) !== JSON.stringify(d.before.choice), choice: d.choice })
     uncover()
     say(d.id ? 'Saved. The next review uses it.' : `${d.title.trim()} added. The next review uses it.`)
   },
@@ -797,10 +794,14 @@ const ACTIONS = {
     if (ui.connect === form) ui.connect = null
     say(`${providerName(id)} is connected`)
   },
-  dropKey: async (id) => { await forgetKeys(id); say(`What was saved for ${providerName(id)} has been removed`) },
+  dropKey: async (id) => {
+    ui.pop = null
+    for (const name of provider(id).keys) await ask({ do: 'saveKey', provider: id, name, value: '' })
+    say(`What was saved for ${providerName(id)} has been removed`)
+  },
   useAccount: async (id) => {
-    await forgetKeys(id)
-    if (!provider(id).ready) return ACTIONS.terminal(`signIn:${id}`)
+    ui.pop = null
+    if (!await ask({ do: 'useAccount', provider: id })) return ACTIONS.terminal(`signIn:${id}`)
     return say(`${providerName(id)} uses your account now, and the saved key has been removed`)
   },
   checkProviders: async () => { ui.pop = null; await during('check', { do: 'checkProviders' }); say('Checked') },
@@ -811,6 +812,7 @@ const ACTIONS = {
   fix: async (value) => {
     const [action, ...rest] = value.split(':'), what = rest.join(':')
     if (action === 'signIn') return ACTIONS.signIn(what)
+    if (action === 'useAccount' || action === 'useKey') return ACTIONS[action](what)
     if (action === 'install') return ACTIONS.terminal(`install:${what}`)
     if (action === 'chooseProject') return ACTIONS.chooseProject()
     if (action === 'showFailed') { leave(); emptySearch(); ui.page = 'reviews'; ui.open = null; ui.tab = 'missed'; return undefined }
@@ -820,7 +822,9 @@ const ACTIONS = {
     if (action === 'newDone') say(`The old file is now ${answer}`)
     return undefined
   },
+  /** Cancel. Every other way out is `close`. */
   shut: () => uncover(),
+  close: () => { if (!wouldLose(ui.draft)) uncover() },
 }
 const categoryOf = (agent) => agent && (openFindingCategories().find((c) => raisedBy({ agents: [c] })[0] === agent) ?? agent)
 const openFindingCategories = () => [...new Set((details.get(ui.open)?.findings ?? []).flatMap((f) => f.agents))]
@@ -875,7 +879,7 @@ root.addEventListener('click', (event) => {
   // WebKit leaves the focus where it was when a button is clicked, and the arrow keys need to start from it.
   if (!button.classList.contains('scrim')) button.focus({ focusVisible: false })
   // The dimmed part closes a panel. A click on the panel itself does not, nor does selecting text and letting go outside.
-  if (button.classList.contains('scrim') && (event.target !== button || pressed !== button || wouldLose(ui.draft))) return undefined
+  if (button.classList.contains('scrim') && (event.target !== button || pressed !== button)) return undefined
   if (action.startsWith('pop:')) return openPopover(action.slice(4), button)
   return act(action)
 })
@@ -911,7 +915,7 @@ root.addEventListener('dblclick', (event) => {
 addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
     if (ui.pop) closePopover()
-    else if (ui.over) { if (!wouldLose(ui.draft)) uncover() }
+    else if (ui.over) act('close')
     else if (ui.sure) act('notDone')
     else if (document.activeElement?.id === 'search' && ui.search) act('clearSearch')
     else if (ui.open) act('open:')

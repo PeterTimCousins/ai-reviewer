@@ -721,7 +721,7 @@ const press = (down, up) => {
   down.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
   up.dispatchEvent(new MouseEvent('click', { bubbles: true }));
 };
-const tries = { 'a click outside': () => press($('.scrim'), $('.scrim')), 'Escape': escape, 'a shortcut': () => goTo('agents'), 'another shortcut': () => goTo('settings') };
+const tries = { 'the ×': () => $('.side [aria-label="Close"]').click(), 'a click outside': () => press($('.scrim'), $('.scrim')), 'Escape': escape, 'a shortcut': () => goTo('agents'), 'another shortcut': () => goTo('settings') };
 goTo('agents');
 for (const [open, box] of [['edit:bug', '#looksFor'], ['editShared:', '#shared'], ['new:', '#name']]) {
   for (const [name, leaves] of Object.entries(tries)) {
@@ -750,6 +750,27 @@ check('no update, no dot', !$('.nav .dot'));
 show({ providers: data.providers.map((p) => p.inUse ? { ...p, newer: '99.0' } : p) });
 check('an update shows without opening settings', $('.nav .dot') && $('.nav .dot').closest('button').title.includes('A newer version of'), $('.nav[data-a^="set:"]').title);
 """)
+    # Choosing what was chosen already changes nothing, and neither does going back to it.
+    kept = path.read_text()
+    run("the same choice again", """
+const agent = () => data.agents.list.find((a) => a.id === 'frontend');
+const was = JSON.stringify([agent().folders, agent().hasOtherRules, agent().everyCommit, agent().ownModel]);
+check('it has rules of its own', agent().hasOtherRules && !agent().everyCommit, agent());
+goTo('agents');
+for (const [name, choices] of [['once', ['When certain folders change', 'Same as the others']], ['there and back', ['Every commit', 'When certain folders change', 'Its own', 'Same as the others']]]) {
+  await act('edit:frontend');
+  for (const choice of choices) await click(choice, '.side');
+  await act('close');
+  check(name + ' is no change', !ui.over, ui.toast);
+  await act('edit:frontend');
+  for (const choice of choices) await click(choice, '.side');
+  await type('#looksFor', 'Look at the buttons, ' + name);
+  await click('Save', '.side');
+  await until(() => !ui.over && agent().instructions === 'Look at the buttons, ' + name, 'it to be saved ' + name);
+  check(name + ' keeps its rules', JSON.stringify([agent().folders, agent().hasOtherRules, agent().everyCommit, agent().ownModel]) === was, [agent(), was]);
+}
+""")
+    path.write_text(kept)
     # Looking at the providers from a new agent's model comes back to what was typed.
     run("providers from an unsaved agent", """
 goTo('agents');
@@ -960,6 +981,29 @@ await click('Use your account instead');
 await until(() => cursor().sentence === 'Signed in with your Cursor account', 'the account to be used');
 await until(() => ui.toast?.text.startsWith('Cursor uses your account now'), 'it to say so');
 """)
+    # A saved key that is refused stops the reviews, and signing in would not help. Using the account does.
+    refused = json.loads(ledger_text := (home / "state.json").read_text())
+    refused["failed"] = {f"main:{shas['Failed commit']}": {
+        "sha": shas["Failed commit"], "shortSha": shas["Failed commit"][:9], "worktreeID": "main", "worktreeBranch": "main",
+        "failedAt": stamp(timedelta(seconds=1)), "engine": "cursor", "attempts": 1, "error": "cursor exited with status 1\nInvalid API key",
+    }}
+    (home / "state.json").write_text(json.dumps(refused))
+    path.write_text(json.dumps(dict(stopped, aiProvider="cursor")))
+    run("a key to refuse", """
+await bridge.postMessage({ do: 'saveKey', provider: 'cursor', name: 'cursorAPIKey', value: 'throwaway-key' });
+await until(() => data.providers.find((p) => p.id === 'cursor').hasSavedKey, 'the key to be noticed');
+""")
+    run("a key that is refused", """
+await until(() => text('.strip').includes('Cursor did not accept the saved key'), 'the problem');
+check('what helps', text('.strip').includes('Use your account instead') && text('.strip').includes('Change the key') && !text('.strip').includes('Sign in'), text('.strip'));
+await click('Change the key', '.strip');
+check('asks for the key', $('#key') && ui.connect?.provider === 'cursor', ui.connect);
+await act('shut');
+await click('Use your account instead', '.strip');
+await until(() => !data.status.problem, 'the problem to go');
+check('the account is used', !data.providers.find((p) => p.id === 'cursor').hasSavedKey && ui.toast?.text.startsWith('Cursor uses your account now'), ui.toast);
+""")
+    (home / "state.json").write_text(ledger_text)
     agent.unlink()
     claude.unlink()
     path.write_text(json.dumps(before))

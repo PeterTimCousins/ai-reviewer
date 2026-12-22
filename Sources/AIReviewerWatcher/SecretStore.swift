@@ -186,18 +186,28 @@ extension AppConfig {
 }
 
 private func removeSecrets(fromConfigFile url: URL) throws {
-    guard let data = try? Data(contentsOf: url),
-          var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+    if let data = try? Data(contentsOf: url), let clean = try withoutSecrets(data) {
+        try writePrivateFile(clean, to: url)
+    }
+}
+
+/// The settings in `data` without any key, or nil when there is none in them.
+private func withoutSecrets(_ data: Data) throws -> Data? {
+    guard var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
           ProviderSecret.allCases.contains(where: { object[$0.rawValue] != nil }) else {
-        return
+        return nil
     }
     for secret in ProviderSecret.allCases {
         object.removeValue(forKey: secret.rawValue)
     }
-    try writePrivateFile(
-        JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]),
-        to: url
-    )
+    return try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+}
+
+/// Keeps how a settings file was before a change. A key in it stays in that file and is not copied to another.
+func backUpConfig(_ url: URL) throws {
+    if let existing = try? Data(contentsOf: url) {
+        try writePrivateFile(withoutSecrets(existing) ?? existing, to: url.appendingPathExtension("cli-backup"))
+    }
 }
 
 /// The app's own config and its backups, which share its name.

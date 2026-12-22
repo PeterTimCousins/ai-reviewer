@@ -60,6 +60,13 @@ if [[ -n "$config_source" ]]; then
     echo "Missing config: $config_source" >&2
     exit 1
   fi
+  # Installing it would leave a copy of the key in a file.
+  if tr '\n' ' ' < "$config_source" \
+    | grep -E '"(cursorAPIKey|openRouterAPIKey|claudeOAuthToken|claudeAPIKey)"[[:space:]]*:[[:space:]]*"[^"]' > /dev/null; then
+    echo "Not installed: $config_source holds a provider key as plain text." >&2
+    echo "Take it out, install, then save it in the keychain with: ai-reviewer config set <name of the key>" >&2
+    exit 1
+  fi
   "$source_app/Contents/MacOS/ai-reviewer-watcher" validate --config "$config_source"
 fi
 

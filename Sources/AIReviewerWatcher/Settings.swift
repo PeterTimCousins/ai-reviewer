@@ -260,9 +260,7 @@ func validateCLIConfigMutation(_ config: AppConfig) throws {
 func saveCLIConfig(_ config: AppConfig, to path: String) throws {
     try validateCLIConfigMutation(config)
     let url = URL(fileURLWithPath: expandedPath(path))
-    if FileManager.default.fileExists(atPath: url.path), let existing = try? Data(contentsOf: url) {
-        try writePrivateFile(existing, to: url.appendingPathExtension("cli-backup"))
-    }
+    try backUpConfig(url)
     try saveConfig(config, to: url)
     try postAppCommand(action: "reload-config", launchIfNeeded: false)
 }

@@ -479,6 +479,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             }.value
             await keyChanged(provider, saved: !value.isEmpty)
             return nil
+        case "useAccount":
+            // The key was used before the account. True when the account can take over, and then what waited goes ahead.
+            let provider = try provider()
+            try await Task.detached { () throws in
+                try windowProviderKeys(provider).forEach(deleteStoredSecret)
+            }.value
+            await keyChanged(provider, saved: false)
+            guard health[provider]?.ready == true else {
+                return false
+            }
+            startAgain(provider)
+            return true
         case "checkProviders":
             await checkHealthOnce(includeLatest: true, force: true)
             return nil
