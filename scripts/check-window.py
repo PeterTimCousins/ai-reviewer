@@ -29,7 +29,7 @@ const click = async (what, within) => {
   (await until(found, 'the button ' + what)).click();
 };
 const type = async (selector, text) => { const box = await until(() => $(selector), selector); box.focus(); box.value = text; box.dispatchEvent(new Event('input', { bubbles: true })) };
-const text = (selector) => $(selector)?.innerText ?? '';
+const text = (selector) => $(selector)?.innerText.trim() ?? '';
 document.head.insertAdjacentHTML('beforeend', '<style>* { animation: none !important; transition: none !important }</style>');
 await until(() => data.status && data.reviews && all('.row, .blank').length, 'the first reviews');
 """
@@ -129,16 +129,20 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-window-") as temporary:
     def saved():
         return json.loads(path.read_text())
 
+    failed = []
+
     def run(name, script, appearances=("light",), size="1290x820"):
         """Runs a script in the window. It lists what it found wrong in `wrong`. The size is always given, because a small
-        screen makes the window smaller."""
+        screen makes the window smaller. The rest still runs after a failure, so one run shows everything that is wrong."""
         file = home / "script.js"
         file.write_text(HELPERS + script + "\nreturn wrong.length ? wrong.join('\\n') : 'ok'")
         for look in appearances:
             result = subprocess.run(
                 [binary, "window-check", str(path), str(file), look, size], capture_output=True, text=True, env=environment, timeout=60, cwd=root
             )
-            assert result.returncode == 0 and result.stdout.strip() == "ok", f"{name} ({look})\n{result.stdout}{result.stderr}"
+            if result.returncode != 0 or result.stdout.strip() != "ok":
+                failed.append(f"{name} ({look})")
+                print(f"{name} ({look})\n{result.stdout}{result.stderr}", file=sys.stderr, flush=True)
 
     def difference(before, after, at=""):
         if isinstance(before, dict) and isinstance(after, dict):
@@ -280,7 +284,7 @@ const one = data.reviews[0], many = (state, n) => Array.from({ length: n }, (_, 
 show({ reviews: [...many('done', 60).map((r) => ({ ...r, look: 1 })), ...many('waiting', 12), ...many('missed', 28)] });
 await act('open:done0');
 const tabs = $('.split .tabs'), last = all('.split .tab').at(-1).getBoundingClientRect();
-check('fits', tabs.scrollWidth <= tabs.clientWidth && last.right <= $('.list').getBoundingClientRect().right - 4 && text('.tab.on') === 'All' && all('.tab')[1].innerText === 'To check60', [tabs.scrollWidth, tabs.clientWidth, all('.tab').map((t) => t.innerText)]);
+check('fits', tabs.scrollWidth <= tabs.clientWidth && last.right <= $('.list').getBoundingClientRect().right - 4 && text('.tab.on') === 'All' && all('.tab')[1].innerText === 'To check60', [tabs.scrollWidth, tabs.clientWidth, last.right, $('.list').getBoundingClientRect().right, all('.tab').map((t) => t.innerText)]);
 """, size=size)
 
     # Where the text beside it takes two lines as well.
@@ -1372,4 +1376,6 @@ check('refuses changes', refused);
     run("starting again", "await click('Start again with new settings');\nawait until(() => text('.blank').includes('Choose the project'), 'a fresh start');")
     assert any("unreadable" in p.name and p.read_text() == broken for p in support.iterdir())
 
+if failed:
+    sys.exit("Failed: " + ", ".join(failed))
 print("Window checks passed (reviews, findings, missing reports, failed saves, done and undo, search, untrusted text, no way out, models, agents, settings, keys, provider switch, unreadable file).")
