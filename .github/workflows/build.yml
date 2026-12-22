@@ -1,9 +1,8 @@
 name: Build
 
+# Started by hand. scripts/check.sh runs the same checks on your own Mac.
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
 
 jobs:
   macos:
