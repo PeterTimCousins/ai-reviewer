@@ -2,18 +2,44 @@ import Foundation
 
 // What the ledger records about each commit, and the list of reviews that is made of it.
 
-struct ReviewRecord: Codable, Sendable {
-    var sha: String
-    var shortSha: String
-    var worktreeID: String?
-    var worktreePath: String?
-    var worktreeBranch: String?
-    var reviewedAt: String
-    var bundlePath: String
-    var localReviewPath: String
-    var copiedReportPath: String
-    var requestID: UUID?
-    var execution: [String: AgentExecution]?
+/// Shared rather than copied: there are many thousands, and they are looked up in more than one way.
+final class ReviewRecord: Codable, Sendable {
+    let sha: String
+    let shortSha: String
+    let worktreeID: String?
+    let worktreePath: String?
+    let worktreeBranch: String?
+    let reviewedAt: String
+    let bundlePath: String
+    let localReviewPath: String
+    let copiedReportPath: String
+    let requestID: UUID?
+    let execution: [String: AgentExecution]?
+
+    init(
+        sha: String, shortSha: String, worktreeID: String?, worktreePath: String?, worktreeBranch: String?, reviewedAt: String,
+        bundlePath: String, localReviewPath: String, copiedReportPath: String, requestID: UUID?, execution: [String: AgentExecution]?
+    ) {
+        self.sha = sha
+        self.shortSha = shortSha
+        self.worktreeID = worktreeID
+        self.worktreePath = worktreePath
+        self.worktreeBranch = worktreeBranch
+        self.reviewedAt = reviewedAt
+        self.bundlePath = bundlePath
+        self.localReviewPath = localReviewPath
+        self.copiedReportPath = copiedReportPath
+        self.requestID = requestID
+        self.execution = execution
+    }
+
+    func with(report path: String) -> ReviewRecord {
+        ReviewRecord(
+            sha: sha, shortSha: shortSha, worktreeID: worktreeID, worktreePath: worktreePath, worktreeBranch: worktreeBranch,
+            reviewedAt: reviewedAt, bundlePath: bundlePath, localReviewPath: localReviewPath, copiedReportPath: path,
+            requestID: requestID, execution: execution
+        )
+    }
 }
 
 struct ReviewFailureRecord: Codable, Sendable {

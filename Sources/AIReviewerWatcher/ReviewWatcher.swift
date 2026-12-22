@@ -162,7 +162,7 @@ func reviewCommit(
                 )
                 try mutateState(config: config) { state in
                     for (key, record) in state.reviewed where record.sha == resolvedCommit {
-                        state.reviewed[key]?.copiedReportPath = copy.path
+                        state.reviewed[key] = state.reviewed[key]?.with(report: copy.path)
                     }
                 }
             }
