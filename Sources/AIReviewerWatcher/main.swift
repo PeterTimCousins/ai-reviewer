@@ -4517,6 +4517,9 @@ func runCursorExecution(
         // The key is all it needs, so nothing of the account goes with it.
         try prepareCursorRuntimeHome(homeURL: homeURL, cursorHomeURL: runCursorHomeURL)
     } else {
+        if !cursorAuthMaterialExists(at: config.resolvedCursorHome) {
+            _ = try storedSecret(.cursorAPIKey)
+        }
         try copyCursorAuthMaterial(from: sourceCursorHomePath, to: runCursorHomeURL)
     }
 
@@ -5120,6 +5123,8 @@ func runOpenRouterExecution(
     logURL: URL
 ) throws {
     guard let apiKey = resolvedOpenRouterAPIKey(config: config) else {
+        // As for Claude: says so when it is the keychain that is locked.
+        _ = try storedSecret(.openRouterAPIKey)
         throw AIReviewerError.invalidConfig(
             "OpenRouter API key not configured. Set OPENROUTER_API_KEY before launching AI Reviewer, or add an OpenRouter API key under Settings, Providers."
         )

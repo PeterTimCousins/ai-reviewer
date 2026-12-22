@@ -876,6 +876,22 @@ await until(() => !data.status.problem?.title.includes('marked as done'), 'the w
     aside.unlink()
     done.write_text(marks)
     ledger.write_text(records)
+    # A key is not a plan, whatever the words end in.
+    run("what an agent is paid with", """
+const paid = (sentence) => { show({ providers: data.providers.map((p) => p.id === 'claude' ? { ...p, sentence } : p) }); return onPlan('claude') };
+const said = ['Signed in with your Claude plan', 'Using an Anthropic key, which is billed separately from your plan', 'Not signed in with a ChatGPT plan'].map(paid);
+check('plan and key', said.join() === 'your Claude plan,Claude,Claude', said);
+""")
+    # The end of a long file name gives way, and the names of those who found it, but never the line.
+    run("a long file name", """
+await act('open:' + data.reviews.find((r) => r.subject === 'Newest commit').key);
+await until(() => all('.f').length === 2, 'the findings');
+Object.assign(details.get(ui.open).findings[0], { path: 'a/' + 'very_long_name_'.repeat(9) + '.sql', line: 1234, agents: data.agents.list.map((a) => a.id) });
+draw();
+const [name, line] = document.querySelector('.meta .file').children, by = document.querySelector('.meta .by').getBoundingClientRect();
+check('the line shows', line.textContent === ', line 1234' && line.scrollWidth <= line.clientWidth + 1 && line.getBoundingClientRect().right <= by.left, [line.textContent, line.getBoundingClientRect().right, by.left]);
+check('most of the name', name.getBoundingClientRect().width > 200 && by.width > 40, [name.getBoundingClientRect().width, by.width]);
+""")
     run("many removed agents", """
 goTo('agents');
 data.agents.removed = Array.from({ length: 25 }, (_, n) => ({ id: `gone-${n}`, title: `Gone ${n}` }));

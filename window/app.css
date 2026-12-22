@@ -169,6 +169,8 @@ button.chip:hover { background: var(--soft) }
 .txt p b { display: block; font-size: 13px; margin-top: 10px }
 code { font: 12.5px ui-monospace, Menlo, monospace; background: var(--sec); padding: 1px 4px; border-radius: 4px }
 .meta { display: flex; align-items: center; gap: 14px; margin-top: 12px }
+.meta .file { display: flex; white-space: pre; min-width: 0; max-width: 72% }
+.meta .by { flex: 1 1 0 }
 .meta .end { margin-left: auto; flex: none }
 .min { border: 1px solid var(--line); border-radius: 10px; margin: 0 calc(20px - var(--bar, 0px)) 20px 20px; overflow: hidden }
 .min > div + div { border-top: 1px solid var(--line) }

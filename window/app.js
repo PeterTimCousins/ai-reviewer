@@ -297,8 +297,8 @@ function reviewBody(review, all, findings) {
 }
 
 const shorten = (text, length) => text.length <= length ? text : `${text.slice(0, Math.max(text.lastIndexOf(' ', length), length / 2))}…`
-const place = (f) => f.path ? `<button class="link cut" data-a="openFile:${esc(f.id)}" title="Open ${esc(f.path)}">${esc(f.path.split('/').pop())}${f.line ? `, line ${f.line}` : ''}</button>` : ''
-const credit = (f) => `<span class="quiet cut" title="${esc(words(raisedBy(f).map(agentName)))}">Found by ${esc(words(raisedBy(f).map(agentName)))}</span>`
+const place = (f) => f.path ? `<button class="link file" data-a="openFile:${esc(f.id)}" title="Open ${esc(f.path)}"><span class="cut">${esc(f.path.split('/').pop())}</span>${f.line ? `<span>, line ${f.line}</span>` : ''}</button>` : ''
+const credit = (f) => `<span class="quiet cut by" title="${esc(words(raisedBy(f).map(agentName)))}">Found by ${esc(words(raisedBy(f).map(agentName)))}</span>`
 const findingText = (f) => [
   f.problem && `<p>${rich(f.problem)}</p>`,
   f.fix && `<p><b>How to fix it</b>${rich(f.fix)}</p>`,
@@ -328,7 +328,7 @@ function smallFinding(f) {
 
 const runsWhen = (agent) => !agent.on ? 'Turned off' : agent.everyCommit ? 'Every commit' : agent.folders.length && !agent.hasOtherRules ? `When ${count(agent.folders.length, 'folder')} ${agent.folders.length === 1 ? 'changes' : 'change'}` : 'When certain files change'
 const planWords = (id) => ({ claude: 'Claude', codex: 'ChatGPT' })[id]
-const onPlan = (id) => /plan$/.test(provider(id)?.sentence ?? '') ? `your ${planWords(id)} plan` : providerName(id)
+const onPlan = (id) => /^Signed in with your .+ plan$/.test(provider(id)?.sentence ?? '') ? `your ${planWords(id)} plan` : providerName(id)
 const modelWords = (m) => `${m.effort ? `${effortName(m.effort)} effort, on ` : 'On '}${onPlan(m.provider)}`
 
 function agentsPage() {

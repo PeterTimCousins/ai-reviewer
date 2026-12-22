@@ -467,15 +467,16 @@ func setBaselineOnFirstRun(config: AppConfig, targets: [WorktreeTarget]) throws 
     let state = try loadState(config: config)
     guard state.reviewed.isEmpty, state.failed.isEmpty, (state.skipped ?? [:]).isEmpty,
           state.ignoreCommitsBefore == nil, !config.shouldReviewCurrentHeadOnStartup,
-          let first = targets.first else {
+          let first = targets.first(where: { !$0.head.isEmpty }) else {
         return
     }
-    func dates(_ heads: [String]) -> [String]? {
-        (try? runGit(repoPath: first.path, arguments: ["log", "--no-walk", "--format=%cI"] + heads))?
+    func dates(_ heads: [String], in path: String) -> [String]? {
+        (try? runGit(repoPath: path, arguments: ["log", "--no-walk", "--format=%cI"] + heads))?
             .split(separator: "\n").map(String.init)
     }
     // One worktree that Git cannot read makes it refuse them all, so then each is asked about by itself.
-    let known = dates(targets.map(\.head)) ?? targets.flatMap { dates([$0.head]) ?? [] }
+    let heads = targets.map(\.head).filter { !$0.isEmpty }
+    let known = dates(heads, in: first.path) ?? targets.flatMap { $0.head.isEmpty ? [] : dates([$0.head], in: $0.path) ?? [] }
     let newest = known.max { isoDate($0) ?? .distantPast < isoDate($1) ?? .distantPast }
     try mutateState(config: config) { $0.ignoreCommitsBefore = newest ?? isoNow() }
 }
