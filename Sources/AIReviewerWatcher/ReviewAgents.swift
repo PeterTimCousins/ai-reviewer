@@ -8,7 +8,9 @@ struct FinishedAgents: Sendable {
     let bundleURL: URL
 
     init(config: AppConfig, bundleURL: URL) {
-        directory = finishedAgentsURL(config: config).appendingPathComponent(bundleURL.lastPathComponent, isDirectory: true)
+        // By commit alone: the bundle is also named after the worktree, which can change between two tries.
+        let commit = bundleURL.lastPathComponent.split(separator: "-").last.map(String.init) ?? bundleURL.lastPathComponent
+        directory = finishedAgentsURL(config: config).appendingPathComponent(commit, isDirectory: true)
         self.bundleURL = bundleURL
     }
 
@@ -153,9 +155,7 @@ func runProfileAgents(
         }
     }
     queue.waitUntilAllOperationsAreFinished()
-    let complete = try results.complete(agents)
-    finished.clear(config: config)
-    return complete
+    return try results.complete(agents)
 }
 
 /// Runs one specialist, and once more if it stumbles. Not after a timeout, which would double a long wait, and

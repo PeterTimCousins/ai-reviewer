@@ -28,7 +28,6 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-settings-") as temporary:
     config["instructionSet"]["engineModels"]["claude"] = {"defaultModel": "claude-opus-5-6", "defaultReasoningEffort": "medium"}
     path = support / "config.json"
     path.write_text(json.dumps(config))
-    # The first load fills in the prompts from the review profile. Everything after that has to be an edit.
     result = subprocess.run([binary, "settings-check", str(path)], capture_output=True, text=True, env=environment, timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr
     assert not (support / "watcher.lock").exists() or "watching" not in result.stdout

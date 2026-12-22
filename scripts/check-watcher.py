@@ -28,6 +28,7 @@ case "$mode" in
   early) exit 3 ;;
   fail) cat > /dev/null; echo "engine broke" >&2; exit 3 ;;
   hang) (exec -a "@MARK@" sleep 300) & cat > /dev/null; wait ;;
+  stubborn) (trap '' TERM; exec -a "@MARK@" /bin/bash -c 'while :; do sleep 1; done') & cat > /dev/null; wait ;;
   slow*) cat > /dev/null; sleep "${mode#slow}"; result false NO_ISSUES ;;
   limit) cat > /dev/null; result true "You've hit your session limit, resets 5pm" ;;
   garbage) cat > /dev/null; result false "I could not open the diff." ;;
@@ -311,7 +312,144 @@ def quiet_when_idle(home):
     s.reviewed(s.commit("b"))
 
 
+def waiting_commit_whose_branch_moves(home):
+    """A commit that is waiting its turn is still reviewed when its worktree switches branch or is removed."""
+    s = Setup(home, watchAllWorktrees=True)
+    base = s.commit("base")
+    s.start()
+    s.reviewed(base)
+    sides = [s.home / name for name in ("switched", "removed")]
+    for side in sides:
+        s.git("worktree", "add", "-q", "-b", side.name, str(side))
+    s.mode("slow5", "two")
+    first = s.commit("a")
+    s.until("the first review", lambda: s.calls(first)["two"] == 1)
+    switched, removed, amended = s.commit("b", cwd=sides[0]), s.commit("c", cwd=sides[1]), s.commit("d")
+    s.until("all three to be noticed", lambda: len(s.state().get("owed") or []) >= 4, 5)
+    s.git("commit", "-q", "--amend", "-m", "feat: amended")
+    s.git("checkout", "-q", "--detach", base, cwd=sides[0])
+    s.git("worktree", "remove", "--force", str(sides[1]))
+    s.mode("ok", "two")
+    for sha in (switched, removed, s.git("rev-parse", "HEAD")):
+        s.reviewed(sha)
+    s.until("the replaced commit to be let go", lambda: s.of("skipped", amended))
+    assert not s.state().get("owed"), s.state()["owed"]
+
+
+def result_that_cannot_be_saved(home):
+    """When nothing can be written the engine must not be asked over and over."""
+    s = Setup(home, retryFailedAfterSeconds=2)
+    s.mode("fail", "two")
+    sha = s.commit("a")
+    s.start()
+    s.failed(sha)
+    s.mode("ok", "two")
+    s.home.chmod(0o555)
+    try:
+        time.sleep(6)
+        calls = sum(s.calls().values())
+    finally:
+        s.home.chmod(0o755)
+    assert calls <= 5, f"{calls} engine calls"
+
+
+def outage_with_docs_commits(home):
+    """Commits that need no engine say nothing about it, so they must not use up a blocked commit's attempts."""
+    s = Setup(home, retryFailedAfterSeconds=2, maxParallelReviews=1)
+    profile = json.loads((s.home / "profile.json").read_text())
+    (s.home / "profile.json").write_text(json.dumps(dict(profile, ignorePaths=["docs/**"])))
+    s.mode("limit")
+    blocked = s.commit("a")
+    s.start()
+    s.failed(blocked)
+    (s.repo / "docs").mkdir()
+    for number in range(5):
+        (s.repo / "docs/x.md").write_text(str(number))
+        s.git("add", "docs")
+        s.git("commit", "-q", "-m", "docs")
+        s.reviewed(s.git("rev-parse", "HEAD"), 8)
+        assert s.of("failed", blocked)[0]["attempts"] == 1 and s.activity()["health"] == "blocked", s.of("failed", blocked)
+        time.sleep(1)
+    s.mode("ok")
+    s.reviewed(blocked, 8)
+
+
+def what_the_model_says(home):
+    """Codex prints the model's words when it fails. Those are about the code, not about Codex."""
+    s = Setup(home, aiProvider="codex")
+    (s.home / "auth.json").write_text("{}")
+    codex = s.home / ".local/bin/codex"
+
+    def fails_with(text):
+        codex.write_text(f"#!/bin/bash\ncat > /dev/null\nprintf '{text}' >&2\nexit 1\n")
+        codex.chmod(0o755)
+
+    fails_with("codex\\nThe new login route has no rate limit and returns 401 unauthorized.\\n")
+    first = s.commit("a")
+    s.start()
+    assert "no rate limit" in s.failed(first)["error"]
+    assert s.activity()["errors"][0]["kind"] == "review-failed", s.activity()
+    second = s.commit("b")
+    fails_with("codex\\nReading the diff.\\nERROR: You have hit your usage limit. Try again later.\\n")
+    s.failed(second, 8)
+    assert s.activity()["health"] == "blocked", s.activity()
+
+
+def interrupted_command(home):
+    for number, how in enumerate((signal.SIGINT, signal.SIGTERM)):
+        s = Setup(f"{home}/{number}")
+        s.mode("hang", "two")
+        s.commit("a")
+        command = subprocess.Popen(
+            [binary, "review-once"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=s.environment,
+        )
+        s.until("the engine to start", s.engines_left)
+        command.send_signal(how)
+        assert command.wait(10) == 130
+        s.until("the engine to end", lambda: not s.engines_left(), 4)
+
+
+def helper_that_will_not_stop(home):
+    s = Setup(home)
+    s.mode("stubborn", "two")
+    s.commit("a")
+    s.start()
+    s.until("the engine to start", s.engines_left)
+    time.sleep(0.5)
+    s.stop()
+    s.watcher = None
+    s.until("the helper to end", lambda: not s.engines_left(), 3)
+
+
+def renamed_branch(home):
+    # The wait outlasts the few seconds a worktree's name is remembered for.
+    s = Setup(home, watchAllWorktrees=True, retryFailedAfterSeconds=8)
+    s.commit("base")
+    side = s.home / "side"
+    s.git("worktree", "add", "-q", "-b", "side", str(side))
+    s.mode("fail", "two")
+    s.start()
+    sha = s.commit("b", cwd=side)
+    s.failed(sha)
+    s.mode("ok", "two")
+    s.git("checkout", "-q", "-b", "renamed", cwd=side)
+    s.reviewed(sha, 20)
+    assert s.calls(sha) == {"one": 1, "two": 3, "three": 1}, s.calls(sha)
+
+
+def damaged_worktree(home):
+    s = Setup(home, watchAllWorktrees=True)
+    s.commit("base")
+    s.git("worktree", "add", "-q", "-b", "side", str(s.home / "side"))
+    (s.repo / ".git/worktrees/side/HEAD").write_text("1" * 40 + "\n")
+    s.start()
+    s.reviewed(s.commit("b"))
+    assert "are not being reviewed" in (s.home / "watch.log").read_text()
+
+
 scenarios = [
+    waiting_commit_whose_branch_moves, result_that_cannot_be_saved, outage_with_docs_commits, what_the_model_says,
+    interrupted_command, helper_that_will_not_stop, renamed_branch, damaged_worktree,
     incomplete_review, unusable_answer, engine_quits_early, engine_hangs, usage_limit, shared_commit,
     stopped_midway, removed_worktree, commits_during_a_review, quiet_when_idle,
 ]
@@ -342,7 +480,7 @@ def attempt(scenario):
         finally:
             for setup in created:
                 setup.stop(signal.SIGKILL)
-                subprocess.run(["pkill", "-f", setup.mark])
+                subprocess.run(["pkill", "-9", "-f", setup.mark])
 
 
 with ThreadPoolExecutor(len(scenarios)) as pool:

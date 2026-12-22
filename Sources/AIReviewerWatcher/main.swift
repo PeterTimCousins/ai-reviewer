@@ -1257,6 +1257,8 @@ struct ReviewState: Codable, Sendable {
     var failed: [String: ReviewFailureRecord]
     /// Set on the first run ever: commits older than this are history, not work to do.
     var ignoreCommitsBefore: String?
+    /// Commits that were found and have no result yet.
+    var owed: [String]?
 
     init(
         schemaVersion: Int,
@@ -4532,9 +4534,12 @@ func codexFailureMessage(status: Int32, logURL: URL) -> String {
     }
 
     message += "\nlog: \(logURL.path)"
-
+    let errors = engineErrorLines((try? String(contentsOf: logURL, encoding: .utf8)) ?? "")
+    if !errors.isEmpty {
+        message += "\n" + errors.joined(separator: "\n")
+    }
     if let tail = sanitizedCodexLogTail(logURL: logURL), !tail.isEmpty {
-        message += "\n\(tail)"
+        message += transcriptNote + tail
     }
 
     return message
@@ -4866,7 +4871,7 @@ func parseClaudePrintResult(_ data: Data) -> [String: Any]? {
 /// Every engine words this differently: "You've hit your session limit", "Usage limit reached", "429"...
 func isUsageLimitMessage(_ text: String) -> Bool {
     text.lowercased().range(
-        of: #"(usage|session|weekly|daily|hourly|5-hour|opus|sonnet|request|spend|rate)[ _-]limit|limit (reached|exceeded)|hit your [a-z0-9 -]*limit|quota|resource_exhausted|too many requests|overloaded"#,
+        of: #"(usage|session|weekly|daily|hourly|5-hour|opus|sonnet|request|spend|rate)[ _-]limit|(?<!context |token |output |length )limit (reached|exceeded)|hit your [a-z0-9 -]*limit|quota|resource_exhausted|too many requests|overloaded"#,
         options: .regularExpression
     ) != nil
 }
@@ -5663,30 +5668,41 @@ func parsedFinding(_ rawLine: String) -> (score: Int, category: String, text: St
         }
     }
 
-    guard let line = groups(#"^\s*(?:(?:[>*+•-]|\d{1,2}[.)])\s+)*[*_`]*\[([^\[\]]{1,60})\][*_`]*:?\s*(.+?)\s*$"#, rawLine) else {
+    let number = #"(\d{1,3})(?:\.\d+)?\s*(?:%|/\s*100)?"#
+    // A list, quote, heading or table mark may come first. `[text](link)` and `[x]` are not tags.
+    guard let line = groups(
+        #"^\s*(?:(?:[>*+•|–—-]|#{1,6}|\d{1,2}[.)])\s*)*[*_`]*\[([^\[\]]{1,60})\](?!\()[*_`]*:?\s*\|?\s*(.+?)[\s|]*$"#, rawLine
+    ), !["x", ""].contains(line[0].trimmingCharacters(in: .whitespaces).lowercased()) else {
         return nil
     }
-    let tag = line[0].components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }
+    var tag = line[0].components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }
     var text = line[1]
+    var score = tag.lazy.compactMap { groups("^(?:score)?[\\s:=]*\(number)$", $0).flatMap { Int($0[0]) } }.first
+    if score != nil, tag.count == 1, let second = groups(#"^\[([a-z][\w /-]*)\][*_`]*:?\s+(.+)$"#, text) {
+        tag.append(second[0])
+        text = second[1]
+    }
     let category = tag.last { $0.rangeOfCharacter(from: .decimalDigits) == nil && $0.lowercased() != "score" } ?? ""
-    var score = tag.lazy.compactMap { groups(#"^(?:score)?[\s:=]*(\d{1,3})$"#, $0).flatMap { Int($0[0]) } }.first
 
     if score == nil, let leading = groups(#"^(\d{1,3})\s+(\S*[./]\S*.*)$"#, text) {
         score = Int(leading[0])
         text = leading[1]
     }
-    // Only a line that names a file is a finding when its tag is not the one asked for.
-    let strict = score != nil && tag.count > 1
-    guard strict || groups(#"^([`*]*[\w@.()\[\]$-]*[./]\S*)\s"#, text) != nil else {
+    // A score in the tag makes it a finding. A lone small number is a footnote, and without a score at all only a
+    // line that names a file is one.
+    let scored = score.map { tag.count > 1 || (ReviewScore.lowest...ReviewScore.highest).contains($0) } ?? false
+    guard scored || groups(#"^([`*]*[\w@.()\[\]$-]*[./]\S*)\s"#, text) != nil else {
         return nil
     }
+    // In the text, "score 95 is written to the log" is about the code; "Score 95." and "Score: 95" are not.
+    let spoken = "score\\s*[:=]\\s*\(number)|score\\s+\(number)(?=\\s*(?:[.:,;)–—-]|$))"
     if score == nil,
-       let inline = groups(#"^(\S+)\s+[-–—:]+\s+(?:\[\s*(?:score[\s:]*)?(\d{1,3})\s*\]|score[\s:=]*(\d{1,3})\b|(\d{1,3})(?=\s*[:–—-]\s))[\s.:,;–—-]*(.+)$"#, text) {
-        score = Int(inline[1]) ?? Int(inline[2]) ?? Int(inline[3])
-        text = "\(inline[0]) - \(inline[4])"
+       let inline = groups("^(\\S+)\\s+[-–—:]+\\s+(?:\\[\\s*(?:score[\\s:]*)?\(number)\\s*\\]|\(spoken)|(\\d{1,3})(?=\\s*[:–—-]\\s))[\\s.:,;–—-]*(.+)$", text) {
+        score = inline[1...4].lazy.compactMap { Int($0) }.first
+        text = "\(inline[0]) - \(inline[5])"
     }
     if score == nil {
-        score = groups(#"\bscore(?:d|s)?[\s:=]*(\d{1,3})\b"#, text).flatMap { Int($0[0]) }
+        score = groups("\\bscored?[\\s:=]*\(number)[\\s.)\\]*_]*$", text).flatMap { Int($0[0]) }
     }
     if text.hasPrefix("snapshots/") {
         // The bundle keeps file copies under snapshots/; the repository does not.
@@ -5744,7 +5760,8 @@ func requiredFindings(from outputs: [(agent: ReviewAgentProfile, output: String)
 }
 
 /// Compares the wording of two findings about the same line. On real reviews, separate wordings of one issue
-/// share about half of their longer words and unrelated issues under a third.
+/// share about half of their longer words and unrelated issues under a third. Short ones can share a word or two
+/// by chance, and showing a point twice is better than losing one, so those stay apart.
 func findingsDescribeTheSameThing(_ first: String, _ second: String) -> Bool {
     func words(_ text: String) -> Set<String> {
         // Without the file name, which both share.
@@ -5755,10 +5772,8 @@ func findingsDescribeTheSameThing(_ first: String, _ second: String) -> Bool {
                           "would", "should", "could"])
     }
     let left = words(first), right = words(second)
-    guard !left.isEmpty, !right.isEmpty else {
-        return true
-    }
-    return Double(left.intersection(right).count) / Double(min(left.count, right.count)) >= 0.35
+    let shared = left.intersection(right).count
+    return shared >= 3 && Double(shared) / Double(min(left.count, right.count)) >= 0.35
 }
 
 /// Findings are scored from 10 to 100. Only the two thresholds change the verdict;
@@ -6273,6 +6288,10 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private let watcherLock = FileLock(url: watcherLockURL())
     private var watcherRunning = false
     private var watcherHealth = ActivityHealth.ok
+    private var watcherStopping = false
+    private var startAfterStopping = false
+    /// Counts starts, so a last word from an earlier run is not taken for the current one.
+    private var watcherRun = 0
     private var terminationSignals: [DispatchSourceSignal] = []
     private var shownBadge: MenuBadgeState?
     private var activeSection: MainSection = .reviews
@@ -6594,8 +6613,18 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     /// wrong. Used by `scripts/check-settings.py`; nothing else is started.
     func checkSettingsPages() -> [String] {
         var problems: [String] = []
+        /// Null, an empty group and a missing key all mean "not set".
+        func withoutUnset(_ object: [String: Any]) -> [String: Any] {
+            object.compactMapValues { value in
+                guard let group = value as? [String: Any] else {
+                    return value is NSNull ? nil : value
+                }
+                let left = withoutUnset(group)
+                return left.isEmpty ? nil : left
+            }
+        }
         func onDisk() -> [String: Any] {
-            (try? JSONSerialization.jsonObject(with: Data(contentsOf: configURL)) as? [String: Any]) ?? [:]
+            withoutUnset((try? JSONSerialization.jsonObject(with: Data(contentsOf: configURL)) as? [String: Any]) ?? [:])
         }
         func expect(_ condition: Bool, _ message: String) {
             if !condition {
@@ -6617,10 +6646,10 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             try? writePrivateFile((try? JSONSerialization.data(withJSONObject: edited)) ?? Data(), to: configURL)
         }
 
+        let original = try? Data(contentsOf: configURL)
         buildWindow()
         loadConfigIntoFields()
         refreshLoginItemCheckbox()
-        let original = try? Data(contentsOf: configURL)
         let modelAtStart = instructionSetDraft.providerDefaultModel(for: .claude) ?? ""
         func claude(_ change: (inout [String: Any]) -> Void) -> [String: Any] {
             var set = onDisk()["instructionSet"] as? [String: Any] ?? [:]
@@ -7263,7 +7292,8 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     /// Shows which engine and default model reviews will use, under the watcher status.
     private func updateEngineSummary(config: AppConfig) {
         let provider = config.resolvedAIProvider
-        let model = config.instructionSet?.resolvedProviderDefaultModel(for: provider) ?? "engine default model"
+        let model = config.instructionSet?.resolvedProviderDefaultModel(for: provider)
+            ?? instructionSetDraft.resolvedProviderDefaultModel(for: provider) ?? "engine default model"
         engineSummaryLabel.stringValue = "\(reviewAgentIdentity(config: config))\n\(model)"
         engineSummaryLabel.toolTip = "Review engine and default model. Change them on the Agents page."
     }
@@ -9789,32 +9819,22 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             let migrated = migrateInstructionSet(rawInstructionSet, for: provider)
             let merged = mergedInstructionSet(base: bootstrapped, overrides: migrated)
             instructionSetDraft = merged
-            if !instructionSetsEqual(merged, rawInstructionSet) {
-                next.instructionSet = merged
+            // Only a file in an older format is rewritten. What the profile adds is shown but not saved: saving it
+            // would bring back a model that was cleared on purpose, and stop later changes to the profile.
+            if !instructionSetsEqual(migrated, removingIncompatibleModels(from: rawInstructionSet)) {
+                next.instructionSet = migrated
                 do {
                     try saveConfig(next, to: configURL)
-                    statusField.stringValue = "Updated instruction set from review profile."
                 } catch {
-                    statusField.stringValue = "Unable to update instruction defaults: \(error)"
+                    statusField.stringValue = "Unable to update the settings file: \(error)"
                 }
             }
+            next.instructionSet = merged
             return next
         }
 
-        guard instructionSetHasStoredValues(bootstrapped) else {
-            return config
-        }
-
-        next.instructionSet = bootstrapped
         instructionSetDraft = bootstrapped
-
-        do {
-            try saveConfig(next, to: configURL)
-            statusField.stringValue = "Initialized instruction set defaults from review profile."
-        } catch {
-            statusField.stringValue = "Unable to initialize instruction defaults: \(error)"
-        }
-
+        next.instructionSet = bootstrapped
         return next
     }
 
@@ -9850,7 +9870,7 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             agentReasoningEfforts: nil
         )
         providerSelection.defaultModel = normalizedDefaultModel.isEmpty ? nil : normalizedDefaultModel
-        providerSelection.defaultReasoningEffort = providerSupportsReasoningEffort(provider)
+        providerSelection.defaultReasoningEffort = providerSupportsReasoningEffort(provider) && !normalizedDefaultModel.isEmpty
             ? resolvedProviderReasoningEffort(
                 provider: provider,
                 config: buildInstructionSetContextConfig(),
@@ -9897,7 +9917,7 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                 providerAgentModels[agentID] = normalizedModel
             }
 
-            if providerSupportsReasoningEffort(provider),
+            if providerSupportsReasoningEffort(provider), !(normalizedModel.isEmpty && normalizedDefaultModel.isEmpty),
                let effort = instructionSetAgentEffortFields[agentID]?.stringValue,
                reasoningEffortOptions(
                    provider: provider,
@@ -10192,6 +10212,12 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                 if exists {
                     let current = try loadConfig(path: configURL.path)
                     config = try configFromSettings(applyingEdits(from: fieldsBaseline, to: after, onto: settingsObject(current)))
+                    // An effort is only valid next to a model. When the model shown came from the profile, save both.
+                    for (engine, selection) in config.instructionSet?.engineModels ?? [:] where selection.defaultModel == nil
+                        && (selection.defaultReasoningEffort != nil || selection.agentReasoningEfforts != nil) {
+                        config.instructionSet?.engineModels?[engine]?.defaultModel
+                            = edited.config.instructionSet?.engineModels?[engine]?.defaultModel
+                    }
                 }
                 try saveConfig(config, to: configURL)
                 fieldsBaseline = after
@@ -10373,6 +10399,7 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
     private func beginWatching(showSettingsWindowOnFailure: Bool) {
         guard !watcherRunning else {
+            startAfterStopping = watcherStopping
             return
         }
         func couldNotStart(_ status: String, _ problem: String?) {
@@ -10396,9 +10423,13 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             watcherRunning = true
             watcherField.stringValue = "Starting…"
             updateWatcherControls(status: "Starting…")
+            watcherRun += 1
+            let run = watcherRun
             appWatcher.start(configURL: configURL) { [weak self] update in
                 DispatchQueue.main.async {
-                    self?.applyWatcherUpdate(update)
+                    if let self, self.watcherRun == run {
+                        self.applyWatcherUpdate(update)
+                    }
                 }
             }
         } catch {
@@ -10409,6 +10440,8 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
     @objc private func stopWatching() {
         // The watcher reports that it has stopped, and applyWatcherUpdate then releases the lock.
+        watcherStopping = watcherRunning
+        startAfterStopping = false
         appWatcher.stop()
     }
 
@@ -10435,6 +10468,13 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             refreshReviewHistory()
         } else if activeSection == .logs {
             refreshActivity()
+        }
+        if !update.isRunning {
+            watcherStopping = false
+            if startAfterStopping {
+                startAfterStopping = false
+                beginWatching(showSettingsWindowOnFailure: true)
+            }
         }
         if commitsChanged, !queuedManualCommits.isEmpty, let config = try? activeReviewConfig() {
             drainManualReviewQueue(config: config)
@@ -10591,6 +10631,14 @@ if CommandLine.arguments.count == 1 {
 } else if CommandLine.arguments.count == 2 && ["--help", "-h", "help"].contains(CommandLine.arguments[1]) {
     print(usage())
 } else {
+    // Engines run in groups of their own, so Ctrl-C does not reach them by itself. `watch` has its own handling.
+    let interruptions = CommandLine.arguments.contains("watch") ? [] : onTerminationSignal {
+        EngineProcesses.shared.stopAll()
+        exit(130)
+    }
+    defer {
+        withExtendedLifetime(interruptions) {}
+    }
     do {
         let parsed = try parseCommand(CommandLine.arguments)
         let config = try loadConfig(path: parsed.configPath)
@@ -10666,6 +10714,10 @@ if CommandLine.arguments.count == 1 {
             _ = try reviewPendingNow(config: config)
         }
     } catch {
+        if EngineProcesses.shared.isStopping {
+            // Interrupted, not failed. The signal handler is clearing up and ends the process.
+            sleep(10)
+        }
         fputs("\(error)\n", stderr)
         exit(1)
     }

@@ -10,8 +10,13 @@ struct ReviewLedgerIndexes: Sendable {
     let reviewedByCommit: [String: ReviewRecord]
     let failedByCommit: [String: ReviewFailureRecord]
     let skippedByCommit: [String: ReviewSkipRecord]
-    /// The newest review that worked, as an ISO date. ISO dates sort as text.
-    let lastSuccess: String?
+    /// The newest review each engine finished, as an ISO date. ISO dates sort as text. Reviews that needed no engine
+    /// say nothing about one; old records that do not name theirs count for all of them.
+    private var lastSuccesses: [AIProvider?: String] = [:]
+
+    func lastSuccess(of provider: AIProvider) -> String? {
+        [lastSuccesses[provider], lastSuccesses[nil]].compactMap { $0 }.max()
+    }
 
     init(state: ReviewState) {
         var reviewed: [String: ReviewRecord] = [:]
@@ -30,7 +35,12 @@ struct ReviewLedgerIndexes: Sendable {
         reviewedByCommit = reviewed
         failedByCommit = failed
         skippedByCommit = skipped
-        lastSuccess = reviewed.values.lazy.map(\.reviewedAt).max()
+        for record in reviewed.values {
+            let providers: [AIProvider?] = record.execution.map { $0.values.map(\.provider) } ?? [nil]
+            for provider in providers where (lastSuccesses[provider] ?? "") < record.reviewedAt {
+                lastSuccesses[provider] = record.reviewedAt
+            }
+        }
     }
 }
 
@@ -155,6 +165,7 @@ func removeReviewLedgerEntries(_ state: inout ReviewState, commit: String) {
     state.reviewed = state.reviewed.filter { others($0.key) }
     state.failed = state.failed.filter { others($0.key) }
     state.skipped = state.skipped?.filter { others($0.key) }
+    state.owed?.removeAll { $0 == commit }
 }
 
 // MARK: Retrying
@@ -190,13 +201,14 @@ func retryDecision(_ failure: ReviewFailureRecord, retryAfterSeconds: Int, now: 
 
 /// Which attempt a new failure is. While an engine is down nothing succeeds, and those failures say nothing
 /// about the commit, so they do not use up its attempts.
-func nextAttempt(after previous: ReviewFailureRecord?, lastSuccess: String?) -> Int {
+func nextAttempt(after previous: ReviewFailureRecord?, engineLastWorked: (AIProvider) -> String?) -> Int {
     guard let previous else {
         return 1
     }
     let attempts = max(1, previous.attempts ?? 1)
     if diagnoseReviewerError(previous.error, sha: previous.sha).severity == .blocking,
-       (lastSuccess ?? "") < previous.failedAt {
+       let provider = previous.execution?.values.first?.provider,
+       (engineLastWorked(provider) ?? "") < previous.failedAt {
         return attempts
     }
     return attempts + 1
@@ -213,6 +225,8 @@ struct PendingReviews {
     var tasks: [PendingReviewTask] = []
     /// When a failed review is next due, if any is.
     var nextRetry: Date?
+    /// A worktree that Git cannot read. The others are still looked after.
+    var problem: String?
 }
 
 /// Remembers the recent commits of each worktree, so Git is only asked again when one moves.
@@ -249,7 +263,9 @@ private final class RecentCommitCache: @unchecked Sendable {
 /// failed ones that are due again. Merges and commits that ask to be left alone are recorded as skipped.
 func pendingReviews(config: AppConfig, targets: [WorktreeTarget], now: Date = Date()) throws -> PendingReviews {
     let index = try ledgerIndexes(config: config)
-    let baseline = try loadState(config: config).ignoreCommitsBefore.flatMap(isoDate)
+    let state = try loadState(config: config)
+    let baseline = state.ignoreCommitsBefore.flatMap(isoDate)
+    let repoPath = repoURL(config: config).path
     var pending = PendingReviews()
     var seen = Set<String>()
     var skips: [String: ReviewSkipRecord] = [:]
@@ -314,17 +330,30 @@ func pendingReviews(config: AppConfig, targets: [WorktreeTarget], now: Date = Da
             guard FileManager.default.fileExists(atPath: target.path) else {
                 continue
             }
-            throw error
+            // Neither must one that is damaged, unless Git does not work at all.
+            guard targets.count > 1, (try? runGit(repoPath: repoPath, arguments: ["rev-parse", "HEAD"])) != nil else {
+                throw error
+            }
+            pending.problem = "Commits in \(target.displayName) are not being reviewed, because Git cannot read it. \(error)"
         }
     }
 
-    // A failed commit whose worktree is gone is still owed a review for as long as some branch holds it.
-    for (commit, failure) in index.failedByCommit where !seen.contains(commit)
-        && index.reviewedByCommit[commit] == nil && index.skippedByCommit[commit] == nil && due(failure) {
-        if commitIsOnABranch(commit, repoPath: repoURL(config: config).path) {
+    // Remember what is waiting. Its worktree can be removed, or move to another branch, before its turn comes.
+    let owed = Set(state.owed ?? [])
+    let found = pending.tasks.map(\.commit).filter { index.failedByCommit[$0] == nil && !owed.contains($0) }
+
+    // Those, and failed ones that are due, are still reviewed for as long as some branch holds them.
+    let failedAndDue = index.failedByCommit.filter { !seen.contains($0.key) && due($0.value) }.map(\.key)
+    for commit in Set(owed.filter { index.failedByCommit[$0] == nil } + failedAndDue).subtracting(seen).sorted()
+        where index.reviewedByCommit[commit] == nil && index.skippedByCommit[commit] == nil {
+        switch branchHolds(commit, repoPath: repoPath) {
+        case true:
             pending.tasks.append(PendingReviewTask(config: config, commit: commit))
-        } else if commitExists(commit, repoPath: repoURL(config: config).path) {
+        case false:
             skip(commit, config: config, reason: abandonedCommitReason)
+        default:
+            // Git could not say, so it is asked again next time.
+            break
         }
     }
 
@@ -332,12 +361,12 @@ func pendingReviews(config: AppConfig, targets: [WorktreeTarget], now: Date = Da
     pending.tasks = pending.tasks.filter { index.failedByCommit[$0.commit] == nil }
         + pending.tasks.filter { index.failedByCommit[$0.commit] != nil }
 
-    if !skips.isEmpty {
+    if !skips.isEmpty || !found.isEmpty {
         try mutateState(config: config) { state in
-            for (key, record) in skips {
-                state.skipped?[key] = record
-                state.failed = state.failed.filter { $0.value.sha != record.sha }
-            }
+            let skipped = Set(skips.values.map(\.sha))
+            state.skipped?.merge(skips) { $1 }
+            state.failed = state.failed.filter { !skipped.contains($0.value.sha) }
+            state.owed = Set((state.owed ?? []) + found).subtracting(skipped).sorted()
         }
     }
     return pending
@@ -349,13 +378,10 @@ func asksToSkipReview(_ message: String) -> Bool {
     message.range(of: #"\[(skip-review|no-review)\]"#, options: .regularExpression) != nil
 }
 
-func commitExists(_ commit: String, repoPath: String) -> Bool {
-    (try? runGit(repoPath: repoPath, arguments: ["cat-file", "-e", "\(commit)^{commit}"])) != nil
-}
-
-func commitIsOnABranch(_ commit: String, repoPath: String) -> Bool {
+/// Whether any branch or tag contains the commit, or nil when Git could not tell.
+func branchHolds(_ commit: String, repoPath: String) -> Bool? {
     let refs = try? runGit(repoPath: repoPath, arguments: ["for-each-ref", "--count=1", "--contains", commit, "--format=%(refname)"])
-    return refs.map { !$0.isEmpty } ?? false
+    return refs.map { !$0.isEmpty }
 }
 
 /// On the very first run every old commit has no result. Review the current one, not the whole history.

@@ -114,14 +114,22 @@ func agent(_ id: String, _ category: String) -> ReviewAgentProfile {
     try! decoder.decode(ReviewAgentProfile.self, from: Data("{\\"id\\":\\"\\(id)\\",\\"title\\":\\"\\(id)\\",\\"category\\":\\"\\(category)\\",\\"instructions\\":\\"x\\"}".utf8))
 }
 let minor = requiredFindings(from: [
-    (agent("quality", "quality"), "[20|naming nit] a.ts:3 - name differs from its sibling\\n[55|Duplication] b.ts:9 - third copy of the digest\\nNO_ISSUES"),
-    (agent("bug", "correctness"), "[5|x] c.ts:1 - below the scale\\n[40|whatever] a.ts:3 - sibling uses another name\\n[30|x] a.ts:3 - drops the currency when saving"),
+    (agent("quality", "quality"), "[20|naming nit] a.ts:3 - currency name differs from its sibling helper\\n[55|Duplication] b.ts:9 - third copy of the digest\\nNO_ISSUES"),
+    (agent("bug", "correctness"), "[5|x] c.ts:1 - below the scale\\n[40|whatever] a.ts:3 - sibling helper uses another currency name\\n[30|x] a.ts:3 - drops the currency when saving"),
 ])
 // The same point about a line is one finding, a different point about it is another.
-precondition(minor == ["[55|quality] b.ts:9 - third copy of the digest", "[40|correctness] a.ts:3 - sibling uses another name", "[30|correctness] a.ts:3 - drops the currency when saving", "[10|correctness] c.ts:1 - below the scale"], "\\(minor)")
+precondition(minor == ["[55|quality] b.ts:9 - third copy of the digest", "[40|correctness] a.ts:3 - sibling helper uses another currency name", "[30|correctness] a.ts:3 - drops the currency when saving", "[10|correctness] c.ts:1 - below the scale"], "\\(minor)")
 let own = requiredFindings(from: [(agent("bug", "bug"), "[80|bug] a.ts:3 - total ignores refunds\\n[40|bug] a.ts:3 - total ignores refunds twice\\n[80|bug] a.ts:3 - total ignores refunds")])
 precondition(own.count == 2, "\\(own)")
 precondition(reviewVerdict(findings: minor) == "PASS")
+// A word or two in common is chance. Losing the second of these would hide a serious problem.
+for (first, second) in [
+    ("missing null check", "missing authorization check on the delete route lets any user delete another tenant's order"),
+    ("SQL bug", "the supplier total is rounded before tax"),
+] {
+    let both = requiredFindings(from: [(agent("bug", "bug"), "[90|b] a.ts:3 - \\(first)"), (agent("sec", "sec"), "[80|s] a.ts:3 - \\(second)")])
+    precondition(both.count == 2, "\\(both)")
+}
 let mixed = requiredFindings(from: [
     (agent("quality", "quality"), "[30|q] a.ts:3 - small\\n[80|q] d.ts:4 - real risk"),
     (agent("security", "security"), "[120|sec] e.ts:7 - leaks a token\\n[80|sec] f.ts:2 - second at eighty"),
@@ -145,6 +153,16 @@ let drifted: [(String, Int, String)] = [
     ("- **[90|security]** a/b.ts:7 - bulleted and bold", 90, "a/b.ts:7 - bulleted and bold"),
     ("2. [90|security] a/b.ts:7 - numbered", 90, "a/b.ts:7 - numbered"),
     ("[90|security] snapshots/a/b.ts:7 - bundle path", 90, "a/b.ts:7 - bundle path"),
+    ("[95] Makefile:12 - a name without a dot", 95, "Makefile:12 - a name without a dot"),
+    ("[95] Missing auth check on the route", 95, "Missing auth check on the route"),
+    ("### [95|sec] a/b.ts:3 - heading", 95, "a/b.ts:3 - heading"),
+    ("> – [95|sec] a/b.ts:3 - quoted, en dash", 95, "a/b.ts:3 - quoted, en dash"),
+    ("| [95|sec] | a/b.ts:3 - table row |", 95, "a/b.ts:3 - table row"),
+    ("[95][sec] a/b.ts:3 - two tags", 95, "a/b.ts:3 - two tags"),
+    ("[95/100|sec] a/b.ts:3 - out of a hundred", 95, "a/b.ts:3 - out of a hundred"),
+    ("[95%|sec] a/b.ts:3 - per cent", 95, "a/b.ts:3 - per cent"),
+    ("[95.0|sec] a/b.ts:3 - decimal", 95, "a/b.ts:3 - decimal"),
+    ("[sec] a/b.ts:3 - score 95 is written to the log", 80, "a/b.ts:3 - score 95 is written to the log (the reviewer gave no score)"),
     ("[quality] a/b.ts:7 - 2 callers differ. Score 45.", 45, "a/b.ts:7 - 2 callers differ. Score 45."),
     ("[quality] a/b.ts:7 - no score anywhere", 80, "a/b.ts:7 - no score anywhere (the reviewer gave no score)"),
 ]
@@ -152,7 +170,7 @@ for (line, score, text) in drifted {
     let found = requiredFindings(from: [(agent("quality", "quality"), line)])
     precondition(found == ["[\\(score)|quality] \\(text)"], "\\(line) -> \\(found)")
 }
-for line in ["NO_ISSUES", "- none", "[x] done", "See [the guide] for more", "I checked [3] items."] {
+for line in ["NO_ISSUES", "- none", "[x] done", "- [x] src/a.ts checked, no problems", "- [ ] src/a.ts", "[a.ts](src/a.ts) looks fine to me.", "[1] footnote", "See [the guide] for more", "I checked [3] items."] {
     precondition(parsedFinding(line) == nil, line)
 }
 print("Drifted finding formats passed")

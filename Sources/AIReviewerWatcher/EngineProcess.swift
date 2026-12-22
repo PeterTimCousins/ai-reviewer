@@ -6,7 +6,7 @@ final class EngineProcesses: @unchecked Sendable {
     static let shared = EngineProcesses()
 
     private let lock = NSLock()
-    private var running: [ObjectIdentifier: Process] = [:]
+    private var running: [ObjectIdentifier: EngineGroup] = [:]
     private var stopping = false
 
     /// Set once the app or the watcher is on its way out. A review cut short by that has not failed:
@@ -17,14 +17,16 @@ final class EngineProcesses: @unchecked Sendable {
         return stopping
     }
 
-    fileprivate func start(_ process: Process) throws {
+    fileprivate func start(_ process: Process) throws -> EngineGroup {
         lock.lock()
         defer { lock.unlock() }
         guard !stopping else {
             throw AIReviewerError.interrupted
         }
         try process.run()
-        running[ObjectIdentifier(process)] = process
+        let group = EngineGroup(process)
+        running[ObjectIdentifier(process)] = group
+        return group
     }
 
     fileprivate func finished(_ process: Process) {
@@ -36,27 +38,37 @@ final class EngineProcesses: @unchecked Sendable {
     func stopAll() {
         lock.lock()
         stopping = true
-        let processes = Array(running.values)
+        let groups = Array(running.values)
         lock.unlock()
-        processes.forEach { signalEngine($0, SIGTERM) }
+        groups.forEach { $0.signal(SIGTERM) }
         let deadline = Date().addingTimeInterval(2)
-        while Date() < deadline, processes.contains(where: \.isRunning) {
+        while Date() < deadline, groups.contains(where: \.isAlive) {
             usleep(50_000)
         }
-        processes.filter(\.isRunning).forEach { signalEngine($0, SIGKILL) }
+        groups.forEach { $0.signal(SIGKILL) }
     }
 }
 
-/// Engines start helpers of their own, so signal the whole group when the engine leads one.
-private func signalEngine(_ process: Process, _ signal: Int32) {
-    let pid = process.processIdentifier
-    guard pid > 0, process.isRunning else {
-        return
+/// An engine and the helpers it starts. The helpers can outlive it, so they are signalled as a group, which is
+/// remembered from the start because it can no longer be looked up once the engine itself has ended.
+private struct EngineGroup {
+    private let process: Process
+    private let target: pid_t
+
+    init(_ process: Process) {
+        self.process = process
+        let pid = process.processIdentifier
+        target = getpgid(pid) == pid ? -pid : pid
     }
-    if getpgid(pid) == pid {
-        kill(-pid, signal)
-    } else {
-        kill(pid, signal)
+
+    var isAlive: Bool {
+        target < 0 ? kill(target, 0) == 0 : process.isRunning
+    }
+
+    func signal(_ signal: Int32) {
+        if isAlive {
+            kill(target, signal)
+        }
     }
 }
 
@@ -104,15 +116,17 @@ func runEngineProcess(
     process.terminationHandler = { _ in
         ended.signal()
     }
-    try EngineProcesses.shared.start(process)
+    let group = try EngineProcesses.shared.start(process)
     defer {
+        // Nothing an engine started is of use once it has ended.
+        group.signal(SIGKILL)
         EngineProcesses.shared.finished(process)
     }
 
     if ended.wait(timeout: .now() + .seconds(timeoutSeconds)) == .timedOut {
-        signalEngine(process, SIGTERM)
+        group.signal(SIGTERM)
         if ended.wait(timeout: .now() + .seconds(5)) == .timedOut {
-            signalEngine(process, SIGKILL)
+            group.signal(SIGKILL)
             _ = ended.wait(timeout: .now() + .seconds(5))
         }
         throw AIReviewerError.commandFailed("\(name) timed out after \(timeoutSeconds) seconds")

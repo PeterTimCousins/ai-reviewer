@@ -118,7 +118,7 @@ func reviewCommit(
         try recordSkip("commit message bypass marker")
         return nil
     }
-    if replaced, !commitIsOnABranch(resolvedCommit, repoPath: repoPath) {
+    if replaced, branchHolds(resolvedCommit, repoPath: repoPath) == false {
         try recordSkip(abandonedCommitReason)
         return nil
     }
@@ -151,6 +151,8 @@ func reviewCommit(
                     copiedReportPath: report.path, requestID: manual?.command?.id, execution: execution
                 )
             }
+            // Only now that the result is safe. Until then a retry must not have to ask again.
+            FinishedAgents(config: config, bundleURL: materialized).clear(config: config)
             if execution?.isEmpty == false {
                 EnginePauses.shared.clear(provider)
             }
@@ -177,7 +179,7 @@ func reviewCommit(
                 failedAt: isoNow(), error: message, bundlePath: bundleURL?.path, localReviewPath: reviewURL?.path,
                 requestID: manual?.command?.id, execution: execution,
                 attempts: manual == nil
-                    ? nextAttempt(after: known.failedByCommit[resolvedCommit], lastSuccess: known.lastSuccess) : 1
+                    ? nextAttempt(after: known.failedByCommit[resolvedCommit], engineLastWorked: known.lastSuccess(of:)) : 1
             )
         }
         throw error
@@ -272,6 +274,7 @@ final class ReviewWatcher: @unchecked Sendable {
 
     private var waiting: [PendingReviewTask] = []
     private var inFlight: Set<String> = []
+    private var worktreeProblem: String?
     /// Commits to leave alone for a moment: another process has them, or their failure could not be recorded.
     private var heldUntil: [String: Date] = [:]
     /// What the last full check looked at. While none of it has changed there is nothing to do.
@@ -374,6 +377,7 @@ final class ReviewWatcher: @unchecked Sendable {
             }
 
             let pending = try pendingReviews(config: config, targets: targets, now: now)
+            worktreeProblem = pending.problem
             heldUntil = heldUntil.filter { $0.value > now }
             waiting = pending.tasks.filter { !inFlight.contains($0.commit) && heldUntil[$0.commit] == nil }
             // Once an hour regardless, so old errors drop off by themselves.
@@ -402,15 +406,16 @@ final class ReviewWatcher: @unchecked Sendable {
             let task = waiting.removeFirst()
             inFlight.insert(task.commit)
             DispatchQueue.global(qos: .utility).async { [self] in
+                let started = isoNow()
                 let result = Result { try reviewCommit(config: task.config, commit: task.commit, base: config) }
                 queue.async { [self] in
-                    finished(task, result)
+                    finished(task, result, started: started)
                 }
             }
         }
     }
 
-    private func finished(_ task: PendingReviewTask, _ result: Result<URL?, Error>) {
+    private func finished(_ task: PendingReviewTask, _ result: Result<URL?, Error>, started: String) {
         inFlight.remove(task.commit)
         switch result {
         case .success(let report):
@@ -426,7 +431,8 @@ final class ReviewWatcher: @unchecked Sendable {
             return
         case .failure(let error):
             // A recorded failure has its own retry time. One that could not be recorded must not be tried in a loop.
-            if (try? ledgerIndexes(config: task.config).failedByCommit[task.commit]) == nil {
+            // An older failure of the same commit does not count: it is already due, so it would start again at once.
+            if ((try? ledgerIndexes(config: task.config))?.failedByCommit[task.commit]?.failedAt ?? "") < started {
                 heldUntil[task.commit] = Date().addingTimeInterval(60)
             }
             if isRunning {
@@ -458,13 +464,17 @@ final class ReviewWatcher: @unchecked Sendable {
     private func send(_ status: String, error: String? = nil) {
         var update = WatcherUpdate(
             status: status, isRunning: isRunning, reviewing: inFlight.sorted(), waiting: waiting.count,
-            lastReview: lastReview, lastError: error
+            lastReview: lastReview, lastError: error ?? worktreeProblem
         )
         appendLog(update)
         if let config {
             let activity = buildActivitySnapshot(config: config, includeTimeline: false)
             update.health = activity.health
             update.healthSummary = activity.healthSummary
+            if let worktreeProblem, update.health == .ok {
+                update.health = .attention
+                update.healthSummary = worktreeProblem
+            }
         }
         if update != lastUpdate {
             lastUpdate = update

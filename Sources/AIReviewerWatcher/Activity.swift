@@ -103,9 +103,19 @@ struct ActivityDiagnosis {
 }
 
 /// Decides from an error's text whether it is noise, one failed review, or something that stops every review.
+/// Comes before the end of an engine's transcript in an error. What an agent wrote there is about the code.
+let transcriptNote = "\nThe end of its transcript:\n"
+
+/// The lines an engine wrote about itself, as opposed to what the model said.
+func engineErrorLines(_ log: String) -> [String] {
+    log.split(separator: "\n").map(String.init)
+        .filter { $0.range(of: #"^(\S+\s+)?ERROR[\s:]|^stream (error|disconnected)"#, options: .regularExpression) != nil }
+        .suffix(5)
+}
+
 func diagnoseReviewerError(_ message: String, sha: String?) -> ActivityDiagnosis {
     // What a specialist wrote is about the code under review, not about the engine.
-    let text = message.components(separatedBy: unusableAnswerNote)[0].lowercased()
+    let text = message.components(separatedBy: unusableAnswerNote)[0].components(separatedBy: transcriptNote)[0].lowercased()
     func has(_ needles: String...) -> Bool {
         needles.contains { text.contains($0) }
     }
@@ -233,6 +243,8 @@ private struct ActivityLedgerEntry {
     var reportPaths: [String] = []
     var note = ""
     var failure: ReviewFailureRecord?
+    /// The engines it ran on. Empty when none was needed, nil when the record is too old to say.
+    var engines: Set<AIProvider>?
 }
 
 private struct ActivityReportSummary {
@@ -277,7 +289,8 @@ private final class ActivityCache: @unchecked Sendable {
                     sha: record.sha,
                     date: record.reviewedAt,
                     place: place(record.worktreeID, record.worktreeBranch),
-                    reportPaths: [record.localReviewPath, record.copiedReportPath]
+                    reportPaths: [record.localReviewPath, record.copiedReportPath],
+                    engines: record.execution.map { Set($0.values.map(\.provider)) }
                 ))
             }
             for record in (state.skipped ?? [:]).values {
@@ -296,7 +309,8 @@ private final class ActivityCache: @unchecked Sendable {
                     date: record.failedAt,
                     place: place(record.worktreeID, record.worktreeBranch),
                     note: record.error,
-                    failure: record
+                    failure: record,
+                    engines: record.execution.map { Set($0.values.map(\.provider)) }
                 )
                 entries.append(entry)
                 failed.append(entry)
@@ -592,7 +606,12 @@ func buildActivitySnapshot(config: AppConfig, includeTimeline: Bool = true) -> A
     let dismissedBefore = activityErrorsDismissedAt()
     snapshot.dismissedBefore = dismissedBefore
     var countingFailures = true
+    let engine = config.resolvedAIProvider
     for entry in ledger.recent where entry.kind != .skipped {
+        // Only reviews that ran on the engine in use say whether it works.
+        if let engines = entry.engines, entry.kind == .reviewed ? engines.isEmpty : !engines.isEmpty && !engines.contains(engine) {
+            continue
+        }
         guard let date = iso.date(from: entry.date) else {
             continue
         }
@@ -632,7 +651,13 @@ func buildActivitySnapshot(config: AppConfig, includeTimeline: Bool = true) -> A
         }
         let subject = ActivityCache.shared.subject(of: failure.sha, repoPath: repoPath) ?? "commit \(failure.sha.prefix(9))"
         var diagnosis = diagnoseReviewerError(failure.note, sha: failure.sha)
-        if diagnosis.severity == .blocking, let lastSuccess, lastSuccess > date {
+        let failedOn = failure.engines?.first ?? engine
+        let workedSince = (try? ledgerIndexes(config: config))?.lastSuccess(of: failedOn).flatMap { iso.date(from: $0) }
+        if diagnosis.severity == .blocking, failedOn != engine {
+            diagnosis.severity = .attention
+            diagnosis.advice = "This was on \(providerDisplayName(failedOn)), which is no longer the review engine. "
+                + "`reviews rerun \(failure.sha.prefix(12))` reviews it on \(providerDisplayName(engine))."
+        } else if diagnosis.severity == .blocking, let workedSince, workedSince > date {
             // Reviews have worked since, so the cause is gone; only this commit is left unreviewed.
             diagnosis.severity = .attention
             diagnosis.advice = "The cause looks fixed, because reviews have succeeded since. "

@@ -539,7 +539,10 @@ Enable **Watch all local worktrees for this repository** to have the watcher
 poll every checkout returned by `git worktree list` for the configured
 repository. Worktrees are local-only checkout directories; the review ledger is
 still shared by commit SHA, so the same commit is not reviewed twice if it
-appears in more than one worktree.
+appears in more than one worktree. A commit the watcher has seen stays queued if
+its worktree switches branch or is removed; it is let go only when no branch
+contains it any more. A worktree Git cannot read is reported, and the others
+carry on.
 
 Enable **Launch AI Reviewer at login** to register the app with macOS Login
 Items. **Start watching when app opens** is enabled by default so the watcher
