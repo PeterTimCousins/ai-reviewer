@@ -21,6 +21,8 @@ final class AppWindow: NSObject, WKNavigationDelegate, WKScriptMessageHandlerWit
     private var page: URL?
     private var isReady = false
     private var parts: [String: String] = [:]
+    /// The latest parts on their way to the page.
+    private var sending: Task<Void, Never>?
     private var whenReady: [@MainActor () -> Void] = []
 
     init(answer: @escaping Answer) {
@@ -68,7 +70,11 @@ final class AppWindow: NSObject, WKNavigationDelegate, WKScriptMessageHandlerWit
     }
 
     private func send(_ parts: [String: String]) {
-        run("show(Object.fromEntries(Object.entries(parts).map(([name, text]) => [name, JSON.parse(text)])))", ["parts": parts])
+        sending = Task {
+            _ = try? await evaluate(
+                "show(Object.fromEntries(Object.entries(parts).map(([name, text]) => [name, JSON.parse(text)])))", ["parts": parts]
+            )
+        }
     }
 
     /// Runs a line of the page's own code, with values passed as data and never as code.
@@ -126,11 +132,16 @@ final class AppWindow: NSObject, WKNavigationDelegate, WKScriptMessageHandlerWit
             window.performZoom(nil)
             return (nil, nil)
         default:
+            // The page has how things are now before it has the answer. The other way round, what one change led to
+            // could arrive after the next change was made and undo that on the screen.
             do {
-                return (try await answer(request) ?? NSNull(), nil)
+                let result = try await answer(request)
+                await sending?.value
+                return (result ?? NSNull(), nil)
             } catch {
                 // The page shows a change before it is saved. This one was not, so it is told how things are.
                 send(parts)
+                await sending?.value
                 return (nil, "\(error)")
             }
         }

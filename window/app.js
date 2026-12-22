@@ -334,11 +334,12 @@ const modelWords = (m) => `${m.effort ? `${effortName(m.effort)} effort, on ` : 
 function agentsPage() {
   const { list, standard, shared } = data.agents
   const agents = inOrder(list.map((a) => a.id)).map((id) => list.find((a) => a.id === id))
-  const some = list.some((a) => a.model.provider !== standard?.provider || a.model.model !== standard?.model || a.model.effort !== standard?.effort)
+  const same = list.filter((a) => a.model.provider === standard?.provider && a.model.model === standard?.model && a.model.effort === standard?.effort).length
+  const who = same === list.length ? 'Every agent uses' : `${same || 'None'} of ${list.length} agents ${same > 1 ? 'use' : 'uses'}`
   return `<div class="head" data-drag><h1>Agents</h1><div class="grow"></div><button class="btn main" data-a="pop:add" aria-haspopup="menu">${icon('plus')}Add agent</button></div>
     ${strip()}<div class="page" data-key="agents">
     <div class="card">
-      ${standard ? `<div class="model"><span class="big">${mark(standard.provider)}</span><div class="x"><h2>${some ? 'Most agents use' : 'Every agent uses'} ${esc(modelName(standard))}</h2><div class="quiet">${esc(modelWords(standard))}</div></div><button class="btn" data-a="pop:standard" aria-haspopup="dialog">Change model</button></div>` : ''}
+      ${standard ? `<div class="model"><span class="big">${mark(standard.provider)}</span><div class="x"><h2>${who} ${esc(modelName(standard))}</h2><div class="quiet">${esc(modelWords(standard))}</div></div><button class="btn" data-a="pop:standard" aria-haspopup="dialog">Change model</button></div>` : ''}
       <div class="model pair"><span class="big">${icon('file-text')}</span><div class="x"><h2>What every agent is told</h2><div class="quiet cut">${esc(shared)}</div></div><button class="btn" data-a="editShared">Edit</button></div>
     </div>
     <div class="card at">${agents.map((a) => `<div class="r ${a.on ? '' : 'isoff'}" data-key="${esc(a.id)}" data-a="edit:${esc(a.id)}">${tile(a.id)}

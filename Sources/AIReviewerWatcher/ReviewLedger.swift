@@ -396,8 +396,29 @@ func asksToSkipReview(_ message: String) -> Bool {
 
 /// Whether any branch or tag contains the commit, or nil when Git could not tell.
 func branchHolds(_ commit: String, repoPath: String) -> Bool? {
-    let refs = try? runGit(repoPath: repoPath, arguments: ["for-each-ref", "--count=1", "--contains", commit, "--format=%(refname)"])
-    return refs.map { !$0.isEmpty }
+    namesHolding([commit], repoPath: repoPath).map { $0[commit] != nil }
+}
+
+/// For each of the commits that a branch or tag contains, the name of one, a local branch if there is one. Nil when Git
+/// could not tell. Other references do not count: tools keep hidden ones to commits that were replaced long ago.
+func namesHolding(_ commits: Set<String>, repoPath: String) -> [String: String]? {
+    var names: [String: String] = [:]
+    for refs in [["--refs=refs/heads/*"], ["--refs=refs/remotes/*", "--refs=refs/tags/*"]] {
+        let unknown = commits.filter { names[$0] == nil }
+        guard !unknown.isEmpty else {
+            break
+        }
+        guard let output = try? runGit(repoPath: repoPath, arguments: ["name-rev"] + refs + unknown.sorted()) else {
+            return nil
+        }
+        for line in output.split(separator: "\n") {
+            let parts = line.split(separator: " ", maxSplits: 1).map(String.init)
+            if parts.count == 2, parts[1] != "undefined" {
+                names[parts[0]] = String(parts[1].prefix { $0 != "~" && $0 != "^" })
+            }
+        }
+    }
+    return names
 }
 
 extension AppConfig {
@@ -431,11 +452,15 @@ func setBaselineOnFirstRun(config: AppConfig, targets: [WorktreeTarget]) throws 
     let state = try loadState(config: config)
     guard state.reviewed.isEmpty, state.failed.isEmpty, (state.skipped ?? [:]).isEmpty,
           state.ignoreCommitsBefore == nil, !config.shouldReviewCurrentHeadOnStartup,
-          let first = targets.first,
-          let dates = try? runGit(repoPath: first.path, arguments: ["log", "--no-walk", "--format=%cI"] + targets.map(\.head)),
-          let newest = dates.split(separator: "\n").map(String.init).max(by: { isoDate($0) ?? .distantPast < isoDate($1) ?? .distantPast })
-    else {
+          let first = targets.first else {
         return
     }
-    try mutateState(config: config) { $0.ignoreCommitsBefore = newest }
+    func dates(_ heads: [String]) -> [String]? {
+        (try? runGit(repoPath: first.path, arguments: ["log", "--no-walk", "--format=%cI"] + heads))?
+            .split(separator: "\n").map(String.init)
+    }
+    // One worktree that Git cannot read makes it refuse them all, so then each is asked about by itself.
+    let known = dates(targets.map(\.head)) ?? targets.flatMap { dates([$0.head]) ?? [] }
+    let newest = known.max { isoDate($0) ?? .distantPast < isoDate($1) ?? .distantPast }
+    try mutateState(config: config) { $0.ignoreCommitsBefore = newest ?? isoNow() }
 }

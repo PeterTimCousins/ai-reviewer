@@ -2235,7 +2235,8 @@ func discoveredWorktreeTargets(config: AppConfig) throws -> [WorktreeTarget] {
         return [try currentWorktreeTarget(config: config)]
     }
     let commonDirURL = commonGitDirURL(for: baseGitDirURL)
-    var paths = [basePath]
+    // The main checkout is not among the linked ones, and the project can be any of them.
+    var paths = [basePath, primaryWorktreePath(config: config)]
     let worktreesURL = commonDirURL.appendingPathComponent("worktrees", isDirectory: true)
     if let entries = try? FileManager.default.contentsOfDirectory(at: worktreesURL, includingPropertiesForKeys: nil) {
         for entry in entries {
@@ -5709,21 +5710,20 @@ func listedHistoryLines(
     wanted.subtract(newest)
     var listed = lines.filter { newest.contains($0.sha) || wanted.contains($0.sha) }
     wanted.subtract(listed.map(\.sha))
-    guard !wanted.isEmpty, let output = try? runGit(
-        repoPath: repoURL(config: config).path,
-        arguments: ["log", "--branches", "--source", "--max-count=2000", "--format=%S%x1f\(ReviewHistoryLine.format)"]
+    let repoPath = repoURL(config: config).path
+    guard !wanted.isEmpty, let names = namesHolding(wanted, repoPath: repoPath), !names.isEmpty, let output = try? runGit(
+        repoPath: repoPath, arguments: ["log", "--no-walk", "--format=\(ReviewHistoryLine.format)"] + names.keys.sorted()
     ) else {
         return listed
     }
     for line in output.split(separator: "\n") {
-        let parts = line.split(separator: "\u{1f}", maxSplits: 2, omittingEmptySubsequences: false).map(String.init)
-        guard parts.count == 3, let committed = Int(parts[1]), wanted.contains(String(parts[2].prefix { $0 != "\u{1f}" })) else {
+        let parts = line.split(separator: "\u{1f}", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 2, let committed = Int(parts[0]) else {
             continue
         }
-        let branch = parts[0].hasPrefix("refs/heads/") ? String(parts[0].dropFirst("refs/heads/".count)) : parts[0]
         listed.append(ReviewHistoryLine(
-            worktreeID: reportWorktreeID(config: config), worktreePath: standardizedWorktreePath(repoURL(config: config).path),
-            worktreeBranch: branch, committed: committed, line: parts[2]
+            worktreeID: reportWorktreeID(config: config), worktreePath: standardizedWorktreePath(repoPath),
+            worktreeBranch: names[String(parts[1].prefix { $0 != "\u{1f}" })], committed: committed, line: parts[1]
         ))
     }
     return listed.sorted { $0.committed > $1.committed }

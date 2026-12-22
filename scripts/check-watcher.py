@@ -383,6 +383,7 @@ def move_what_is_waiting(s, restart=False):
     s.until("all three to be noticed", lambda: len(s.state().get("owed") or []) >= 4, 5)
     if restart:
         s.stop()
+    s.git("update-ref", "refs/tool/checkpoint", amended)  # Tools keep hidden references; those do not hold a commit.
     s.git("commit", "-q", "--amend", "-m", "feat: amended")
     s.git("checkout", "-q", "--detach", base, cwd=sides[0])
     s.git("worktree", "remove", "--force", str(sides[1]))
@@ -591,12 +592,15 @@ def renamed_branch(home):
 
 def damaged_worktree(home):
     s = Setup(home, watchAllWorktrees=True)
+    old = s.commit("old")
+    time.sleep(1.1)
     s.commit("base")
     s.git("worktree", "add", "-q", "-b", "side", str(s.home / "side"))
     (s.repo / ".git/worktrees/side/HEAD").write_text("1" * 40 + "\n")
     s.start()
     s.reviewed(s.commit("b"))
     assert "are not being reviewed" in (s.home / "watch.log").read_text()
+    assert not s.calls(old), "the damaged one made it go through the whole history"
 
 
 scenarios = [

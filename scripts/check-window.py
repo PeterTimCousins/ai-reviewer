@@ -315,15 +315,21 @@ check('opens the same one', (await bridge.postMessage({ do: 'openReport', key: u
         (repo / "file.txt").write_text(name)
         git("commit", "-q", "-am", name, date=stamp(timedelta(minutes=5)))
         sides[name] = git("rev-parse", "HEAD")
+    # One was replaced, and only a reference that a tool keeps for itself still leads to it.
+    (repo / "file.txt").write_text("Replaced")
+    git("commit", "-q", "-am", "Replaced", date=stamp(timedelta(minutes=5)))
+    sides["Replaced"] = git("rev-parse", "HEAD")
+    git("update-ref", "refs/tool/checkpoint", "HEAD")
+    git("reset", "-q", "--hard", "HEAD~1")
     git("checkout", "-q", "main")
     aside = json.loads(whole)
-    aside["owed"] = [sides["Waiting aside"]]
+    aside["owed"] = [sides["Waiting aside"], sides["Replaced"]]
     aside["reviewed"][f"main:{sides['Reviewed aside']}"] = dict(
         reviewed("Newest commit"), sha=sides["Reviewed aside"], shortSha=sides["Reviewed aside"][:9])
     (home / "state.json").write_text(json.dumps(aside))
     run("on a branch without a worktree", """
 const found = Object.fromEntries(data.reviews.map((r) => [r.subject, r]));
-check('listed', found['Waiting aside'] && found['Reviewed aside']?.must === 1 && !found['Never watched'] && data.reviews.length === 8, data.reviews.map((r) => [r.subject, r.state]));
+check('listed', found['Waiting aside'] && found['Reviewed aside']?.must === 1 && !found['Never watched'] && !found['Replaced'] && data.reviews.length === 8, data.reviews.map((r) => [r.subject, r.state]));
 check('its branch', found['Reviewed aside']?.branch === 'side', found['Reviewed aside']);
 await until(() => all('.row').length === 8, 'the rows');
 """)
@@ -502,7 +508,7 @@ await click('[data-a="pop:agent-security"]');
 await click('[aria-label="Codex"]', '.pop');
 await click('[data-a^="model:codex:"]');
 await until(() => data.agents.list.find((a) => a.id === 'security').ownModel, 'its own model');
-check('the rest', data.agents.list.filter((a) => a.ownModel).length === 1 && text('.model h2').startsWith('Most agents use'), text('.model h2'));
+check('the rest', data.agents.list.filter((a) => a.ownModel).length === 1 && text('.model h2').startsWith(`${data.agents.list.length - 1} of ${data.agents.list.length} agents use claude-opus-5-6`), text('.model h2'));
 """)
     after = saved()
     assert after["instructionSet"]["agents"]["security"]["provider"] == "codex", after["instructionSet"]
@@ -611,13 +617,13 @@ await until(() => data.agents.shared === 'This is a shop.', 'the shared text');
     run("settings", """
 goTo('settings');
 await click('Project', '.dlg nav');
-await click('[data-a="setting:allWorktrees"]');
-await until(() => data.settings.allWorktrees, 'every worktree');
-await click('[data-a="atOnce:3"]');
-await until(() => data.settings.atOnce === 3, 'three at once');
+check('switches', $('[data-a="setting:allWorktrees"]') && $('[data-a="atOnce:3"]'));
+await act('setting:allWorktrees');
+await act('atOnce:3');
 await click('App', '.dlg nav');
-await click('[data-a="setting:showInDock"]');
-await until(() => data.settings.showInDock, 'the Dock');
+check('the Dock switch', $('[data-a="setting:showInDock"]'));
+await act('setting:showInDock');
+check('saved', data.settings.allWorktrees && data.settings.atOnce === 3 && data.settings.showInDock, data.settings);
 """)
     after = saved()
     assert difference(before, after) == ["hideDockIcon", "maxParallelCommitReviews", "watchAllWorktrees"], difference(before, after)
@@ -764,6 +770,9 @@ await until(() => all('.wt').length === 4, 'the worktrees');
 data.checked = 1; draw(); draw();
 check('still four', all('.wt').length === 4, all('.wt').map((w) => w.innerText));
 """)
+    # The project can be a linked worktree. The main checkout is one of them all the same.
+    path.write_text(json.dumps(dict(more, repoPath=str(home / "linked"))))
+    run("from a linked worktree", "check('all four', data.status.worktrees.length === 4 && data.status.worktrees.some((w) => w.name === 'feature'), data.status.worktrees);")
     for name in ("linked", "w1/same", "w2/same"):
         git("worktree", "remove", "--force", str(home / name))
     git("checkout", "-q", "main")
