@@ -244,6 +244,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     private func readSettingsAtLaunch() {
+        defer {
+            updateMenuBar()
+        }
         settingsProblem = nil
         restrictConfigFilePermissions(configURL: configURL)
         guard FileManager.default.fileExists(atPath: configURL.path) else {

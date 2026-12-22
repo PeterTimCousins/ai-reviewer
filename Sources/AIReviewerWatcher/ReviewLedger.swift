@@ -84,6 +84,10 @@ private final class LedgerCache: @unchecked Sendable {
     func read(_ url: URL) throws -> ReviewState {
         lock.lock()
         defer { lock.unlock() }
+        return try readLocked(url)
+    }
+
+    private func readLocked(_ url: URL) throws -> ReviewState {
         // The stamp is taken first: a write that lands while reading is then noticed next time.
         guard let current = FileStamp(url) else {
             stamp = nil
@@ -100,14 +104,15 @@ private final class LedgerCache: @unchecked Sendable {
     }
 
     func indexes(_ url: URL) throws -> ReviewLedgerIndexes {
-        let state = try read(url)
+        // In one go: in between, another project's ledger could take the place of this one.
         lock.lock()
         defer { lock.unlock() }
+        let read = try readLocked(url)
         if let indexes {
             return indexes
         }
-        let built = ReviewLedgerIndexes(state: self.state ?? state)
-        if self.state != nil {
+        let built = ReviewLedgerIndexes(state: read)
+        if state != nil {
             indexes = built
         }
         return built

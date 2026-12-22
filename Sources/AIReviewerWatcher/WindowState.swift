@@ -335,7 +335,7 @@ final class WindowStateBuilder: @unchecked Sendable {
             case .pending:
                 let isComing = item.isComing(waiting: input.waiting, isWatching: input.isWatching, baseline: baseline)
                 review.state = isComing ? .waiting : .missed
-                review.reason = input.isWatching
+                review.reason = input.isWatching || reviewDate(item.date).map { $0 < baseline } ?? false
                     ? "It was already there when AI Reviewer started watching this branch."
                     : "Reviews are paused, so it has not been looked at."
             case .skipped:
@@ -582,7 +582,9 @@ final class WindowStateBuilder: @unchecked Sendable {
         guard blocking != nil || snapshot.consecutiveFailures >= 3 else {
             return nil
         }
-        let engine = blocking?.engine ?? config.resolvedAIProvider
+        // With agents on two providers, the one that failed last is the one to look at.
+        let failing = snapshot.problems.filter { $0.needsAction && $0.engine != nil }.max { $0.date < $1.date }
+        let engine = blocking?.engine ?? failing?.engine ?? config.resolvedAIProvider
         let name = providerDisplayName(engine)
         let blocked = Set(snapshot.problems.filter { $0.needsAction && $0.severity == .blocking }.compactMap(\.engine))
         let instead = providers.first { other in

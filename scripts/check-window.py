@@ -252,6 +252,26 @@ check('after', data.reviews[0].branch === 'renamed', data.reviews[0].branch);
     renaming.join(5)
     git("branch", "-m", "renamed", "main")
     done.write_text(json.dumps({"since": stamp(timedelta(minutes=2)), "done": []}))
+    # Agents on two providers: the one that keeps failing is the one that is named, and not offered as the way out.
+    two = saved()
+    two["instructionSet"]["agents"] = {"security": {"provider": "codex"}}
+    path.write_text(json.dumps(two))
+    ledger = (home / "state.json").read_text()
+    failing = json.loads(ledger)
+    failing["failed"] = {f"main:{sha}": {
+        "sha": sha, "shortSha": sha[:9], "worktreeID": "main", "worktreeBranch": "main", "engine": "codex", "attempts": 1,
+        "failedAt": stamp(timedelta(seconds=20 + n)), "error": "codex exited with status 1",
+    } for n, sha in enumerate(shas[s] for s in ("Newest commit", "Failed commit", "Clean commit"))}
+    failing["reviewed"] = {}
+    failing["ignoreCommitsBefore"] = stamp(timedelta(days=2))
+    (home / "state.json").write_text(json.dumps(failing))
+    run("the provider that fails", """
+check('named', text('.strip').includes('Codex may not be working') && !text('.strip').includes('Use Codex'), text('.strip'));
+const why = (subject) => data.reviews.find((r) => r.subject === subject).reason;
+check('why not', why('Old commit').startsWith('It was already there') && data.reviews.some((r) => r.reason.startsWith('Reviews are paused')), data.reviews.map((r) => [r.subject, r.reason]));
+""")
+    path.write_text(before)
+    (home / "state.json").write_text(ledger)
     # In a small window the review covers the list, so there is a way back, and searching goes back by itself.
     run("small window", """
 await click('.row');
