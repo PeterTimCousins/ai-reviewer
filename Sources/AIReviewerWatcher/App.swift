@@ -60,6 +60,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var healthCheckedAt: Date?
     private var latestCheckedAt: Date?
     private var isCheckingHealth = false
+    /// Providers whose sign-in, installation or update was started in Terminal.
+    private var inTerminal: Set<AIProvider> = []
 
     private var refreshTimer: Timer?
     private var isRefreshing = false
@@ -121,8 +123,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func applicationDidBecomeActive(_ notification: Notification) {
         useSettingsIfFixed()
         // Coming back from a sign-in or an update in Terminal: see what changed.
-        if ui.window.isVisible {
-            refreshHealth(includeLatest: true, force: true)
+        let cameBack = inTerminal
+        inTerminal = []
+        guard ui.window.isVisible || !cameBack.isEmpty else {
+            return
+        }
+        Task {
+            await checkHealthOnce(includeLatest: true)
+            for provider in cameBack where health[provider]?.ready == true {
+                await startAgain(provider)
+            }
         }
     }
 
@@ -300,8 +310,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             guard let chosen = request["choice"] as? [String: Any] else {
                 return nil
             }
+            let model = chosen["model"] as? String
             guard let provider = (chosen["provider"] as? String).flatMap(AIProvider.init(rawValue:)),
-                  let model = chosen["model"] as? String, modelIsCompatible(model, with: provider) else {
+                  model == nil || modelIsCompatible(model, with: provider) else {
                 throw AIReviewerError.invalidConfig("That model is not available.")
             }
             return ModelChoice(provider: provider, model: model, effort: chosen["effort"] as? String)
@@ -440,7 +451,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             try await change { $0.switchEngine(from: old, to: new) }
             return nil
         case "terminal":
-            try openTerminal(for: provider(), purpose: text("purpose"))
+            try await openTerminal(for: provider(), purpose: text("purpose"))
             return nil
         case "saveKey":
             let provider = try provider()
@@ -453,13 +464,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             }.value
             savedConfig = nil
             await checkHealthOnce(includeLatest: false)
-            EnginePauses.shared.clear(provider)
-            if isWatching {
-                watcher.checkNow()
-            }
+            await startAgain(provider)
             return nil
         case "checkProviders":
-            await checkHealthOnce(includeLatest: true)
+            await checkHealthOnce(includeLatest: true, force: true)
             return nil
         case "openKeyPage":
             open(URL(string: "https://openrouter.ai/keys")!)
@@ -468,7 +476,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             open(URL(fileURLWithPath: "/System/Applications/Utilities/Keychain Access.app"))
             return nil
         case "acceptLicence":
-            try runInTerminal("sudo xcodebuild -license", title: "accept the Xcode licence")
+            try await runInTerminal("sudo xcodebuild -license", title: "accept the Xcode licence")
             return nil
 
         // The app
@@ -582,7 +590,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     // MARK: Providers
 
-    private func openTerminal(for provider: AIProvider, purpose: String) throws {
+    private func openTerminal(for provider: AIProvider, purpose: String) async throws {
         let name = providerDisplayName(provider)
         let command: String?
         switch purpose {
@@ -595,7 +603,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             throw AIReviewerError.commandFailed("\(name) has nothing to run in Terminal.")
         }
         if !isTrial {
-            try runInTerminal(command, title: "\(purpose == "signIn" ? "sign in to" : purpose) \(name)")
+            inTerminal.insert(provider)
+            try await runInTerminal(command, title: "\(purpose == "signIn" ? "sign in to" : purpose) \(name)")
         }
     }
 
@@ -608,8 +617,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
     }
 
+    /// A provider was put right, so whatever waited for it goes ahead now.
+    private func startAgain(_ provider: AIProvider) async {
+        EnginePauses.shared.noteFixed(provider)
+        if isWatching {
+            watcher.checkNow()
+        }
+        await refreshOnce()
+    }
+
     /// Looks at every provider off the main thread: what is on this Mac first, then the newest published versions.
-    func checkHealthOnce(includeLatest: Bool) async {
+    /// Those are asked for every half hour at most, unless `force` says somebody wants to know now.
+    func checkHealthOnce(includeLatest: Bool, force: Bool = false) async {
         guard !isCheckingHealth, let config = try? currentConfig() else {
             return
         }
@@ -623,22 +642,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 return await group.reduce(into: [ProviderHealth]()) { $0.append($1) }
             }
         }.value
+        let ready = found.filter { $0.ready && health[$0.provider]?.ready == false }.map(\.provider)
         for var provider in found {
             provider.latestVersion = health[provider.provider]?.latestVersion
             health[provider.provider] = provider
         }
         isCheckingHealth = false
+        for provider in ready {
+            await startAgain(provider)
+        }
         await refreshOnce()
-        guard includeLatest, !isTrial, latestCheckedAt.map({ Date().timeIntervalSince($0) > 1_800 }) ?? true else {
+        guard includeLatest, !isTrial else {
             return
         }
-        latestCheckedAt = Date()
         let installed = found.filter { $0.executablePath != nil }.map(\.provider)
+        let wantsVersions = force || latestCheckedAt.map { Date().timeIntervalSince($0) > 1_800 } ?? true
+        if wantsVersions {
+            latestCheckedAt = Date()
+        }
         let latest = await Task.detached { () -> [AIProvider: String] in
-            for provider in installed where modelListNeedsRefresh(for: provider) {
+            for provider in installed where force || modelListNeedsRefresh(for: provider) {
                 refreshModelList(for: provider, config: config)
             }
-            return installed.reduce(into: [:]) { $0[$1] = fetchLatestProviderVersion($1) }
+            return !wantsVersions ? [:] : installed.reduce(into: [:]) { $0[$1] = fetchLatestProviderVersion($1) }
         }.value
         for (provider, version) in latest {
             health[provider]?.latestVersion = version
@@ -1072,8 +1098,11 @@ func runApp() {
 /// `window-check <config> <script>`: loads the real window on that settings file without watching or opening
 /// anything, runs the script in it, and prints what it returns.
 @MainActor
-func runWindowCheck(configPath: String, scriptPath: String, dark: Bool) {
+func runWindowCheck(configPath: String, scriptPath: String, dark: Bool, size: NSSize?) {
     runTrial(configURL: URL(fileURLWithPath: configPath)) { delegate in
+        if let size {
+            delegate.ui.window.setContentSize(size)
+        }
         delegate.ui.window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         let script = try String(contentsOfFile: scriptPath, encoding: .utf8)
         print(try await delegate.ui.evaluate(script) as? String ?? "The script returned nothing")

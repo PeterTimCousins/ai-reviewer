@@ -745,7 +745,8 @@ let claudeModelAliases = ["opus", "sonnet", "haiku", "fable", "default", "best",
 /// Whether a model name belongs to a review engine. Model selections are stored per engine, and this gate keeps one
 /// engine's model (for example a Codex `gpt-*` model from a review profile) from ever being sent to another engine.
 func modelIsCompatible(_ rawModel: String?, with provider: AIProvider) -> Bool {
-    guard let model = rawModel?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !model.isEmpty else {
+    guard let model = rawModel?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !model.isEmpty,
+          !model.contains(where: \.isWhitespace) else {
         return false
     }
     let isClaude = model.hasPrefix("claude-") ||
@@ -1140,6 +1141,7 @@ struct ReviewHistoryLine {
     let worktreeID: String
     let worktreePath: String
     let worktreeBranch: String?
+    let committed: Int
     let line: String
 }
 
@@ -1239,7 +1241,7 @@ func usage() -> String {
       Is the reviewer itself healthy: ai-reviewer-watcher activity --check (0 ok, 10 attention, 20 blocked).
 
       ai-reviewer-watcher ui-snapshot <output-directory>
-      ai-reviewer-watcher window-check <config> <script.js> [light|dark]
+      ai-reviewer-watcher window-check <config> <script.js> [light|dark] [<width>x<height>]
       ai-reviewer-watcher validate --config <path>
       ai-reviewer-watcher status --config <path> [--json]
       ai-reviewer-watcher activity --config <path> [--json] [--check]
@@ -1414,7 +1416,8 @@ func activeReviewLockDetails(for commits: [String]) -> [String: String] {
             continue
         }
 
-        if flock(fd, LOCK_EX | LOCK_NB) == 0 {
+        // Shared, so that looking never gets in the way of another look.
+        if flock(fd, LOCK_SH | LOCK_NB) == 0 {
             _ = flock(fd, LOCK_UN)
             close(fd)
             continue
@@ -5651,17 +5654,16 @@ func preferredReviewPath(_ record: ReviewRecord) -> String? {
     return record.copiedReportPath
 }
 
-func reviewHistoryLines(config: AppConfig) throws -> [ReviewHistoryLine] {
+func reviewHistoryLines(config: AppConfig, targets: [WorktreeTarget]) throws -> [ReviewHistoryLine] {
     let arguments = [
         "log",
         "--max-count=\(config.reviewSweepDepth)",
-        "--date=iso-strict",
-        "--format=%H%x1f%h%x1f%ad%x1f%s"
+        "--format=%ct%x1f%H%x1f%h%x1f%cI%x1f%s"
     ]
     var rows: [ReviewHistoryLine] = []
     let primaryPath = primaryWorktreePath(config: config)
 
-    for target in try configuredWorktreeTargets(config: config) {
+    for target in targets {
         let worktreePath = standardizedWorktreePath(target.path)
         let worktreeID: String
         if let codexID = codexWorktreeID(from: worktreePath) {
@@ -5674,40 +5676,40 @@ func reviewHistoryLines(config: AppConfig) throws -> [ReviewHistoryLine] {
             worktreeID = sanitizedReportFilenameComponent(URL(fileURLWithPath: worktreePath).lastPathComponent)
         }
         let output = try runGit(repoPath: worktreePath, arguments: arguments)
-        for line in output.split(separator: "\n", omittingEmptySubsequences: true).map(String.init) {
+        for line in output.split(separator: "\n", omittingEmptySubsequences: true) {
+            let parts = line.split(separator: "\u{1f}", maxSplits: 1, omittingEmptySubsequences: false)
+            guard parts.count == 2, let committed = Int(parts[0]) else {
+                continue
+            }
             rows.append(ReviewHistoryLine(
                 worktreeID: worktreeID,
                 worktreePath: worktreePath,
                 worktreeBranch: target.branch,
-                line: line
+                committed: committed,
+                line: String(parts[1])
             ))
         }
     }
 
-    return rows.sorted { lhs, rhs in
-        let lhsParts = lhs.line.split(separator: "\u{1f}", maxSplits: 3, omittingEmptySubsequences: false)
-        let rhsParts = rhs.line.split(separator: "\u{1f}", maxSplits: 3, omittingEmptySubsequences: false)
-        guard lhsParts.count == 4, rhsParts.count == 4 else {
-            return lhs.line < rhs.line
-        }
-        return lhsParts[2] > rhsParts[2]
-    }
+    // By the moment, not the text: dates from different time zones do not sort by their text.
+    return rows.sorted { $0.committed > $1.committed }
 }
 
 func loadReviewHistory(
     config: AppConfig,
+    targets: [WorktreeTarget]? = nil,
     runningCommits: Set<String> = [],
     queuedCommits: Set<String> = [],
     state loadedState: ReviewState? = nil
 ) throws -> [ReviewHistoryItem] {
     let state = try loadedState ?? loadState(config: config)
     let byCommit = try ledgerIndexes(config: config)
-    let historyLines = try reviewHistoryLines(config: config)
+    let historyLines = try reviewHistoryLines(config: config, targets: targets ?? configuredWorktreeTargets(config: config))
     let primaryPath = primaryWorktreePath(config: config)
     let historyCommits = historyLines.compactMap { line -> String? in
         line.line.split(separator: "\u{1f}", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init)
     }
-    let activeLockDetails = activeReviewLockDetails(for: historyCommits)
+    let activeLockDetails = activeReviewLockDetails(for: Array(Set(historyCommits)))
 
     let rows = historyLines
         .compactMap { row -> ReviewHistoryItem? in
@@ -5859,10 +5861,10 @@ func loadReviewHistory(
 
 func reviewHistoryCacheSignature(
     config: AppConfig,
+    targets: [WorktreeTarget],
     runningCommits: Set<String>,
     queuedCommits: Set<String>
-) throws -> String {
-    let targets = try configuredWorktreeTargets(config: config)
+) -> String {
     let targetSignature = targets
         .map { "\($0.path):\($0.head)" }
         .sorted()
@@ -6030,8 +6032,12 @@ if CommandLine.arguments.count == 1 {
     runApp()
 } else if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "ui-snapshot" {
     runWindowSnapshot(outputPath: CommandLine.arguments[2])
-} else if [4, 5].contains(CommandLine.arguments.count) && CommandLine.arguments[1] == "window-check" {
-    runWindowCheck(configPath: CommandLine.arguments[2], scriptPath: CommandLine.arguments[3], dark: CommandLine.arguments.last == "dark")
+} else if (4...6).contains(CommandLine.arguments.count) && CommandLine.arguments[1] == "window-check" {
+    let size = CommandLine.arguments.dropFirst(5).first?.split(separator: "x").compactMap { Double($0) } ?? []
+    runWindowCheck(
+        configPath: CommandLine.arguments[2], scriptPath: CommandLine.arguments[3], dark: CommandLine.arguments.dropFirst(4).first == "dark",
+        size: size.count == 2 ? NSSize(width: size[0], height: size[1]) : nil
+    )
 } else if CommandLine.arguments.count == 2 && ["--help", "-h", "help"].contains(CommandLine.arguments[1]) {
     print(usage())
 } else {

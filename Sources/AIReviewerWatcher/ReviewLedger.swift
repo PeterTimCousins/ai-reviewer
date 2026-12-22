@@ -85,6 +85,9 @@ private final class LedgerCache: @unchecked Sendable {
         defer { lock.unlock() }
         // The stamp is taken first: a write that lands while reading is then noticed next time.
         guard let current = FileStamp(url) else {
+            stamp = nil
+            state = nil
+            indexes = nil
             return .empty()
         }
         if path == url.path, stamp == current, let state {
@@ -183,8 +186,10 @@ let automaticRetryWindow: TimeInterval = 7 * 86_400
 
 /// When a failed review is tried again. Each failure doubles the wait, and it stops after a few, so a commit
 /// that can never be reviewed does not use up the plan. A usage limit or a missing sign-in clears for every
-/// commit at once, so those are tried again sooner.
-func retryDecision(_ failure: ReviewFailureRecord, retryAfterSeconds: Int, now: Date = Date()) -> RetryDecision {
+/// commit at once, so those are tried again sooner, and straight away once the engine was put right or replaced.
+func retryDecision(
+    _ failure: ReviewFailureRecord, retryAfterSeconds: Int, inUse: Set<AIProvider>, now: Date = Date()
+) -> RetryDecision {
     guard let failedAt = isoDate(failure.failedAt), now.timeIntervalSince(failedAt) < automaticRetryWindow else {
         return .never
     }
@@ -194,6 +199,9 @@ func retryDecision(_ failure: ReviewFailureRecord, retryAfterSeconds: Int, now: 
     }
     let base = max(0, retryAfterSeconds)
     if diagnoseReviewerError(failure.error, sha: failure.sha).severity == .blocking {
+        if let engine = failure.engine, !inUse.contains(engine) || EnginePauses.shared.wasFixed(engine, since: failedAt) {
+            return .at(failedAt)
+        }
         return .at(failedAt.addingTimeInterval(TimeInterval(min(base, engineRetrySeconds))))
     }
     return .at(failedAt.addingTimeInterval(TimeInterval(base) * pow(2, Double(attempts - 1))))
@@ -266,13 +274,16 @@ func pendingReviews(config: AppConfig, targets: [WorktreeTarget], now: Date = Da
     let state = try loadState(config: config)
     let baseline = state.ignoreCommitsBefore.flatMap(isoDate)
     let repoPath = repoURL(config: config).path
+    let inUse = config.enginesInUse()
     var pending = PendingReviews()
     var seen = Set<String>()
     var skips: [String: ReviewSkipRecord] = [:]
     RecentCommitCache.shared.keep(paths: Set(targets.map(\.path)))
 
     func due(_ failure: ReviewFailureRecord) -> Bool {
-        guard case .at(let date) = retryDecision(failure, retryAfterSeconds: config.failedReviewRetrySeconds, now: now) else {
+        guard case .at(let date) = retryDecision(
+            failure, retryAfterSeconds: config.failedReviewRetrySeconds, inUse: inUse, now: now
+        ) else {
             return false
         }
         if date <= now {

@@ -50,12 +50,13 @@ struct WindowFinding: Encodable {
 
 struct WindowModel: Encodable, Equatable {
     var provider: String
-    var model: String
+    /// Nil for whichever one the provider picks by itself.
+    var model: String?
     var effort: String?
 
     init(_ choice: ModelChoice) {
         provider = choice.provider.rawValue
-        model = choice.model ?? "Default model"
+        model = choice.model
         effort = choice.effort
     }
 }
@@ -103,8 +104,9 @@ struct WindowProvider: Encodable, Equatable {
     var newer: String?
     var inUse = false
     var canInstall = false
-    /// The keys it can take, and whether one is what signs it in now.
+    /// The keys it can take, and whether one is in the keychain.
     var keys: [String] = []
+    var hasSavedKey = false
 }
 
 struct WindowAction: Encodable, Equatable {
@@ -241,14 +243,17 @@ final class WindowStateBuilder: @unchecked Sendable {
         settings.atOnce = config.commitReviewConcurrency
         settings.showInDock = !config.shouldHideDockIcon
         let hasProject = !config.repoPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let snapshot = hasProject ? buildActivitySnapshot(config: config) : ActivitySnapshot()
+        let targets = Result { hasProject ? try configuredWorktreeTargets(config: config) : [] }
+        let snapshot = hasProject ? buildActivitySnapshot(config: config, targets: targets) : ActivitySnapshot()
         let providers = self.providers(config: config, input: input)
         let agents = self.agents(config: config)
         return [
-            "reviews": json(hasProject ? reviews(config: config, input: input, snapshot: snapshot, agents: agents) : []),
+            "reviews": json(hasProject ? reviews(config: config, input: input, snapshot: snapshot, targets: (try? targets.get()) ?? []) : []),
             "agents": json(agents),
             "providers": json(providers),
-            "status": json(status(config: config, input: input, snapshot: snapshot, hasProject: hasProject, providers: providers)),
+            "status": json(status(
+                config: config, input: input, snapshot: snapshot, targets: (try? targets.get()) ?? [], hasProject: hasProject, providers: providers
+            )),
             "settings": json(settings)
         ]
     }
@@ -260,17 +265,15 @@ final class WindowStateBuilder: @unchecked Sendable {
 
     // MARK: Reviews
 
-    private func items(config: AppConfig, input: WindowInput) -> [ReviewHistoryItem] {
-        guard let signature = try? reviewHistoryCacheSignature(
-            config: config, runningCommits: input.reviewing, queuedCommits: input.queued
-        ) else {
-            return history?.items ?? []
-        }
+    private func items(config: AppConfig, input: WindowInput, targets: [WorktreeTarget]) -> [ReviewHistoryItem] {
+        let signature = reviewHistoryCacheSignature(
+            config: config, targets: targets, runningCommits: input.reviewing, queuedCommits: input.queued
+        )
         if let history, history.signature == signature {
             return history.items
         }
         guard let items = try? loadReviewHistory(
-            config: config, runningCommits: input.reviewing, queuedCommits: input.queued
+            config: config, targets: targets, runningCommits: input.reviewing, queuedCommits: input.queued
         ) else {
             return history?.items ?? []
         }
@@ -283,14 +286,15 @@ final class WindowStateBuilder: @unchecked Sendable {
     }
 
     private func reviews(
-        config: AppConfig, input: WindowInput, snapshot: ActivitySnapshot, agents: WindowAgents
+        config: AppConfig, input: WindowInput, snapshot: ActivitySnapshot, targets: [WorktreeTarget]
     ) -> [WindowReview] {
         let running = Dictionary(snapshot.running.map { ($0.sha, $0) }, uniquingKeysWith: { first, _ in first })
         let problems = Dictionary(
             snapshot.problems.compactMap { problem in problem.sha.map { ($0, problem) } }, uniquingKeysWith: { first, _ in first }
         )
         let iso = ISO8601DateFormatter()
-        return items(config: config, input: input).map { item in
+        let baseline = (try? loadState(config: config))?.ignoreCommitsBefore.flatMap(reviewDate) ?? .distantPast
+        return items(config: config, input: input, targets: targets).map { item in
             var review = WindowReview(
                 key: item.ledgerKey, short: item.shortSha, subject: item.subject, at: item.date,
                 branch: item.worktreeBranch.flatMap { $0.isEmpty ? nil : $0 } ?? item.worktreeID, state: .done
@@ -305,7 +309,10 @@ final class WindowStateBuilder: @unchecked Sendable {
             case .queued:
                 review.state = .waiting
             case .pending:
-                review.state = input.waiting.contains(item.sha) ? .waiting : .missed
+                // A commit made since the last check is not on the watcher's list yet, but it will be.
+                let isWanted = input.waiting.contains(item.sha)
+                    || input.isWatching && (reviewDate(item.date).map { $0 >= baseline } ?? false)
+                review.state = isWanted ? .waiting : .missed
                 review.reason = input.isWatching
                     ? "It was already there when AI Reviewer started watching this branch."
                     : "Reviews are paused, so it has not been looked at."
@@ -465,6 +472,7 @@ final class WindowStateBuilder: @unchecked Sendable {
                 shown.checked = true
                 shown.installed = health.installed
                 shown.ready = health.ready
+                shown.hasSavedKey = health.hasSavedKey
                 shown.sentence = health.installed ? health.signInSummary : "Not installed on this Mac"
                 shown.version = health.installedVersion.map(displayVersion)
                 shown.newer = health.updateAvailable ? health.latestVersion.map(displayVersion) : nil
@@ -499,7 +507,8 @@ final class WindowStateBuilder: @unchecked Sendable {
     }
 
     private func status(
-        config: AppConfig, input: WindowInput, snapshot: ActivitySnapshot, hasProject: Bool, providers: [WindowProvider]
+        config: AppConfig, input: WindowInput, snapshot: ActivitySnapshot, targets: [WorktreeTarget], hasProject: Bool,
+        providers: [WindowProvider]
     ) -> WindowStatus {
         var status = WindowStatus()
         status.needsProject = !hasProject
@@ -513,7 +522,7 @@ final class WindowStateBuilder: @unchecked Sendable {
         status.folder = repoURL(config: config).path
         status.lastReview = past.last
         status.today = past.dates.prefix { iso.date(from: $0).map(Calendar.current.isDateInToday) ?? false }.count
-        status.worktrees = ((try? configuredWorktreeTargets(config: config)) ?? []).map { target in
+        status.worktrees = targets.map { target in
             let branch = target.branch.flatMap { $0.isEmpty ? nil : $0 }
             return WindowStatus.Worktree(
                 name: branch ?? URL(fileURLWithPath: target.path).lastPathComponent,
@@ -523,7 +532,7 @@ final class WindowStateBuilder: @unchecked Sendable {
         if let latest = snapshot.problems.filter({ $0.severity != .transient }).max(by: { $0.date < $1.date }) {
             status.lastProblem = WindowStatus.Past(
                 text: plainProblem(latest.kind, engine: latest.engine, message: latest.message),
-                at: iso.string(from: latest.date), over: !latest.needsAction || latest.severity != .blocking
+                at: iso.string(from: latest.date), over: latest.resolved || snapshot.lastSuccess.map { $0 > latest.date } ?? false
             )
         }
         status.unfinished = snapshot.problems.filter { $0.needsAction && $0.severity != .blocking }.count

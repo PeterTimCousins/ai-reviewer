@@ -88,28 +88,29 @@ func reportFindings(_ report: String) -> [ReviewFindingLine] {
     return mergingRepeatedFindings(raised).map { ReviewFindingLine($0.line) }
 }
 
-/// Reports already read, by path. A report never changes once written.
+/// Reports already read, by path, until the file is changed or gone.
 final class ReportCache: @unchecked Sendable {
     static let shared = ReportCache()
     private let lock = NSLock()
-    private var reports: [String: [ReviewFindingLine]] = [:]
+    private var reports: [String: (stamp: String, findings: [ReviewFindingLine])] = [:]
 
     func findings(at path: String?) -> [ReviewFindingLine]? {
         guard let path else {
             return nil
         }
+        let stamp = fileStamp(URL(fileURLWithPath: path))
         lock.lock()
         let known = reports[path]
         lock.unlock()
-        if let known {
-            return known
+        if let known, known.stamp == stamp {
+            return known.findings
         }
         guard let text = readTextFileIfPresent(path: path) else {
             return nil
         }
         let findings = reportFindings(text)
         lock.lock()
-        reports[path] = findings
+        reports[path] = (stamp, findings)
         lock.unlock()
         return findings
     }
@@ -182,10 +183,9 @@ final class DoneFindings: @unchecked Sendable {
     }
 }
 
+/// Hundreds of these are read for every refresh, and this is far quicker than a formatter.
 func reviewDate(_ isoDate: String) -> Date? {
-    let withFraction = ISO8601DateFormatter()
-    withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    return ISO8601DateFormatter().date(from: isoDate) ?? withFraction.date(from: isoDate)
+    (try? Date(isoDate, strategy: .iso8601)) ?? (try? Date(isoDate, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)))
 }
 
 /// Opens a finding's file at its line in a code editor, or shows it in Finder. The path was written by a model, so

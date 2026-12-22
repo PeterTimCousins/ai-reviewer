@@ -12,6 +12,7 @@ struct ProviderHealth: Sendable {
     /// Where the command is found before links are followed, such as `~/.local/bin/codex`.
     var commandPath: String?
     var installedVersion: String?
+    var hasSavedKey = false
     var latestVersion: String?
     var signedIn = false
     var signInSummary = ""
@@ -308,6 +309,7 @@ func inspectProvider(_ provider: AIProvider, config: AppConfig) -> ProviderHealt
             health.signInSummary = "Not signed in"
         }
     }
+    health.hasSavedKey = windowProviderKeys(provider).contains { ((try? storedSecret($0)) ?? nil) != nil }
     return health
 }
 
@@ -329,7 +331,7 @@ let codexSignedOutMessage = "Codex is not authenticated with a ChatGPT plan. Run
 
 /// Opens Terminal and runs one command there, so sign-in pages, prompts and progress stay visible.
 @MainActor
-func runInTerminal(_ command: String, title: String) throws {
+func runInTerminal(_ command: String, title: String) async throws {
     let scriptURL = FileManager.default.temporaryDirectory
         .appendingPathComponent("ai-reviewer-\(UUID().uuidString).command")
     let script = """
@@ -349,7 +351,11 @@ func runInTerminal(_ command: String, title: String) throws {
         contents: Data(script.utf8),
         attributes: [.posixPermissions: 0o700]
     )
-    guard NSWorkspace.shared.open(scriptURL) else {
+    // Terminal by name: on a developer's Mac these files may well open in a code editor.
+    let terminal = URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app")
+    do {
+        _ = try await NSWorkspace.shared.open([scriptURL], withApplicationAt: terminal, configuration: NSWorkspace.OpenConfiguration())
+    } catch {
         try? FileManager.default.removeItem(at: scriptURL)
         throw AIReviewerError.commandFailed("Terminal could not be opened. Run this yourself: \(command)")
     }

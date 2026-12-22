@@ -432,6 +432,24 @@ private struct WatcherLogEntry {
     var recovered = false
 }
 
+private final class WatcherLogCache: @unchecked Sendable {
+    static let shared = WatcherLogCache()
+    private let lock = NSLock()
+    private var known: (stamp: String, entries: [WatcherLogEntry])?
+
+    func entries(_ read: () -> [WatcherLogEntry]) -> [WatcherLogEntry] {
+        lock.lock()
+        defer { lock.unlock() }
+        let stamp = fileStamp(watcherLogURL())
+        if let known, known.stamp == stamp {
+            return known.entries
+        }
+        let entries = read()
+        known = (stamp, entries)
+        return entries
+    }
+}
+
 /// The parts of the watcher's status log the ledger cannot tell us: starts, stops, and errors
 /// that were not about one commit.
 private func watcherLogEntries(iso: ISO8601DateFormatter) -> [WatcherLogEntry] {
@@ -489,7 +507,7 @@ private func watcherLogEntries(iso: ISO8601DateFormatter) -> [WatcherLogEntry] {
 // MARK: Snapshot
 
 /// Touches Git and the disk, so call it off the main thread.
-func buildActivitySnapshot(config: AppConfig) -> ActivitySnapshot {
+func buildActivitySnapshot(config: AppConfig, targets listed: Result<[WorktreeTarget], Error>? = nil) -> ActivitySnapshot {
     var snapshot = ActivitySnapshot()
     let repoPath = repoURL(config: config).path
     snapshot.repoName = URL(fileURLWithPath: repoPath).lastPathComponent
@@ -497,7 +515,7 @@ func buildActivitySnapshot(config: AppConfig) -> ActivitySnapshot {
     let now = Date()
 
     do {
-        let targets = try configuredWorktreeTargets(config: config)
+        let targets = try listed?.get() ?? configuredWorktreeTargets(config: config)
         snapshot.worktreeNames = targets.map { target in
             if let branch = target.branch, !branch.isEmpty {
                 return branch
@@ -569,6 +587,9 @@ func buildActivitySnapshot(config: AppConfig) -> ActivitySnapshot {
             diagnosis.severity = .attention
             diagnosis.advice = "This was on \(providerDisplayName(failedOn)), which is no longer the review engine. "
                 + "`reviews rerun \(failure.sha.prefix(12))` reviews it on \(providerDisplayName(engine))."
+        } else if diagnosis.severity == .blocking, EnginePauses.shared.wasFixed(failedOn, since: date) {
+            diagnosis.severity = .attention
+            diagnosis.advice = "\(providerDisplayName(failedOn)) has been put right since."
         } else if diagnosis.severity == .blocking, let workedSince, workedSince > date {
             // Reviews have worked since, so the cause is gone; only this commit is left unreviewed.
             diagnosis.severity = .attention
@@ -577,7 +598,7 @@ func buildActivitySnapshot(config: AppConfig) -> ActivitySnapshot {
         }
         var retryAt: Date?
         if let record = failure.failure {
-            switch retryDecision(record, retryAfterSeconds: config.failedReviewRetrySeconds, now: now) {
+            switch retryDecision(record, retryAfterSeconds: config.failedReviewRetrySeconds, inUse: inUse, now: now) {
             case .at(let due) where due <= now:
                 diagnosis.advice += " The watcher tries it again at its next check."
             case .at(let due):
@@ -601,7 +622,7 @@ func buildActivitySnapshot(config: AppConfig) -> ActivitySnapshot {
         ))
     }
 
-    let logEntries = watcherLogEntries(iso: iso)
+    let logEntries = WatcherLogCache.shared.entries { watcherLogEntries(iso: iso) }
     var grouped: [String: ActivityProblem] = [:]
     for entry in logEntries where entry.kind == .problem && entry.date >= windowStart && !dismissed(entry.date) {
         let firstLine = entry.message.components(separatedBy: "\n").first ?? entry.message
@@ -636,7 +657,8 @@ func buildActivitySnapshot(config: AppConfig) -> ActivitySnapshot {
         if problem.resolved {
             problem.advice = "Nothing to do now. Checking has worked again since."
         }
-        if problem.severity != .transient, let lastSuccess, lastSuccess > problem.date {
+        // To the second, so a retry that worked at once has the same time. A failure after it is in the ledger itself.
+        if problem.severity != .transient, let lastSuccess, lastSuccess >= problem.date {
             problem.resolved = true
             problem.advice = "Nothing to do now. Reviews have succeeded since this last happened."
         }

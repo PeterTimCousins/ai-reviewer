@@ -14,6 +14,7 @@ final class EnginePauses: @unchecked Sendable {
 
     private let lock = NSLock()
     private var pauses: [AIProvider: Pause] = [:]
+    private var fixes: [AIProvider: Date] = [:]
 
     /// The pause that holds reviews up, if any engine they need is paused. The one that ends last counts.
     func current(_ engines: Set<AIProvider>, now: Date = Date()) -> Pause? {
@@ -38,6 +39,20 @@ final class EnginePauses: @unchecked Sendable {
             reason: "\(providerDisplayName(provider)): \(reason)"
         )
         lock.unlock()
+    }
+
+    /// Somebody signed in or changed a key: what waited for that is tried again at once.
+    func noteFixed(_ provider: AIProvider) {
+        lock.lock()
+        pauses[provider] = nil
+        fixes[provider] = Date()
+        lock.unlock()
+    }
+
+    func wasFixed(_ provider: AIProvider, since failure: Date) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return fixes[provider].map { $0 > failure } ?? false
     }
 
     func clear(_ provider: AIProvider? = nil) {

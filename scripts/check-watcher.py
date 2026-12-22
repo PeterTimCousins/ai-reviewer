@@ -207,6 +207,23 @@ def usage_limit(home):
     s.until("health to recover", lambda: s.activity()["health"] == "ok", 5)
 
 
+def moved_to_another_engine(home):
+    """What the engine that stopped left behind is reviewed on the new one at once, not after the usual wait."""
+    s = Setup(home, retryFailedAfterSeconds=600)
+    cursor = s.home / ".local/bin/agent"
+    cursor.write_text("#!/bin/bash\necho NO_ISSUES\n")
+    cursor.chmod(0o755)
+    s.environment["CURSOR_API_KEY"] = "pretend"
+    s.mode("limit")
+    sha = s.commit("0")
+    s.start()
+    s.failed(sha)
+    config = json.loads(s.config_path.read_text())
+    s.config_path.write_text(json.dumps({**config, "aiProvider": "cursor"}))
+    s.reviewed(sha, 12)
+    assert s.activity()["health"] == "ok", s.activity()
+
+
 def agents_on_two_engines(home):
     """One agent runs on another engine. When that one fails, the rest is kept, and it is the one that is named."""
     s = Setup(home, retryFailedAfterSeconds=6, instructionSet={
@@ -486,7 +503,7 @@ def damaged_worktree(home):
 scenarios = [
     waiting_commit_whose_branch_moves, result_that_cannot_be_saved, outage_with_docs_commits, what_the_model_says,
     interrupted_command, helper_that_will_not_stop, renamed_branch, damaged_worktree,
-    incomplete_review, unusable_answer, engine_quits_early, engine_hangs, usage_limit, agents_on_two_engines, shared_commit,
+    incomplete_review, unusable_answer, engine_quits_early, engine_hangs, usage_limit, moved_to_another_engine, agents_on_two_engines, shared_commit,
     stopped_midway, removed_worktree, commits_during_a_review, quiet_when_idle,
 ]
 if len(sys.argv) > 2:

@@ -60,6 +60,7 @@ const provider = (id) => data.providers.find((p) => p.id === id)
 const providerName = (id) => provider(id)?.name ?? 'The provider'
 const EFFORTS = { none: 'None', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' }
 const effortName = (effort) => EFFORTS[effort] ?? effort
+const modelName = (m) => m.model ?? 'the usual model'
 
 // ---------- Talking to the app
 
@@ -170,6 +171,8 @@ const shownReviews = () => {
   return sorted().filter(TABS[ui.tab][1]).filter((r) => !search || `${r.subject} ${r.branch} ${r.short}`.toLowerCase().includes(search))
 }
 
+const counted = (n) => n ? `<span>${n}</span>` : ''
+
 function reviewsPage() {
   if (data.status?.needsProject) {
     return `<div class="head" data-drag><h1>Reviews</h1></div><div class="body"><div class="card list"><div class="blank"><h2>Choose the project to review</h2>
@@ -182,7 +185,7 @@ function reviewsPage() {
     <label class="find">${icon('search')}<input id="search" type="search" placeholder="Search" aria-label="Search reviews" value="${esc(ui.search)}"></label></div>
     ${strip()}
     <div class="body ${chosen ? 'split' : ''}"><div class="card list" data-key="list">
-      <div class="tabs" role="tablist">${Object.entries(TABS).map(([id, [name, test]]) => `<button class="tab ${ui.tab === id ? 'on' : ''}" role="tab" aria-selected="${ui.tab === id}" data-a="tab:${id}">${name}<span>${(data.reviews ?? []).filter(test).length}</span></button>`).join('')}</div>
+      <div class="tabs" role="tablist">${Object.entries(TABS).map(([id, [name, test]]) => `<button class="tab ${ui.tab === id ? 'on' : ''}" role="tab" aria-selected="${ui.tab === id}" data-a="tab:${id}">${name}${counted((data.reviews ?? []).filter(test).length)}</button>`).join('')}</div>
       ${listNote(rows)}
       <div class="scroll" data-list>${data.reviews === null ? blank('Reading the reviews', '') : rows.length ? reviewRows(rows) : emptyList()}</div>
     </div>${chosen ? reviewPane(chosen, rows) : ''}</div>`
@@ -241,12 +244,12 @@ function reviewPane(review, rows) {
   }).join('')
   const left = findings.some((f) => !f.done && (!ui.agent || raisedBy(f).includes(ui.agent)))
   return `<section class="card one" data-key="one ${esc(review.key)}" aria-label="${esc(review.subject)}"><header>
-    <div class="bar"><h2>${esc(review.subject)}</h2>
+    <div class="bar"><button class="btn ghost icon back" data-a="open:" title="Back to the list" aria-label="Back to the list">${icon('arrow-left')}</button><h2>${esc(review.subject)}</h2>
       <button class="btn ghost icon" data-a="step:${index - 1}" ${index < 1 ? 'disabled' : ''} title="Newer review" aria-label="Newer review">${icon('chevron-up')}</button>
       <button class="btn ghost icon" data-a="step:${index + 1}" ${index < 0 || index >= rows.length - 1 ? 'disabled' : ''} title="Older review" aria-label="Older review">${icon('chevron-down')}</button>
       ${review.state === 'done' ? `<button class="btn ghost icon" data-a="pop:review" title="More" aria-label="More for this review" aria-haspopup="menu">${icon('ellipsis')}</button>` : ''}
-      <button class="btn ghost icon" data-a="open:" title="Close" aria-label="Close the review">${icon('x')}</button></div>
-    <div class="facts"><span class="cut" title="${esc(review.branch)}">${icon('git-branch')}<span class="cut">${esc(review.branch)}</span></span><span>${icon('clock')}${when(review.at)}</span>
+      <button class="btn ghost icon close" data-a="open:" title="Close" aria-label="Close the review">${icon('x')}</button></div>
+    <div class="facts"><span class="cut" title="${esc(review.branch)}">${icon('git-branch')}<span class="cut">${esc(review.branch)}</span></span><span>${icon('clock')}${when(review.at)}</span><span class="sha" title="The commit">${esc(review.short)}</span>
       ${left ? `<button class="btn main" data-a="copy">${icon('copy')}Copy findings</button>` : ''}</div>
     ${chips ? `<div class="who">${chips}</div>` : ''}
     ${review.state === 'running' && review.agents.length ? `<div class="prog"><i style="width:${Math.round(finished(review) / review.agents.length * 100)}%"></i></div>` : ''}
@@ -278,9 +281,9 @@ function reviewBody(review, all, findings) {
   if (all === null) return blank('The report is no longer on this Mac', 'Reviewing the commit again makes a new one.', again('Review again'))
   const shown = findings.filter((f) => !ui.agent || raisedBy(f).includes(ui.agent))
   const must = shown.filter(isMust), check = shown.filter((f) => isSerious(f) && !isMust(f)), minor = shown.filter((f) => !isSerious(f))
-  const part = (title, list, body) => list.length ? `<h3 class="sec">${title}<span>${list.length}</span></h3>${body}` : ''
+  const part = (title, list, body, tone) => list.length ? `<h3 class="sec">${tone ? `<i class="st ${tone}">${icon('circle-alert')}</i>` : ''}${title}<span>${list.length}</span></h3>${body}` : ''
   if (!shown.length) return blank('Nothing found', review.agents.length ? `${count(review.agents.length, 'agent')} read this commit and raised nothing.` : 'The agents read this commit and raised nothing.')
-  return part('Must fix', must, must.map(bigFinding).join('')) + part('Worth checking', check, check.map(bigFinding).join(''))
+  return part('Must fix', must, must.map(bigFinding).join(''), 'bad') + part('Worth checking', check, check.map(bigFinding).join(''), 'warn')
     + part('Minor', minor, `<div class="min">${minor.map(smallFinding).join('')}</div>`)
 }
 
@@ -326,13 +329,13 @@ function agentsPage() {
   return `<div class="head" data-drag><h1>Agents</h1><div class="grow"></div><button class="btn main" data-a="pop:add" aria-haspopup="menu">${icon('plus')}Add agent</button></div>
     ${strip()}<div class="page" data-key="agents">
     <div class="card">
-      ${standard ? `<div class="model"><span class="big">${mark(standard.provider)}</span><div class="x"><h2>${some ? 'Most agents use' : 'Every agent uses'} ${esc(standard.model)}</h2><div class="quiet">${esc(modelWords(standard))}</div></div><button class="btn" data-a="pop:standard" aria-haspopup="dialog">Change model</button></div>` : ''}
+      ${standard ? `<div class="model"><span class="big">${mark(standard.provider)}</span><div class="x"><h2>${some ? 'Most agents use' : 'Every agent uses'} ${esc(modelName(standard))}</h2><div class="quiet">${esc(modelWords(standard))}</div></div><button class="btn" data-a="pop:standard" aria-haspopup="dialog">Change model</button></div>` : ''}
       <div class="model pair"><span class="big">${icon('file-text')}</span><div class="x"><h2>What every agent is told</h2><div class="quiet cut">${esc(shared)}</div></div><button class="btn" data-a="editShared">Edit</button></div>
     </div>
     <div class="card at">${agents.map((a) => `<div class="r ${a.on ? '' : 'isoff'}" data-key="${esc(a.id)}" data-a="edit:${esc(a.id)}">${tile(a.id)}
       <button class="name" data-a="edit:${esc(a.id)}" title="Edit ${esc(a.title)}"><b class="cut">${esc(a.title)}</b><span class="quiet cut">${esc(a.instructions)}</span></button>
       <span class="quiet runs cut">${runsWhen(a)}</span>
-      <button class="mod" data-a="pop:agent-${esc(a.id)}" aria-haspopup="dialog" title="Change the model for ${esc(a.title)}">${mark(a.model.provider)}<span class="cut">${esc(a.model.model)}</span>${icon('chevron-down', 'c')}</button>
+      <button class="mod" data-a="pop:agent-${esc(a.id)}" aria-haspopup="dialog" title="Change the model for ${esc(a.title)}">${mark(a.model.provider)}<span class="cut">${esc(modelName(a.model))}${a.model.effort && a.model.effort !== standard?.effort ? `, ${effortName(a.model.effort).toLowerCase()}` : ''}</span>${icon('chevron-down', 'c')}</button>
       ${toggle(`switchAgent:${a.id}`, a.on, `Run ${a.title}`)}</div>`).join('') || blank('No agents', 'Add one, or bring back one you removed.')}</div></div>`
 }
 
@@ -359,7 +362,7 @@ function editorPanel() {
     <div class="fld"><label for="name">Name</label><input id="name" class="in-t" maxlength="60" value="${esc(d.title)}" placeholder="For example, Tests"></div>
     <div class="fld tall"><label for="looksFor">What should it look for?</label><textarea id="looksFor" class="in-t" placeholder="Describe the problems it should find, in your own words.">${esc(d.instructions)}</textarea></div>
     <div class="fld"><div class="lb">Which model does it use?</div>${segments([['', 'Same as the others'], ['own', 'Its own']], own ? 'own' : '', 'draftModel')}
-      ${own ? `<button class="pick" data-a="pop:draft" aria-haspopup="dialog">${mark(own.provider)}<span class="cut">${esc(own.model)}${own.effort ? `, ${effortName(own.effort).toLowerCase()} effort` : ''}</span>${icon('chevron-down')}</button>` : ''}</div>
+      ${own ? `<button class="pick" data-a="pop:draft" aria-haspopup="dialog">${mark(own.provider)}<span class="cut">${esc(modelName(own))}${own.effort ? `, ${effortName(own.effort).toLowerCase()} effort` : ''}</span>${icon('chevron-down')}</button>` : ''}</div>
     <div class="fld"><div class="lb">When does it run?</div>${segments([['always', 'Every commit'], ['folders', 'When certain folders change']], d.everyCommit ? 'always' : 'folders', 'draftWhen')}
       ${d.everyCommit ? '' : `${d.hasOtherRules && !d.changingWhen ? '<p class="quiet hint">It also runs for certain file names. Changing the folders replaces that.</p>' : ''}<div class="folders">${folders.map((f) => `<span data-key="${esc(f)}">${icon('folder')}<span class="cut">${esc(f.replace(/\/$/, ''))}</span><button data-a="dropFolder:${esc(f)}" title="Remove" aria-label="Remove ${esc(f)}">${icon('x')}</button></span>`).join('')}
         ${d.folders.length > 6 ? `<button class="btn ghost small" data-a="x:folders">${ui.expanded.has('folders') ? 'Show fewer' : `${d.folders.length - 6} more`}</button>` : ''}<button class="btn small" data-a="addFolder">${icon('plus')}Add folder</button></div>`}</div>`,
@@ -433,7 +436,7 @@ function connectForm(p) {
   const steps = key === 'claudeOAuthToken'
     ? `<li><span>Get a token from Claude. Terminal opens and asks you to sign in with your plan.</span><button class="btn" data-a="terminal:signIn:claude">Open Terminal</button></li><li><span>Paste the token it shows you here.</span></li>`
     : key === 'openRouterAPIKey' ? `<li><span>Create a key on the OpenRouter website.</span><button class="btn" data-a="openKeyPage">Open the page</button></li><li><span>Paste it here.</span></li>` : ''
-  return `<div class="connect">${steps ? `<ol>${steps}</ol>` : ''}<div class="line"><input id="key" class="in-t" type="password" autocomplete="off" spellcheck="false" placeholder="${KEYS[key]}" aria-label="${KEYS[key]}">
+  return `<div class="connect" data-key="${key}">${steps ? `<ol>${steps}</ol>` : ''}<div class="line"><input id="key" class="in-t" type="password" autocomplete="off" spellcheck="false" placeholder="${KEYS[key]}" aria-label="${KEYS[key]}">
     <button class="btn" data-a="cancelKey">Cancel</button><button class="btn main" data-a="saveKey" ${ui.busy.has('key') ? 'disabled' : ''}>Save</button></div><p class="quiet">Kept in your Mac’s keychain, never in a file.</p></div>`
 }
 
@@ -485,7 +488,7 @@ function popover() {
     return box('menu', 'menu', `${p.version ? `<p>Version ${esc(p.version)}${p.newer ? `, ${esc(p.newer)} is ready` : ''}</p>` : ''}
       ${p.installed && p.id !== 'openrouter' ? menuItem(`signIn:${p.id}`, 'refresh-cw', p.ready ? 'Sign in again' : 'Sign in') : ''}
       ${keys.map((k) => menuItem(`useKey:${p.id}:${k}`, 'key-round', p.id === 'openrouter' ? 'Change the key' : 'Use a key instead')).join('')}
-      ${p.keys.length && p.ready ? menuItem(`dropKey:${p.id}`, 'trash-2', 'Remove what is saved') : ''}${menuItem('checkProviders', 'search', 'Check again')}`)
+      ${p.hasSavedKey ? menuItem(`dropKey:${p.id}`, 'trash-2', 'Remove what is saved') : ''}${menuItem('checkProviders', 'search', 'Check again')}`)
   }
   return modelPicker(box)
 }
@@ -496,7 +499,8 @@ function modelPicker(box) {
   const shown = provider(ui.pop.provider ?? chosen.provider) ?? data.providers[0]
   if (!shown) return ''
   const usable = !shown.checked || shown.ready
-  const efforts = provider(chosen.provider)?.models.find((m) => m.id === chosen.model)?.efforts ?? []
+  // An effort belongs to the chosen model, so it is only there while that model's provider is shown.
+  const efforts = shown.id === chosen.provider ? shown.models.find((m) => m.id === chosen.model)?.efforts ?? [] : []
   const long = shown.models.length > 12
   const filter = (ui.pop.filter ?? '').toLowerCase()
   return box('mp', 'dialog', `<div class="pv">${data.providers.map((p) => `<button class="${p.id === shown.id ? 'on' : ''} ${p.checked && !p.ready ? 'no' : ''}" data-a="showProvider:${p.id}" title="${esc(p.name)}" aria-label="${esc(p.name)}" aria-pressed="${p.id === shown.id}">${mark(p.id)}</button>`).join('')}</div>
@@ -782,7 +786,8 @@ root.addEventListener('click', (event) => {
   const button = event.target.closest('[data-a]')
   const inside = event.target.closest('.pop')
   const action = button?.dataset.a ?? ''
-  if (ui.pop && !inside && !action.startsWith('pop:')) { ui.pop = null; if (!button || button.classList.contains('scrim')) return draw() }
+  // A click beside a menu closes the menu, and does nothing to what is under it.
+  if (ui.pop && !inside && !action.startsWith('pop:')) { ui.pop = null; return draw() }
   if (!button || button.disabled) return undefined
   // WebKit leaves the focus where it was when a button is clicked, and the arrow keys need to start from it.
   if (!button.classList.contains('scrim')) button.focus({ focusVisible: false })

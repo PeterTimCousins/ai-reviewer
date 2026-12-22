@@ -631,6 +631,7 @@ default), and each further failure doubles the wait. After five attempts or
 seven days a commit is left for you to rerun. When a usage limit is reached, the
 engine is signed out, or its tool is missing, the other commits wait instead of
 failing one by one, with a new try at least every 15 minutes until it works.
+Signing in, saving a key or moving to another provider starts them again at once.
 
 Quitting stops the engines that are running. A review cut short by that, or by a
 crash, is not a failure and starts again at the next launch.

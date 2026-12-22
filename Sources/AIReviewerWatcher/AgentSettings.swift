@@ -79,6 +79,10 @@ extension AppConfig {
     /// Gives one agent a model of its own, or with nil the same one as the others.
     mutating func setModel(_ choice: ModelChoice?, forAgent id: String) {
         let engine = (choice?.provider ?? resolvedAIProvider).rawValue
+        if let before = instructionSet?.agents?[id]?.provider, before != engine {
+            instructionSet?.engineModels?[before]?.agents?[id] = nil
+            instructionSet?.engineModels?[before]?.agentReasoningEfforts?[id] = nil
+        }
         editAgent(id) { agent in
             agent.provider = choice?.provider.rawValue
             agent.model = nil
@@ -165,10 +169,11 @@ extension AppConfig {
         if resolvedAIProvider == old {
             aiProvider = new.rawValue
         }
-        // Without an engine of its own an agent goes to the shared one, which may be a third.
-        let choice = resolvedAIProvider == new ? nil : ModelChoice(provider: new, model: nil, effort: nil)
+        // Without an engine of its own an agent goes to the shared one, which may be a third. The models chosen on the
+        // old one are kept for when everything moves back.
+        let own = resolvedAIProvider == new ? nil : new.rawValue
         for agent in moving {
-            setModel(choice, forAgent: agent.id)
+            editAgent(agent.id) { $0.provider = own }
         }
     }
 

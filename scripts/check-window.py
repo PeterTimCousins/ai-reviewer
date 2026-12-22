@@ -47,8 +47,8 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-window-") as temporary:
     repo = home / "repo"
     repo.mkdir()
 
-    def git(*arguments, date=None):
-        dates = dict(GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date) if date else {}
+    def git(*arguments, date=None, written=None):
+        dates = dict(GIT_AUTHOR_DATE=written or date, GIT_COMMITTER_DATE=date) if date else {}
         return subprocess.run(
             ["git", "-C", str(repo), "-c", "user.name=check", "-c", "user.email=check@example.com", *arguments],
             check=True, capture_output=True, text=True, env=dict(environment, **dates),
@@ -61,7 +61,10 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-window-") as temporary:
         ago = timedelta(days=5) if index == 0 else timedelta(minutes=10 * (len(subjects) - index))
         (repo / "file.txt").write_text(subject)
         git("add", ".")
-        git("commit", "-q", "-m", subject, date=stamp(ago))
+        # One was written days ago and rebased since, and one was made in another time zone. When it was committed counts.
+        elsewhere = (now - ago).astimezone(timezone(timedelta(hours=-9))).isoformat(timespec="seconds")
+        git("commit", "-q", "-m", subject, date=elsewhere if subject == "Clean commit" else stamp(ago),
+            written=stamp(timedelta(days=9)) if subject == "Newest commit" else None)
         shas[subject] = git("rev-parse", "HEAD")
 
     support = home / "Library/Application Support/com.ai-reviewer"
@@ -120,13 +123,13 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-window-") as temporary:
     def saved():
         return json.loads(path.read_text())
 
-    def run(name, script, appearances=("light",)):
+    def run(name, script, appearances=("light",), size=None):
         """Runs a script in the window. It lists what it found wrong in `wrong`."""
         file = home / "script.js"
         file.write_text(HELPERS + script + "\nreturn wrong.length ? wrong.join('\\n') : 'ok'")
         for look in appearances:
             result = subprocess.run(
-                [binary, "window-check", str(path), str(file), look], capture_output=True, text=True, env=environment, timeout=60, cwd=root
+                [binary, "window-check", str(path), str(file), look, *([size] if size else [])], capture_output=True, text=True, env=environment, timeout=60, cwd=root
             )
             assert result.returncode == 0 and result.stdout.strip() == "ok", f"{name} ({look})\n{result.stdout}{result.stderr}"
 
@@ -152,8 +155,10 @@ check('result', results['Newest commit'] === '1 to fix, 1 to check', results);
 check('clean', results['Clean commit'] === 'Nothing found', results);
 check('old ones are not asked about', results['Old commit'] === '1 finding', results);
 check('failed', results['Failed commit'] === 'Did not finish' && results['Skipped commit'] === 'Skipped', results);
-check('tabs', all('.tab span').map((t) => t.innerText).join() === '6,2,0,2', all('.tab').map((t) => t.innerText));
+check('tabs', all('.tab').map((t) => t.innerText).join() === 'All6,To check2,In progress,Not reviewed2', all('.tab').map((t) => t.innerText));
 check('problem', text('.strip b') === 'Claude has reached its limit, so new commits are not being reviewed.' && text('.strip').includes('It resets on Dec 23 at 4am'), text('.strip'));
+check('days', all('.day').length === (new Set(data.reviews.map((r) => dayName(r.at)))).size, all('.day').map((d) => d.innerText));
+check('nothing has worked since', data.status.lastProblem.over === false, data.status.lastProblem);
 check('rail', text('.watch').includes('Reviews have stopped') && text('.watch').includes('Last review'), text('.watch'));
 
 await click('.row');
@@ -161,7 +166,7 @@ await until(() => all('.f').length === 2, 'two findings');
 check('headline', text('.f h4') === 'Refunds are paid twice.', text('.f h4'));
 check('code is marked', $('.f code')?.innerText === 'pays');
 check('fix', text('.f .txt').includes('keep the payment key'), text('.f .txt'));
-check('parts', all('.sec').map((s) => s.innerText).join() === 'Must fix1,Worth checking1,Minor1', all('.sec').map((s) => s.innerText));
+check('parts', all('.sec').map((s) => s.textContent).join() === 'Must fix1,Worth checking1,Minor1', all('.sec').map((s) => s.innerText));
 check('several agents', /Found by Security and Authorization and \\w+/.test(all('.f')[1].innerText), all('.f')[1].innerText);
 await click('.chip[aria-pressed]');
 await until(() => all('.f').length === 1, 'one agent to be shown');
@@ -188,14 +193,6 @@ document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: tr
 await until(() => !ui.open, 'Escape to close it');
 await act('clearSearch');
 
-// In a small window the review covers the list, so searching goes back to the list.
-await click('.row');
-document.head.insertAdjacentHTML('beforeend', '<style id="small">.split .list { display: none }</style>');
-await type('#search', 'clean');
-check('search in a small window', !ui.open && all('.row').length === 1 && all('.row')[0].offsetParent && document.activeElement.id === 'search', all('.row').length);
-$('#small').remove();
-await act('clearSearch');
-
 await click('To check');
 await click('Mark all as done');
 await until(() => text('.list').includes('Nothing left to check'), 'everything to be done');
@@ -203,6 +200,26 @@ await click('Undo', '.toast');
 await until(() => all('.row').length === 2, 'the undo');
 """)
     assert path.read_text() == before, "looking around changed the settings"
+
+    # Every tab fits beside a review, however many there are, down to where the review takes the whole width.
+    for size in ("1290x820", "1121x700", "1120x700", "961x640"):
+        run(f"tabs at {size}", """
+const one = data.reviews[0], many = (state, n) => Array.from({ length: n }, (_, i) => ({ ...one, key: state + i, state, must: 0, look: 0 }));
+show({ reviews: [...many('done', 60).map((r) => ({ ...r, look: 1 })), ...many('waiting', 12), ...many('missed', 28)] });
+await act('open:done0');
+const tabs = $('.split .tabs'), last = all('.split .tab').at(-1).getBoundingClientRect();
+check('fits', tabs.scrollWidth <= tabs.clientWidth && last.right <= $('.list').getBoundingClientRect().right - 4 && text('.tab.on') === 'All' && all('.tab')[1].innerText === 'To check60', [tabs.scrollWidth, tabs.clientWidth, all('.tab').map((t) => t.innerText)]);
+""", size=size)
+    # In a small window the review covers the list, so there is a way back, and searching goes back by itself.
+    run("small window", """
+await click('.row');
+await until(() => $('.one') && !$('.list').offsetParent, 'the review to cover the list');
+await click('.back');
+await until(() => !ui.open && $('.list').offsetParent, 'the list');
+await click('.row');
+await type('#search', 'clean');
+check('search', !ui.open && all('.row').length === 1 && all('.row')[0].offsetParent && document.activeElement.id === 'search', all('.row').length);
+""", size="860x640")
 
     # A report that is gone is not a clean review.
     report = home / f"{shas['Clean commit'][:9]}.md"
@@ -305,6 +322,13 @@ check('no keys', !JSON.stringify(data).includes('access_token'));
 goTo('agents');
 await until(() => all('.at .r').length === data.agents.list.length && data.agents.list.length > 5, 'the agents');
 check('all the same', text('.model h2') === 'Every agent uses claude-opus-5-6', text('.model h2'));
+await click('[data-a="pop:standard"]');
+check('effort', text('.pop').includes('Effort'));
+await click('[aria-label="Codex"]', '.pop');
+await until(() => text('.pop h4') === 'Codex', 'the other provider');
+check('no effort for a model of another provider', !text('.pop').includes('Effort'), text('.pop'));
+await click('.at .r');
+check('a click beside it only closes it', !ui.pop && !ui.over);
 await click('[data-a="pop:agent-security"]');
 await click('[aria-label="Codex"]', '.pop');
 await click('[data-a^="model:codex:"]');
@@ -414,7 +438,8 @@ await click('[data-a="signIn:openrouter"]');
 await type('#key', 'sk-or-throwaway-for-the-check');
 await click('Save', '.connect');
 await until(() => data.providers.find((p) => p.id === 'openrouter').ready, 'the key to be saved');
-check('the key is nowhere in the window', !document.documentElement.outerHTML.includes('throwaway') && !JSON.stringify(data).includes('throwaway') && $('#key') === null);
+check('the key is nowhere in the window', !document.documentElement.outerHTML.includes('throwaway') && !JSON.stringify(data).includes('throwaway'));
+await until(() => !$('#key'), 'the form to close');
 await click('[data-a="pop:provider-openrouter"]');
 await click('Remove what is saved');
 await until(() => !data.providers.find((p) => p.id === 'openrouter').ready, 'the key to be removed');
@@ -424,6 +449,49 @@ await until(() => data.agents.standard.provider === 'codex', 'the other provider
 check('its own model', data.agents.standard.model === 'gpt-6.3-astra', data.agents.standard);
 """)
     assert saved()["aiProvider"] == "codex" and "throwaway" not in path.read_text()
+
+    # A provider can be left to choose the model itself. That is not a model name, and is never saved as one.
+    before = saved()
+    unpinned = saved()
+    unpinned["aiProvider"] = "codex"
+    unpinned.pop("codexModel", None)
+    unpinned["instructionSet"]["engineModels"].pop("codex")
+    path.write_text(json.dumps(unpinned))
+    run("no model chosen", """
+goTo('agents');
+check('in words', !data.agents.standard.model && text('.model h2') === 'Every agent uses the usual model', text('.model h2'));
+await click('[data-a="edit:security"].name');
+await click('Its own', '.side');
+await click('Save', '.side footer');
+await until(() => !ui.over, 'it to be saved');
+""")
+    assert "sual model" not in path.read_text() and "Default model" not in path.read_text(), path.read_text()
+    path.write_text(json.dumps(before))
+
+    # Somebody who signs in again is not told for another quarter of an hour that nobody is signed in.
+    stopped = saved()
+    stopped["aiProvider"] = "claude"
+    path.write_text(json.dumps(stopped))
+    run("signing in", """
+await until(() => data.status.problem?.provider === 'claude' && data.providers.every((p) => p.checked), 'the problem');
+check('nothing saved yet', !data.providers.find((p) => p.id === 'claude').hasSavedKey);
+goTo('providers');
+await click('[data-a="pop:provider-claude"]');
+check('nothing to remove', !text('.pop').includes('Remove'), text('.pop'));
+document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+await act('signIn:claude');
+await type('#key', 'throwaway-token');
+await act('useKey:claude:claudeAPIKey');
+check('the other key starts empty', $('#key').value === '', $('#key').value.length);
+await act('useKey:claude:claudeOAuthToken');
+await type('#key', 'throwaway-token');
+await click('Save', '.connect');
+await until(() => !data.status.problem, 'the problem to go');
+await click('[data-a="pop:provider-claude"]');
+await click('Remove what is saved');
+await until(() => !data.providers.find((p) => p.id === 'claude').hasSavedKey, 'it to be removed');
+""")
+    path.write_text(json.dumps(before))
 
     # Of three providers, the one that was asked for is the one that takes over.
     three = saved()
