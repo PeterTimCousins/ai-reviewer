@@ -397,7 +397,7 @@ function rail() {
   const status = data.status
   const toCheck = (data.reviews ?? []).filter(TABS.check[1]).length
   const busy = (data.reviews ?? []).filter((r) => r.state === 'running').length
-  const [tone, line] = !status ? ['off', 'Starting'] : status.needsProject ? ['off', 'Nothing to watch yet'] : status.problem?.stops ? ['bad', 'Reviews have stopped']
+  const [tone, line] = !status ? ['off', 'Starting'] : status.needsProject ? ['off', 'Nothing to watch yet'] : status.problem?.stops ? ['bad', status.problem.short]
     : !status.watching ? ['off', 'Paused'] : busy ? ['busy', `Reviewing ${count(busy, 'commit')}`] : status.unfinished ? ['warn', `${status.unfinished} did not finish`] : status.problem ? ['warn', status.problem.short] : ['live', `Watching ${status.project}`]
   const nav = (id, name, look, badge = '') => `<button class="nav ${ui.page === id && ui.over !== 'settings' ? 'on' : ''}" data-a="page:${id}" title="${name}" ${ui.page === id ? 'aria-current="page"' : ''}>${icon(look)}<span>${name}</span>${badge}</button>`
   return `<nav class="rail" data-drag aria-label="AI Reviewer"><div class="lights" data-drag></div>
@@ -412,7 +412,7 @@ function statusPanel() {
   const s = data.status
   if (!s) return ''
   const fact = (name, value, extra = '') => `<div class="kv"><span class="quiet">${name}</span><span ${extra}>${value}</span></div>`
-  const title = s.needsProject ? 'Nothing to watch yet' : s.problem?.stops ? 'Reviews have stopped' : !s.watching ? 'Reviews are paused' : s.unfinished ? `${count(s.unfinished, 'review')} did not finish` : s.problem ? s.problem.short : 'Everything is working'
+  const title = s.needsProject ? 'Nothing to watch yet' : s.problem?.stops ? s.problem.short : !s.watching ? 'Reviews are paused' : s.unfinished ? `${count(s.unfinished, 'review')} did not finish` : s.problem ? s.problem.short : 'Everything is working'
   return sidePanel(title, null, s.needsProject ? blank('Choose the project to review', '', '<button class="btn main" data-a="chooseProject">Choose a folder</button>') : `${strip()}
     <div>${fact('Project', esc(s.project))}${fact('Last checked for commits', lastChecked(), 'data-checked')}${fact('Last review finished', s.lastReview ? when(s.lastReview) : 'None yet')}${fact('Reviews today', s.today)}</div>
     ${!s.problem && s.unfinished ? `<div><p>Other commits are still being reviewed.</p><button class="btn below" data-a="fix:showFailed:">Show ${s.unfinished === 1 ? 'it' : 'them'}</button></div>` : ''}

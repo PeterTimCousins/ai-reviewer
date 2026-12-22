@@ -217,6 +217,8 @@ func plainProblem(_ kind: String, engine: AIProvider?, message: String) -> Strin
 struct WindowInput: Sendable {
     var configURL: URL
     var settingsProblem: String?
+    /// Why watching could not begin.
+    var startProblem: String?
     /// Why the watcher cannot find out what is new.
     var checkProblem: String?
     var isWatching = false
@@ -591,6 +593,12 @@ final class WindowStateBuilder: @unchecked Sendable {
             return WindowProblem(
                 title: "\(snapshot.repoName) could not be opened, so nothing is being reviewed.", detail: error, stops: true,
                 actions: [WindowAction(label: "Choose the folder", action: "chooseProject")]
+            )
+        }
+        if let error = input.startProblem {
+            return WindowProblem(
+                title: "Reviews could not start.", short: "Reviews could not start", detail: error, stops: true,
+                actions: [WindowAction(label: "Try again", action: "watch")]
             )
         }
         let blocking = snapshot.problems.first { $0.needsAction && $0.severity == .blocking }

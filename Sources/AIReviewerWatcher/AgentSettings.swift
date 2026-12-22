@@ -117,9 +117,9 @@ extension AppConfig {
     mutating func addAgent(title: String, instructions text: String) -> String {
         var id = sanitizedReportFilenameComponent(title.lowercased()).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
         id = id.isEmpty ? "agent" : String(id.prefix(40))
-        let taken = Set((instructionSet?.addedAgents ?? []).map(\.id))
-            .union((instructionSet?.agents ?? [:]).keys)
-            .union((try? loadReviewProfile(path: reviewProfilePath, config: self).agents.map(\.id)) ?? [])
+        // Reports name the category, so one that another agent has would give this agent its findings.
+        let others = (instructionSet?.addedAgents ?? []) + ((try? loadReviewProfile(path: reviewProfilePath, config: self))?.agents ?? [])
+        let taken = Set(others.flatMap { [$0.id, $0.category] }).union((instructionSet?.agents ?? [:]).keys)
         let base = id
         var number = 2
         while taken.contains(id) {

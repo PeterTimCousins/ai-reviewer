@@ -154,8 +154,11 @@ final class DoneFindings: @unchecked Sendable {
             saved = try JSONDecoder().decode(Saved.self, from: Data(contentsOf: url))
             keys = Set(saved.done)
         } catch {
-            // Starting again by itself would hide every open finding. So until somebody decides, all of them are open.
-            saved.since = ""
+            // Starting again by itself would hide every open finding. So until somebody decides, all of them are open,
+            // from the first day if that can still be made out.
+            let text = (try? Data(contentsOf: url)).map { String(decoding: $0, as: UTF8.self) } ?? ""
+            let first = text.range(of: #"(?<="since":")\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ(?=")"#, options: .regularExpression)
+            saved.since = first.map { String(text[$0]) } ?? ""
             unreadable = "\(url.path): \(describeDecodingError(error))"
         }
     }
@@ -176,12 +179,14 @@ final class DoneFindings: @unchecked Sendable {
             let stamp = ISO8601DateFormatter().string(from: now)
             let aside = url.appendingPathExtension("unreadable-\(stamp.filter(\.isNumber))")
             if unreadable != nil {
-                try FileManager.default.moveItem(at: url, to: aside)
+                try FileManager.default.copyItem(at: url, to: aside)
             }
-            saved = Saved(since: stamp, done: [])
+            // Only once it is written: if that fails, everything stays open and the window still says why.
+            let next = Saved(since: stamp, done: [])
+            try writeData(JSONEncoder().encode(next), to: url)
+            saved = next
             keys = []
             unreadable = nil
-            try writeData(JSONEncoder().encode(saved), to: url)
             return aside.lastPathComponent
         }
     }
@@ -202,7 +207,7 @@ final class DoneFindings: @unchecked Sendable {
     /// Whether a review still has something to check, however long ago it was.
     func isOpen(_ record: ReviewRecord) -> Bool {
         let since = since
-        guard !since.isEmpty, record.reviewedAt >= since,
+        guard record.reviewedAt >= since,
               let findings = reportPaths(record).lazy.compactMap({ ReportCache.shared.findings(at: $0) }).first else {
             return false
         }

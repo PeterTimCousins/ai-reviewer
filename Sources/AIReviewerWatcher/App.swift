@@ -62,7 +62,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var looking: Task<Void, Never>?
     private var asking: Task<Void, Never>?
     /// Providers whose sign-in, installation or update was started in Terminal.
-    private var inTerminal: Set<AIProvider> = []
+    /// What was opened in Terminal, with the sign-in there was before when that is what it was for.
+    private var inTerminal: [AIProvider: String] = [:]
 
     private var refreshTimer: Timer?
     private var isRefreshing = false
@@ -125,13 +126,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         useSettingsIfFixed()
         // Coming back from a sign-in or an update in Terminal: see what changed.
         let cameBack = inTerminal
-        inTerminal = []
+        inTerminal = cameBack.filter { !$0.value.isEmpty }
         guard ui.window.isVisible || !cameBack.isEmpty else {
             return
         }
         Task {
             await lookAtProviders()
-            for provider in cameBack where health[provider]?.ready == true {
+            // Coming back is not proof. The sign-in has to be another one, and until it is, the next time counts too.
+            for (provider, before) in inTerminal where health[provider]?.ready == true {
+                guard let config = try? currentConfig(),
+                      await Task.detached(operation: { signInStamp(provider, config: config) }).value != before else {
+                    continue
+                }
+                inTerminal[provider] = nil
                 startAgain(provider)
             }
             await askForLatest(force: false)
@@ -217,6 +224,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func refreshOnce() async {
         var input = WindowInput(configURL: configURL, settingsProblem: settingsProblem)
         input.isWatching = isWatching
+        input.startProblem = isWatching ? nil : startProblem
         input.checkProblem = watcher.checkProblem
         input.reviewing = running
         input.queued = Set(queued.map(\.ledgerKey))
@@ -617,7 +625,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             throw AIReviewerError.commandFailed("\(name) has nothing to run in Terminal.")
         }
         if !isTrial {
-            inTerminal.insert(provider)
+            let config = try currentConfig()
+            inTerminal[provider] = purpose == "signIn"
+                ? await Task.detached { signInStamp(provider, config: config) }.value : ""
             try await runInTerminal(command, title: "\(purpose == "signIn" ? "sign in to" : purpose) \(name)")
         }
     }

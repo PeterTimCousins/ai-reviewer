@@ -315,6 +315,23 @@ func inspectProvider(_ provider: AIProvider, config: AppConfig) -> ProviderHealt
     return health
 }
 
+/// Changes when somebody signs in again in Terminal. Empty for providers whose sign-in is a key that is saved here.
+func signInStamp(_ provider: AIProvider, config: AppConfig) -> String {
+    switch provider {
+    case .codex:
+        return fileStamp(URL(fileURLWithPath: expandedPath(config.codexHome + "/auth.json")))
+    case .cursor:
+        return ["auth.json", "cli-config.json"].map {
+            fileStamp(URL(fileURLWithPath: expandedPath(config.resolvedCursorHome + "/" + $0)))
+        }.joined(separator: " ")
+    case .antigravity:
+        // What the keychain says about the item, such as when it was changed. The sign-in itself is not read.
+        return "item " + (captureCommandOutput("/usr/bin/security", ["find-generic-password", "-s", "gemini", "-a", "antigravity"]) ?? "")
+    case .claude, .openrouter:
+        return ""
+    }
+}
+
 /// Codex's sign-in with a ChatGPT plan, without the API key its file can also hold. Nil when there is no plan.
 func codexPlanSignIn(home: String) -> Data? {
     let url = URL(fileURLWithPath: expandedPath(home)).appendingPathComponent("auth.json")

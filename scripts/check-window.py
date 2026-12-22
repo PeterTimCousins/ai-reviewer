@@ -499,7 +499,7 @@ const readable = (where) => {
   }
 };
 const places = [['a review', ''], ['agents', 'page:agents'], ['status', 'status'], ['providers', 'set:providers'], ['project', 'set:project']];
-show({ status: { ...status, problem: { title: 'Something stopped', detail: 'What to do', stops: true, actions: [{ label: 'Fix it', action: 'x', value: '' }] } } });
+show({ status: { ...status, problem: { title: 'Something stopped', short: 'Reviews have stopped', detail: 'What to do', stops: true, actions: [{ label: 'Fix it', action: 'x', value: '' }] } } });
 for (const [name, action] of places) {
   if (action) { if (ui.over) uncover(); act(action); }
   readable(name);
@@ -857,6 +857,15 @@ await bridge.postMessage({{ do: 'done', ids: details.get(ui.open).findings.map((
     path.write_text(json.dumps(more))
     # What was marked as done is not forgotten because the file is damaged.
     marks = done.read_text()
+    # With a review that is only in the list because something in it is open.
+    ledger.write_text(json.dumps(dict(aged, failed={})))
+    path.write_text(json.dumps(dict(more, watchAllWorktrees=False, sweepDepth=1)))
+    git("commit", "-q", "--allow-empty", "-m", "Newer than every review")
+    for damaged in (marks[:-5], "{"):
+        done.write_text(damaged)
+        run("open findings without done marks", f"check('still there', {old} && {old}.must + {old}.look === 1, data.reviews.map((r) => r.subject));")
+    git("reset", "-q", "--hard", "HEAD~1")
+    path.write_text(json.dumps(more))
     done.write_text(marks[:-5])
     ledger.write_text(json.dumps(dict(json.loads(records), failed={})))
     run("unreadable done marks", """
@@ -867,6 +876,16 @@ try { await bridge.postMessage({ do: 'done', ids: ['x'], done: true }) } catch {
 check('nothing written', refused);
 """)
     assert done.read_text() == marks[:-5], "the damaged file was written over"
+    # When the new file cannot be written, nothing changes.
+    support.chmod(0o500)
+    run("no room for a new file", """
+let refused = false;
+try { await bridge.postMessage({ do: 'newDone' }) } catch { refused = true }
+await new Promise((later) => setTimeout(later, 2500));
+check('still says so', refused && data.status.problem?.title.includes('marked as done'), [refused, data.status.problem]);
+""")
+    support.chmod(0o700)
+    assert done.read_text() == marks[:-5]
     run("a new file for done marks", """
 await act('fix:newDone:');
 await until(() => !data.status.problem?.title.includes('marked as done'), 'the warning to go');
@@ -876,6 +895,15 @@ await until(() => !data.status.problem?.title.includes('marked as done'), 'the w
     aside.unlink()
     done.write_text(marks)
     ledger.write_text(records)
+    # Reports name a category. A new agent must not take one that another agent already has.
+    settings = path.read_text()
+    profile = json.loads((root / "profiles/default-review.json").read_text())
+    taken = next(a for a in profile["agents"] if a["category"] != a["id"])["category"]
+    run("an agent named like a category", f"""
+await bridge.postMessage({{ do: 'saveAgent', id: '', title: '{taken}', instructions: 'Look closely.' }});
+check('a name of its own', data.agents.list.some((a) => a.id === '{taken}-2') && !data.agents.list.some((a) => a.id === '{taken}'), data.agents.list.map((a) => a.id));
+""")
+    path.write_text(settings)
     # A key is not a plan, whatever the words end in.
     run("what an agent is paid with", """
 const paid = (sentence) => { show({ providers: data.providers.map((p) => p.id === 'claude' ? { ...p, sentence } : p) }); return onPlan('claude') };
