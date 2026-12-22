@@ -7,7 +7,7 @@ import tempfile
 
 root = Path(__file__).resolve().parent.parent
 binary = str(Path(sys.argv[1]).resolve())
-source = (root / 'Sources/AIReviewerWatcher/main.swift').read_text()
+source = ''.join(file.read_text() for file in sorted((root / 'Sources/AIReviewerWatcher').glob('*.swift')))
 
 with tempfile.TemporaryDirectory(prefix='ai-reviewer-context-') as temporary:
     home = Path(temporary)
@@ -103,16 +103,17 @@ with tempfile.TemporaryDirectory(prefix='ai-reviewer-context-') as temporary:
     result = subprocess.run([binary,'materialize-head','--config',str(config_path)],capture_output=True,text=True)
     assert result.returncode != 0
 
-    def declaration(start, end):
-        return source[source.index(start):source.index(end, source.index(start))]
+    def declaration(start):
+        at = source.index('\n' + start) + 1
+        return source[at:source.index('\n}\n', at) + 3]
     harness = home/'routing.swift'
     harness.write_text('import Foundation\n'
-        + declaration('struct ChangedFile:', 'struct BundleManifest:')
-        + declaration('struct ReviewAgentProfile:', 'struct ReviewRecord:')
-        + declaration('struct ReviewProfile:', 'struct ReviewContextRule:')
-        + declaration('struct ReviewContextRule:', 'struct ReviewContextFile:')
         + 'enum AIProvider: String { case codex }\n'
-        + declaration('func runnableAgents(', 'func profileReviewText(') + '''
+        + ''.join(declaration(start) for start in (
+            'struct ChangedFile:', 'struct ReviewAgentProfile:', 'struct ReviewProfile:', 'struct ReviewContextRule:',
+            'func runnableAgents(', 'func parsedFinding(', 'func requiredFindings(', 'struct RaisedFinding ',
+            'func mergingRepeatedFindings(', 'func findingsDescribeTheSameThing(', 'enum ReviewScore ', 'func findingScore(', 'func reviewVerdict(',
+        )) + '''
 let decoder = JSONDecoder()
 let profile = try decoder.decode(ReviewProfile.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
 func ids(_ path: String, old: String? = nil, diff: String = "") -> Set<String> {

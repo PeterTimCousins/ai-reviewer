@@ -5,17 +5,18 @@ import subprocess
 import tempfile
 
 root = Path(__file__).resolve().parent.parent
-source = (root / "Sources/AIReviewerWatcher/main.swift").read_text()
+source = "".join(file.read_text() for file in sorted((root / "Sources/AIReviewerWatcher").glob("*.swift")))
 
-def function(name, next_name):
-    return source[source.index("func " + name + "("):source.index("func " + next_name + "(")]
+def function(name):
+    start = source.index("\nfunc " + name + "(") + 1
+    return source[start:source.index("\n}\n", start) + 3]
 
 with tempfile.TemporaryDirectory(prefix="ai-reviewer-sandbox-") as temporary:
     directory = Path(temporary).resolve()
     swift = directory / "profile.swift"
-    swift.write_text("import Foundation\n" + function("sandboxString", "copyCodexAuthMaterial")
-                     + function("sandboxProfile", "codexFailureMessage")
-                     + function("sanitizedCodexLogTail", "runCodexExecution") + """
+    swift.write_text("import Foundation\n" + function("sandboxString")
+                     + function("sandboxProfile")
+                     + function("sanitizedCodexLogTail") + """
 let directory = URL(fileURLWithPath: CommandLine.arguments[1])
 let log = directory.appendingPathComponent("startup.log")
 try "Error: Failed to synchronize managed preferences (code -32600)".write(to: log, atomically: true, encoding: .utf8)

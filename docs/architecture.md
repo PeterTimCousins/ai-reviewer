@@ -74,14 +74,20 @@ The command line is the same program. It reads the same settings and ledger, and
 
 | File | What it holds |
 | --- | --- |
-| `App.swift` | The app itself: menu bar, window, and what the window can ask for |
+| `App.swift`, `AppWindow.swift` | The app itself: menu bar, window, and what the window can ask for |
 | `WindowState.swift` | What the window shows, worked out from the ledger and the settings |
 | `ReviewWatcher.swift` | Finding commits, the queue, retries and pauses |
-| `ReviewAgents.swift` | Running the agents of one review and merging what they found |
-| `main.swift` | Settings, ledger, bundles, the sandbox, running each provider, and the command line |
-| `AgentCLI.swift`, `Activity.swift` | `reviews wait` and `reviews rerun`, and what `activity` and `status` report |
-| `Providers.swift`, `ModelCatalog.swift` | What is installed and signed in, and which models each provider offers |
+| `Git.swift`, `ReviewBundle.swift` | Reading the repository and its worktrees, and copying a commit for review |
+| `ReviewAgents.swift`, `ReviewPrompt.swift`, `ReviewReport.swift` | Running the agents of one review, what each is told, and the report made of what they found |
+| `Engines.swift`, `CodexEngine.swift` and one more for each provider | Running a provider, and the sandbox around it |
+| `EngineProcess.swift` | Starting a provider's tool, its time limit, and stopping it with everything it started |
+| `ReviewLedger.swift`, `ReviewHistory.swift` | The ledger, and the list of reviews made of it |
+| `Settings.swift`, `SettingsFile.swift`, `ReviewProfile.swift`, `AgentSettings.swift` | The settings, and which agents there are and what each is told |
+| `Providers.swift`, `ModelCatalog.swift`, `ModelChoices.swift` | What is installed and signed in, and which models each provider offers |
 | `SecretStore.swift` | The keychain, and keeping keys out of what is saved |
 | `Findings.swift` | Reading findings from reports, and which are done |
+| `main.swift`, `CommandLine.swift`, `ReviewsCommand.swift`, `ReviewOverrides.swift` | Where the program starts, and the command line |
+| `AgentCLI.swift`, `Activity.swift` | `reviews wait` and `reviews rerun`, and what `activity` and `status` report |
+| `ReviewCache.swift`, `Support.swift` | Keeping the cache small, and small things everything else uses |
 
 `scripts/check.sh` builds the app and runs every check. None of them needs a network, a real provider or the real settings.

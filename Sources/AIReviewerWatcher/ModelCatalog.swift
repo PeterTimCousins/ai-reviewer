@@ -2,7 +2,7 @@ import Foundation
 
 // Where each engine's model list comes from. Codex and Claude Code keep their own list on disk, which is read directly.
 // Antigravity and Cursor only print theirs, so the last good answer is saved beside the config. The built-in lists in
-// main.swift are used only until an engine has reported its own.
+// ModelChoices.swift are used only until an engine has reported its own.
 
 // MARK: Claude Code
 
