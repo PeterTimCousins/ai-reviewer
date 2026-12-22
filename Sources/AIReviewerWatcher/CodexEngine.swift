@@ -100,11 +100,12 @@ func sanitizedCodexLogTail(logURL: URL, maxLines: Int = 12) -> String? {
 }
 
 /// Codex brings the apps and plugins of the ChatGPT account, such as mail and GitHub, and those run outside the sandbox. A
-/// review needs none of it, and a commit could hold instructions that use it. Codex refuses names it does not know.
+/// review needs none of it, and a commit could hold instructions that use it. Its commands go too: they cannot start inside
+/// our sandbox, and the project tools take their place. Codex refuses names it does not know.
 func codexIsolationArguments(executable: String) -> [String] {
     let unwanted = [
         "apps", "plugins", "remote_plugin", "browser_use", "browser_use_external", "in_app_browser", "computer_use",
-        "image_generation", "hooks", "memories", "goals", "tool_suggest"
+        "image_generation", "hooks", "memories", "goals", "tool_suggest", "shell_tool", "unified_exec", "view_image"
     ]
     let known = Set((captureCommandOutput(executable, ["features", "list"]) ?? "").split(separator: "\n")
         .compactMap { $0.split(separator: " ").first.map(String.init) })
@@ -113,9 +114,25 @@ func codexIsolationArguments(executable: String) -> [String] {
         + ["-c", "web_search=\"disabled\""]
 }
 
+/// Codex takes settings as TOML, in which a JSON string or list means the same.
+func codexProjectToolArguments(_ server: ProjectToolServer) throws -> [String] {
+    func toml(_ value: Any) throws -> String {
+        String(decoding: try JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .withoutEscapingSlashes]), as: UTF8.self)
+    }
+    let name = "mcp_servers.\(ProjectTools.serverName)"
+    return [
+        "-c", "\(name).command=\(try toml(server.command))",
+        "-c", "\(name).args=\(try toml(server.arguments))",
+        "-c", "\(name).default_tools_approval_mode=\"approve\"",
+        // Without the tools it would review half blind, so then it does not start.
+        "-c", "\(name).required=true",
+        "-c", "tool_output_token_limit=30000"
+    ]
+}
+
 func runCodexExecution(
     config: AppConfig,
-    bundleURL: URL,
+    projectURL: URL,
     prompt: String,
     model: String?,
     reasoningEffort: String?,
@@ -136,10 +153,11 @@ func runCodexExecution(
     renewCodexSignIn(ifItEndsWithin: config.runTimeoutSeconds + 600, home: config.codexHome, executable: codexExecutable)
     try copyCodexAuthMaterial(from: config.codexHome, to: runCodexHomeURL)
     keys.add(signIn: runCodexHomeURL.appendingPathComponent("auth.json"))
+    let folder = try ProjectToolServer.emptyFolder(in: runURL)
     let sandboxURL = runURL.appendingPathComponent("codex.sb")
     try writeData(
         Data(sandboxProfile(
-            bundleURL: bundleURL,
+            projectURL: projectURL,
             runURL: runURL,
             authHomeURL: runCodexHomeURL,
             outputURL: outputURL,
@@ -175,7 +193,7 @@ func runCodexExecution(
         "--ignore-user-config",
         "--ignore-rules",
         "--skip-git-repo-check",
-        "--cd", bundleURL.path,
+        "--cd", folder.path,
         "--sandbox", "read-only",
         "--ephemeral",
         "--color", "never",
@@ -183,6 +201,7 @@ func runCodexExecution(
         "-c", "approval_policy=\"never\"",
         "-c", "shell_environment_policy.inherit=none"
     ] + codexIsolationArguments(executable: codexExecutable)
+    arguments += try codexProjectToolArguments(ProjectToolServer(projectURL: projectURL))
 
     if let model, !model.isEmpty {
         arguments += ["--model", model]
@@ -194,7 +213,7 @@ func runCodexExecution(
     arguments += ["--output-last-message", outputURL.path, "-"]
 
     let status = try runEngineProcess(
-        "codex", executable: "/usr/bin/sandbox-exec", arguments: arguments, directory: bundleURL,
+        "codex", executable: "/usr/bin/sandbox-exec", arguments: arguments, directory: folder,
         input: Data(prompt.utf8), scratch: runURL, output: logHandle, errors: logHandle,
         timeoutSeconds: config.runTimeoutSeconds
     )

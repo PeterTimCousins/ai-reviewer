@@ -5,6 +5,7 @@ Every scenario gets a home of its own, so they run side by side. No network, no 
 import base64
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+import http.server
 import json
 import os
 from pathlib import Path
@@ -27,7 +28,7 @@ agent=$(basename "$(dirname "$TMPDIR")"); agent=${agent#*-}
 mode=$(cat "$control/mode-$agent" 2>/dev/null || cat "$control/mode" 2>/dev/null || echo ok)
 # It runs in the app's sandbox, which lets it write nothing outside its own folder. What it has to say goes to the check.
 tell() { exec 9<>/dev/tcp/127.0.0.1/@PORT@; echo "$*" >&9; read -r <&9; exec 9>&-; }
-tell calls "$agent $(basename "$PWD") $mode"
+tell calls "$agent $(basename "$(dirname "$(dirname "$PWD")")") $mode"
 result() { printf '{"type":"result","subtype":"success","is_error":%s,"result":"%s"}\n' "$1" "$2"; }
 case "$mode" in
   early) exit 3 ;;
@@ -318,7 +319,7 @@ def agents_on_two_engines(home):
     })
     cursor = s.home / ".local/bin/agent"
     cursor.write_text(f"#!/bin/bash\n[ -n \"$CLAUDE_CODE_OAUTH_TOKEN$OPENROUTER_API_KEY\" ] && {{ echo 'got the key of another provider' >&2; exit 1; }}\n"
-                      f"echo \"two $(basename \"$PWD\") cursor\" >> '{s.control}/calls'\n"
+                      f"echo \"two $(basename \"$(dirname \"$(dirname \"$PWD\")\")\") cursor\" >> '{s.control}/calls'\n"
                       f"[ -e '{s.control}/cursor-fails' ] && {{ echo 'you have hit your usage limit' >&2; exit 1; }}\necho '[85|x] file.txt:1 - from the other engine'\n")
     cursor.chmod(0o755)
     s.environment.update(CURSOR_API_KEY="pretend", OPENROUTER_API_KEY="pretend")
@@ -900,7 +901,104 @@ def unreadable_ledger(home):
     s.reviewed(sha)
 
 
+def every_provider_sees_the_same(home):
+    """The project as it was at the commit, through the same tools, whichever provider an agent runs on. Nothing else, and
+    nothing of it stays."""
+    s = Setup(home, aiProvider="claude", instructionSet={
+        "agents": {"two": {"provider": "codex"}, "three": {"provider": "cursor"}},
+        "engineModels": {"codex": {"agents": {"two": "gpt"}}, "cursor": {"agents": {"three": "composer"}}, "openrouter": {"agents": {"extra": "any/model"}}},
+        "addedAgents": [{"id": "extra", "title": "Extra", "category": "extra", "instructions": "Look closer.", "provider": "openrouter"}],
+    })
+    profile = json.loads((s.home / "profile.json").read_text())
+    (s.home / "profile.json").write_text(json.dumps(dict(profile, ignorePaths=["ignored.md"])))
+
+    asks = [
+        ("list_files", {}), ("read_file", {"path": "file.txt"}), ("search_files", {"pattern": "unchanged|DIRTY", "glob": "*.md"}),
+        *[("read_file", {"path": path}) for path in (".env", "ignored.md", "link", "../../../../profile.json", str(s.home / "profile.json"))],
+        ("read_file", {"path": "file.txt", "end_line": 3}), ("search_files", {"pattern": "("}),
+    ]
+    questions = "".join(
+        json.dumps({"jsonrpc": "2.0", "id": number, "method": "tools/call", "params": {"name": name, "arguments": arguments}}) + "\n"
+        for number, (name, arguments) in enumerate(asks)
+    )
+    bin = s.home / ".local/bin"
+    (bin / "questions").write_text(questions)
+    # Each finds the tools where its own settings are, and starts them inside the sandbox it runs in.
+    looks = (
+        f"look() {{ folder=$(printf %s \"$1\" | tr -d '\\n' | sed 's/.*\"project-tools\", *\"\\([^\"]*\\)\".*/\\1/'); "
+        f"'{binary}' project-tools \"$folder\" < '{bin}/questions' | base64 | tr -d '\\n'; ls -A \"$PWD\" | grep -v '^.cursor$'; }}\n"
+        f"{ENGINE[ENGINE.index('tell()'):ENGINE.index('tell calls')].replace('@PORT@', str(s.listen()))}"
+    )
+    for name, settings, answer in [
+        ("claude", 'while [ $# -gt 0 ]; do [ "$1" = --mcp-config ] && settings=$2; shift; done', "echo '{\"type\":\"result\",\"is_error\":false,\"result\":\"NO_ISSUES\"}'"),
+        ("codex", '[ "$1" = features ] && exit 0; while [ $# -gt 0 ]; do case "$1" in *mcp_servers.project.args=*) settings=$1;; --output-last-message) out=$2;; esac; shift; done', 'echo NO_ISSUES > "$out"'),
+        ("agent", "settings=$(cat .cursor/mcp.json)", "echo NO_ISSUES"),
+    ]:
+        (bin / name).write_text(f"#!/bin/bash\n{looks}{settings}\ntell looked-{name} \"$(look \"$settings\")\"\n{answer}\n")
+        (bin / name).chmod(0o755)
+    (s.home / "auth.json").write_text(json.dumps({"tokens": {"access_token": "first-token", "refresh_token": "next"}}))
+
+    received = []
+
+    class OpenRouter(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            received.append(body)
+            if len(received) == 1:
+                message = {"role": "assistant", "content": None, "tool_calls": [
+                    {"id": f"call-{number}", "type": "function", "function": {"name": name, "arguments": json.dumps(arguments)}}
+                    for number, (name, arguments) in enumerate(asks)
+                ]}
+                choice = {"message": message, "finish_reason": "tool_calls"}
+            else:
+                choice = {"message": {"role": "assistant", "content": "[85] file.txt:1 - found by looking"}, "finish_reason": "stop"}
+            reply = json.dumps({"choices": [choice]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(reply)))
+            self.end_headers()
+            self.wfile.write(reply)
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), OpenRouter)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    s.environment.update(
+        CURSOR_API_KEY="pretend", OPENROUTER_API_KEY="pretend", AI_REVIEWER_OPENROUTER_URL=f"http://127.0.0.1:{server.server_address[1]}/"
+    )
+
+    (s.repo / "docs").mkdir()
+    (s.repo / "docs/guide.md").write_text("one\nunchanged words\n")
+    (s.repo / "ignored.md").write_text("unchanged but ignored\n")
+    (s.repo / "link").symlink_to(s.home / "profile.json")
+    sha = s.commit("as committed\n")
+    (s.repo / "file.txt").write_text("DIRTY\n")
+    (s.repo / "docs/guide.md").write_text("DIRTY\n")
+    (s.repo / ".env").write_text("SECRET\n")
+    s.start()
+    s.reviewed(sha)
+
+    said = {}
+    for name in ("claude", "codex", "agent"):
+        encoded, *others = (s.control / f"looked-{name}").read_text().split()
+        assert not others, f"{name} starts in a folder with {others}"
+        lines = [json.loads(line) for line in base64.b64decode(encoded).decode().splitlines()]
+        said[name] = [line["result"]["content"][0]["text"] for line in sorted(lines, key=lambda line: line["id"])]
+    assert len(received) == 2 and [tool["function"]["name"] for tool in received[0]["tools"]] == ["list_files", "search_files", "read_file"], received
+    said["openrouter"] = [message["content"] for message in received[1]["messages"][2:]]
+    listed, file, found, *refused, argument, pattern = said["claude"]
+    assert all(answers == said["claude"] for answers in said.values()), said
+    assert listed.split() == ["docs/guide.md", "file.txt"] and file == "1\tas committed", said
+    assert found == "docs/guide.md:2:unchanged words", found
+    assert all(answer.startswith("There is no file") for answer in refused), refused
+    assert argument == "read_file has no end_line. It takes line_count, path, start_line." and "search failed" in pattern, (argument, pattern)
+    assert "found by looking" in Path(s.of("reviewed", sha)[0]["copiedReportPath"]).read_text()
+    # The copy was only there for the review.
+    s.until("the copy to go", lambda: not list((s.home / "cache").rglob("guide.md")))
+
+
 scenarios = [
+    every_provider_sees_the_same,
     waiting_commit_whose_branch_moves, waiting_commit_after_a_restart, result_that_cannot_be_saved, outage_with_docs_commits, what_the_model_says,
     commit_nobody_reads, cursor_sign_in, asked_for_and_failed, cursor_takes_its_time, first_start_with_worktrees, fresh_start_with_damaged_project,
     asked_for_in_a_worktree_that_went, sign_in_renewed_while_running, sign_in_that_ends_soon, failed_again, key_printed_before_a_hang, provider_that_repeats_a_key, interrupted_command, helper_that_will_not_stop, renamed_branch, damaged_worktree, repaired_worktree, unreadable_ledger,

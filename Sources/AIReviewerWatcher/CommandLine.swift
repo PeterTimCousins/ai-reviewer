@@ -17,7 +17,6 @@ enum Command: String {
     case models
     case watch
     case materializeHead = "materialize-head"
-    case runPlainReview = "run-codex"
     case reviewHead = "review-head"
     case reviewOnce = "review-once"
 }
@@ -67,7 +66,6 @@ func usage() -> String {
       ai-reviewer-watcher models --config <path> set <model> [--provider <provider>] [--effort <effort>] [--agent <id>]
       ai-reviewer-watcher watch --config <path>
       ai-reviewer-watcher materialize-head --config <path>
-      ai-reviewer-watcher run-codex --config <path> --bundle <sha-or-path>
       ai-reviewer-watcher review-head --config <path>
       ai-reviewer-watcher review-once --config <path>
     """
@@ -154,7 +152,6 @@ func validationSummary(config: AppConfig) throws -> String {
     retryFailedAfterSeconds: \(config.failedReviewRetrySeconds)
     codexTimeoutSeconds: \(config.runTimeoutSeconds)
     maxDiffBytes: \(profile.maxDiffBytes.map(String.init) ?? "unlimited")
-    maxSnapshotBytes: \(config.snapshotByteLimit)
     maxPromptSnapshotBytes: \(config.promptSnapshotByteLimit)
     maxCodexRunCacheEntries: \(config.codexRunCacheEntryLimit)
     maxBundleCacheEntries: \(config.bundleCacheEntryLimit)

@@ -8,12 +8,12 @@ The intended model is:
 1. A stable macOS app/helper watches a configured Git repository.
 2. The app is the only process granted access to that repository, including
    removable volumes.
-3. For each commit, the app materializes a local review bundle containing only
-   commit metadata, diffs, capped changed-file snapshots, and bounded context
-   from the same Git commit.
-4. Codex, Cursor Agent, Claude Code, or Antigravity runs only against that local bundle with a stripped environment,
-   read-only sandboxing, non-interactive approvals, and the configured review
-   profile instructions.
+3. For each commit, the app takes a clean copy of the project out of Git, as it was
+   at that commit. Secrets that are not committed, unfinished work and ignored files
+   are not in it. It is deleted when the review ends.
+4. Every provider gets the commit and its diff, and the same three read-only tools
+   to list, search and read that copy. It has no other files, commands or network
+   tools of its own to use, apart from the exceptions under Permission Policy.
 5. The app copies the final review report back to the configured reports path.
 
 ## Status
@@ -33,7 +33,7 @@ This is early-stage software. The current app can:
 - manually queue a rerun for a selected commit
 - watch a repository HEAD in the foreground from the CLI
 - materialize the current HEAD into a local cache bundle
-- run Codex, Cursor Agent, Claude Code, or Antigravity against a local cache bundle with a stripped environment
+- run Codex, Cursor Agent, Claude Code, Antigravity or OpenRouter against a clean copy of the commit
 - run profile-driven specialist reviews from bundled or user-selected JSON
   profiles
 - copy completed review reports back to the configured reports directory
@@ -566,7 +566,6 @@ GUI watcher share the same watcher lock.
 ai-reviewer-watcher validate --config <path>
 ai-reviewer-watcher watch --config <path>
 ai-reviewer-watcher materialize-head --config <path>
-ai-reviewer-watcher run-codex --config <path> --bundle <sha-or-path>
 ai-reviewer-watcher review-head --config <path>
 ai-reviewer-watcher review-once --config <path>
 ```
@@ -583,16 +582,15 @@ The bundle contains:
 - `commit.txt`
 - `diff.patch`
 - `changed-files.json`
-- capped snapshots under `snapshots/`
-- `context.txt` with frozen canonical sections and one-hop relative TS/JS imports
+- `context.txt` with the documents that the profile asks for, as they were at the commit
 - `context-files.json` recording included, excerpted, missing and capped context
 
 Profiles can declare `contextRules` with `paths`, optional `whenPathPrefixes`
 and optional exact Markdown `headings` (including their `#` prefix). Matching
 rules for one document merge their sections; a whole-file rule takes precedence.
 Sections retain original starting line numbers. Context is limited to 192 KiB
-overall, 64 KiB per file and 24 imported dependencies. Omissions are explicit;
-reviewers must not treat absent evidence as proof of a defect. Context is read
+overall and 64 KiB per file. Omissions are explicit, and agents can read the rest
+of the project with their tools. Context is read
 from Git blobs, never from dirty working files or symlink targets.
 
 Agents can use `runIfPathPrefixes` for directory routing without broad vocabulary matches;
@@ -600,13 +598,8 @@ legacy substring/diff triggers continue to work. Installed instruction overrides
 take precedence over profile prompts, so update both when migrating an existing
 installation.
 
-`run-codex` writes:
-
-- `review.md`
-- `ai.log`
-
-Legacy Codex bundles may still contain `codex-review.md` and `codex.log`; the app
-reads those when present.
+A finished review adds `review.md`, and `agent-<n>-<id>.md` and `.log` for each agent.
+Bundles of older versions may hold `codex-review.md` and `codex.log`; the app reads those too.
 
 `review-head` materializes the current HEAD, then runs the configured review
 profile against that bundle.
@@ -645,14 +638,13 @@ Quitting stops the engines that are running. A review cut short by that, or by a
 crash, is not a failure and starts again at the next launch.
 
 Every engine run, whichever engine it is, is ended after `codexTimeoutSeconds`;
-the default is 30 minutes. File snapshots are capped individually by `maxSnapshotBytes` during
-bundle materialization, with Git output bounded before buffering. Diff output
-is also bounded before buffering by the active `maxDiffBytes` value: the app
-setting overrides the review profile default when present. Snapshot content is
-capped again in aggregate by `maxPromptSnapshotBytes` before being embedded in
-specialist prompts; the default is 150000 bytes.
+the default is 30 minutes. Diff output is bounded before buffering by the active
+`maxDiffBytes` value: the app setting overrides the review profile default when
+present. The prompt holds the changed files in full, the smallest first, up to
+`maxPromptSnapshotBytes` together (150000 by default); it names the others, which
+agents read with their tools.
 
-AI scratch runs under `ai-runs` are transient and removed after each
+AI scratch runs under `ai-runs`, which hold the copy of the project, are transient and removed after each
 review subprocess finishes. Legacy `codex-runs` directories are trimmed too.
 Startup/review cleanup also trims old scratch and bundle
 directories according to `maxCodexRunCacheEntries` and `maxBundleCacheEntries`,
@@ -695,11 +687,23 @@ AI Reviewer should be the only process that receives access to the watched
 repository. Codex should not be granted Full Disk Access and should not need
 direct access to removable volumes or protected folders.
 
-Codex subprocesses run from local bundles with:
+### What every provider can reach
 
-- a per-run `sandbox-exec` profile that only allows reads from the local bundle,
-  narrowed per-run Codex auth/config, scratch directories, and required system
-  tool/runtime paths
+`ai-reviewer-watcher project-tools <folder>` is a small server that offers three
+tools over the Model Context Protocol: `list_files`, `search_files` and
+`read_file`. The app has each provider start it, inside the provider's sandbox, for
+the copy of the project. It opens only files it listed itself, so full paths, `..`
+and links lead nowhere, and it can write nothing. For OpenRouter, which has no
+command of its own, the app runs the same tools and sends back what they return.
+
+A provider starts in an empty folder, so it finds no `AGENTS.md`, `CLAUDE.md`,
+settings or hooks of the reviewed project, nor the answers of other agents.
+
+Codex subprocesses run with:
+
+- a per-run `sandbox-exec` profile that only allows reads from the copy of the
+  project, narrowed per-run Codex auth/config, scratch directories, and required
+  system tool/runtime paths
 - `env -i`
 - scratch `HOME`
 - scratch `TMPDIR`
@@ -721,26 +725,26 @@ segments so Codex can load managed configuration. It does not permit shared-memo
 writes or unrelated shared-memory reads. `scripts/check.sh` verifies this boundary
 and that the live repository remains unreadable from the review sandbox.
 
-The app passes `--cd <bundle>` and `--skip-git-repo-check`, so Codex does not
-need a Git checkout or direct access to the watched repository.
+Its shell, file and image tools are switched off with `-c features.<name>=false`:
+Codex cannot start commands inside another sandbox, and it needs none with the
+project tools. Those are required, so a run without them fails instead of
+reviewing half blind.
 
-Claude Code subprocesses run under the same per-run `sandbox-exec` profile,
-from the bundle directory, with:
+Claude Code subprocesses run under the same per-run `sandbox-exec` profile, with:
 
 - a minimal environment set on the process (no inherited variables; the
   credential is passed in the environment, never in argv)
 - scratch `HOME` and `TMPDIR`, `DISABLE_AUTOUPDATER=1`, and
   `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`
-- `--tools Read,Grep,Glob`: no shell, write, edit, or web tools exist
+- `--tools ""` and the project tools through `--mcp-config`: no file, shell, write,
+  edit, or web tools of its own exist
 - `--permission-mode dontAsk`: anything that would prompt is denied
-- `--restricted`: ignores user, project, and local settings files, so hooks in a
-  reviewed repository never run, and confines file tools to the bundle
+- `--restricted`: ignores user, project, and local settings files
 - `--strict-mcp-config`, `--disable-slash-commands`, `--no-session-persistence`
 
 `--bare` is not used because it ignores subscription tokens.
 
-Antigravity subprocesses run under the same per-run `sandbox-exec` profile,
-from the bundle directory, with:
+Antigravity subprocesses run under the same per-run `sandbox-exec` profile, with:
 
 - a minimal environment set on the process, scratch `HOME` and `TMPDIR`, and
   `AGY_CLI_DISABLE_AUTO_UPDATE=true`
@@ -750,10 +754,11 @@ from the bundle directory, with:
   home is readable.
 - `--no-server`: an embedded language server inside the sandbox, rather than
   attaching to a shared server outside it
-- `--settings` with session-only permissions: `read_file` allowed for the
-  bundle only, and denied for the keychain folder; `write_file`, `command`, `read_url`,
-  `execute_url`, `download_url`, and `mcp` denied. Headless print mode
-  auto-denies anything else that would prompt.
+- `--settings` with session-only permissions: the project tools are allowed, and
+  `read_file` for its own folder in the scratch home, where it keeps how they work
+  and what they returned; `read_file` is denied for the keychain folder, and
+  `write_file`, `command`, `read_url`, `execute_url` and `download_url` altogether.
+  Headless print mode auto-denies anything else that would prompt.
 - `--disable-slash-commands`, and the prompt sent as one NDJSON message on stdin
   (`--input-format stream-json --output-format stream-json`)
 
@@ -761,8 +766,7 @@ Antigravity has no supported way to switch individual tools off, so some tools
 still exist. `search_web` runs a Google search; it can send a query, but not files,
 to Google, the same company that already receives the review prompt.
 Subagents can be created, but they inherit the deny rules. In testing, reads outside
-the bundle, shell commands, file edits (also through a subagent), and URL
-fetches were all blocked, and the bundle was left unchanged.
+the project's copy, shell commands, file edits and URL fetches were all blocked.
 
 No run can use the system's shared temporary folders, where other apps keep files.
 Each has a temporary folder of its own.
@@ -879,8 +883,7 @@ A review profile is a JSON file that defines:
 AI Reviewer copies the active profile into each local bundle as
 `review-profile.json`. Instruction-set overrides from the config are merged on top
 so you can keep profiles engine-agnostic. Specialist runs receive the profile
-instructions through prompts while their working directory remains the local
-bundle.
+instructions through prompts.
 
 Bundled profiles:
 

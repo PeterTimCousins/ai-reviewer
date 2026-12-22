@@ -14,15 +14,9 @@ func resolvedOpenRouterAPIKey(config: AppConfig) -> String? {
     return key
 }
 
-struct OpenRouterChatRequest: Codable {
-    let model: String
-    let messages: [OpenRouterChatMessage]
-    let temperature: Double
-}
-
 struct OpenRouterChatMessage: Codable {
     let role: String
-    let content: String
+    let content: String?
 }
 
 struct OpenRouterChatResponse: Codable {
@@ -71,9 +65,44 @@ func openRouterPreview(of response: Data, without key: String) -> String {
     String(removing([key], from: String(decoding: response, as: UTF8.self)).prefix(4_000))
 }
 
+/// Only a check on this Mac can stand in for OpenRouter: the key goes along.
+private func openRouterEndpoint() -> URL {
+    let other = ProcessInfo.processInfo.environment["AI_REVIEWER_OPENROUTER_URL"].flatMap(URL.init(string:))
+    return other?.host == "127.0.0.1" ? other! : URL(string: "https://openrouter.ai/api/v1/chat/completions")!
+}
+
+private func askOpenRouter(_ body: [String: Any], key: String, before deadline: Date) throws -> (status: Int, data: Data) {
+    var request = URLRequest(url: openRouterEndpoint())
+    request.httpMethod = "POST"
+    request.timeoutInterval = max(1, deadline.timeIntervalSinceNow)
+    request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    request.setValue("AI Reviewer", forHTTPHeaderField: "X-Title")
+    request.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+    let semaphore = DispatchSemaphore(value: 0)
+    let resultBox = URLSessionResultBox()
+    let task = URLSession.shared.dataTask(with: request) { data, urlResponse, error in
+        resultBox.store(data: data, response: urlResponse, error: error)
+        semaphore.signal()
+    }
+    task.resume()
+    if semaphore.wait(timeout: .now() + max(1, deadline.timeIntervalSinceNow)) == .timedOut {
+        task.cancel()
+        throw AIReviewerError.commandFailed("OpenRouter request timed out")
+    }
+    let (data, response, error) = resultBox.snapshot()
+    if let error {
+        throw AIReviewerError.commandFailed("OpenRouter request failed: \(error)")
+    }
+    return ((response as? HTTPURLResponse)?.statusCode ?? 0, data)
+}
+
+/// The other providers' commands use the project tools by themselves. OpenRouter only answers, so here this app runs what
+/// the model asks for and sends back what it found, until there is an answer.
 func runOpenRouterExecution(
     config: AppConfig,
-    bundleURL: URL,
+    projectURL: URL,
     prompt: String,
     model: String?,
     outputURL: URL,
@@ -89,77 +118,52 @@ func runOpenRouterExecution(
     }
     keys.add(apiKey)
 
-    let resolvedModel = model?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-        ? model!.trimmingCharacters(in: .whitespacesAndNewlines)
-        : config.resolvedOpenRouterModel
-    guard let endpointURL = URL(string: "https://openrouter.ai/api/v1/chat/completions") else {
-        throw AIReviewerError.invalidConfig("OpenRouter endpoint URL is invalid")
-    }
-
+    let chosen = model?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let resolvedModel = chosen.isEmpty ? config.resolvedOpenRouterModel : chosen
     try FileManager.default.createDirectory(at: outputURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-    let requestPayload = OpenRouterChatRequest(
-        model: resolvedModel,
-        messages: [
-            OpenRouterChatMessage(role: "user", content: prompt)
-        ],
-        temperature: 0
-    )
-    let requestData = try JSONEncoder().encode(requestPayload)
 
-    var request = URLRequest(url: endpointURL)
-    request.httpMethod = "POST"
-    request.timeoutInterval = TimeInterval(config.runTimeoutSeconds)
-    request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-    request.setValue("AI Reviewer", forHTTPHeaderField: "X-Title")
-    request.httpBody = requestData
+    var logLines = ["openrouter", "model: \(resolvedModel)", "promptBytes: \(prompt.utf8.count)"]
+    defer { try? writeData(Data(logLines.joined(separator: "\n").utf8), to: logURL) }
 
-    var logLines = [
-        "openrouter",
-        "endpoint: \(endpointURL.absoluteString)",
-        "model: \(resolvedModel)",
-        "promptBytes: \(prompt.utf8.count)"
-    ]
-
-    let semaphore = DispatchSemaphore(value: 0)
-    let resultBox = URLSessionResultBox()
-    let task = URLSession.shared.dataTask(with: request) { data, urlResponse, error in
-        resultBox.store(data: data, response: urlResponse, error: error)
-        semaphore.signal()
+    let project = ProjectTools(root: projectURL)
+    let tools = ProjectTools.definitions.map { tool -> [String: Any] in
+        ["type": "function", "function": [
+            "name": tool["name"], "description": tool["description"], "parameters": tool["inputSchema"]
+        ].compactMapValues { $0 }]
     }
-
-    task.resume()
-    if semaphore.wait(timeout: .now() + .seconds(config.runTimeoutSeconds)) == .timedOut {
-        task.cancel()
-        logLines.append("error: OpenRouter request timed out after \(config.runTimeoutSeconds) seconds")
-        try writeData(Data(logLines.joined(separator: "\n").utf8), to: logURL)
-        throw AIReviewerError.commandFailed("OpenRouter request timed out after \(config.runTimeoutSeconds) seconds")
+    let deadline = Date().addingTimeInterval(TimeInterval(config.runTimeoutSeconds))
+    var messages: [[String: Any]] = [["role": "user", "content": prompt]]
+    let mostTurns = 60
+    for turn in 1...mostTurns {
+        // It has to answer in the end, with what it knows by then.
+        let body: [String: Any] = [
+            "model": resolvedModel, "messages": messages, "temperature": 0, "tools": tools,
+            "tool_choice": turn == mostTurns ? "none" : "auto"
+        ]
+        let (status, data) = try askOpenRouter(body, key: apiKey, before: deadline)
+        logLines.append("turn \(turn): HTTP \(status), \(data.count) bytes")
+        guard (200..<300).contains(status) else {
+            logLines.append(openRouterPreview(of: data, without: apiKey))
+            let error = (try? JSONDecoder().decode(OpenRouterChatResponse.self, from: data))?.error
+            let tail = String(decoding: data, as: UTF8.self).split(separator: "\n").suffix(20).joined(separator: "\n")
+            throw openRouterFailure(status: status, message: error?.message ?? tail)
+        }
+        let response = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        let message = (response?["choices"] as? [[String: Any]])?.first?["message"] as? [String: Any]
+        guard let message, let calls = message["tool_calls"] as? [[String: Any]], !calls.isEmpty else {
+            logLines.append(openRouterPreview(of: data, without: apiKey))
+            try writeData(Data(openRouterAnswer(in: data).utf8), to: outputURL)
+            return
+        }
+        messages.append(message)
+        for call in calls {
+            let function = call["function"] as? [String: Any]
+            let name = function?["name"] as? String ?? ""
+            let given = function?["arguments"] as? String ?? ""
+            logLines.append("  \(name) \(given.prefix(300))")
+            let arguments = (try? JSONSerialization.jsonObject(with: Data(given.utf8))) as? [String: Any]
+            messages.append(["role": "tool", "tool_call_id": call["id"] as? String ?? "", "content": project.answer(name, arguments ?? [:]).text])
+        }
     }
-
-    let (responseData, response, responseError) = resultBox.snapshot()
-    if let responseError {
-        logLines.append("error: \(responseError)")
-        try writeData(Data(logLines.joined(separator: "\n").utf8), to: logURL)
-        throw AIReviewerError.commandFailed("OpenRouter request failed: \(responseError)")
-    }
-
-    let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
-    logLines.append("status: \(statusCode)")
-    if !responseData.isEmpty {
-        logLines.append("responseBytes: \(responseData.count)")
-        logLines.append(openRouterPreview(of: responseData, without: apiKey))
-    }
-    try writeData(Data(logLines.joined(separator: "\n").utf8), to: logURL)
-
-    guard (200..<300).contains(statusCode) else {
-        let body = String(data: responseData, encoding: .utf8) ?? ""
-        let tail = body.split(separator: "\n").suffix(20).joined(separator: "\n")
-        let error = (try? JSONDecoder().decode(OpenRouterChatResponse.self, from: responseData))?.error
-        throw openRouterFailure(status: statusCode, message: error?.message ?? tail)
-    }
-
-    try writeData(Data(openRouterAnswer(in: responseData).utf8), to: outputURL)
-    guard FileManager.default.fileExists(atPath: outputURL.path) else {
-        throw AIReviewerError.missingPath(outputURL.path)
-    }
+    throw AIReviewerError.commandFailed("OpenRouter did not answer after \(mostTurns) turns")
 }

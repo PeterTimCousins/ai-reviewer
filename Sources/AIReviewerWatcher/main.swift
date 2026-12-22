@@ -5,7 +5,6 @@ import Foundation
 struct ParsedCommand {
     let command: Command
     let configPath: String
-    let bundle: String?
     let arguments: [String]
 }
 
@@ -32,32 +31,29 @@ func parseCommand(_ args: [String]) throws -> ParsedCommand {
         guard trailing.isEmpty else {
             throw AIReviewerError.missingArgument(usage())
         }
-        return ParsedCommand(command: command, configPath: configPath, bundle: nil, arguments: [])
+        return ParsedCommand(command: command, configPath: configPath, arguments: [])
     case .status:
         guard trailing.isEmpty || trailing == ["--json"] else {
             throw AIReviewerError.missingArgument(usage())
         }
-        return ParsedCommand(command: command, configPath: configPath, bundle: nil, arguments: trailing)
+        return ParsedCommand(command: command, configPath: configPath, arguments: trailing)
     case .activity:
         guard trailing == ["dismiss-errors"] || trailing.allSatisfy({ ["--json", "--check"].contains($0) }) else {
             throw AIReviewerError.missingArgument(usage())
         }
-        return ParsedCommand(command: command, configPath: configPath, bundle: nil, arguments: trailing)
-    case .runPlainReview:
-        guard trailing.count == 2, trailing[0] == "--bundle" else {
-            throw AIReviewerError.missingArgument(usage())
-        }
-        return ParsedCommand(command: command, configPath: configPath, bundle: trailing[1], arguments: trailing)
+        return ParsedCommand(command: command, configPath: configPath, arguments: trailing)
     case .app, .watcher, .reviews, .config, .instructionSet, .engine, .models:
         guard !trailing.isEmpty else {
             throw AIReviewerError.missingArgument(usage())
         }
-        return ParsedCommand(command: command, configPath: configPath, bundle: nil, arguments: trailing)
+        return ParsedCommand(command: command, configPath: configPath, arguments: trailing)
     }
 }
 
 if CommandLine.arguments.count == 1 {
     runApp()
+} else if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "project-tools" {
+    runProjectToolServer(root: CommandLine.arguments[2])
 } else if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "ui-snapshot" {
     runWindowSnapshot(outputPath: CommandLine.arguments[2])
 } else if (4...6).contains(CommandLine.arguments.count) && CommandLine.arguments[1] == "window-check" {
@@ -140,12 +136,6 @@ if CommandLine.arguments.count == 1 {
             try watch(config: config, configURL: URL(fileURLWithPath: expandedPath(parsed.configPath)))
         case .materializeHead:
             _ = try materializeHead(config: config)
-        case .runPlainReview:
-            guard let bundle = parsed.bundle else {
-                throw AIReviewerError.missingArgument(usage())
-            }
-            let bundleURL = try resolveBundleURL(config: config, bundle: bundle)
-            _ = try runPlainReview(config: config, bundleURL: bundleURL)
         case .reviewHead:
             let prepared = try ReviewOverrides().prepare(config)
             let bundleURL = try materializeHead(config: config, profile: prepared.profile)

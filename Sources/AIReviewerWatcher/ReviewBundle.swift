@@ -48,9 +48,6 @@ struct ChangedFile: Codable {
     let status: String
     let path: String
     let oldPath: String?
-    let snapshotPath: String?
-    let snapshotBytes: Int?
-    let snapshotCapped: Bool
 }
 
 struct BundleManifest: Codable {
@@ -129,28 +126,26 @@ func safeRelativePath(_ path: String) throws -> String {
     return path
 }
 
-func materializeSnapshot(repoPath: String, commit: String, path: String, snapshotsURL: URL, byteLimit: Int) throws -> (relativePath: String, bytes: Int, capped: Bool)? {
-    let statusPath = try safeRelativePath(path)
-    let data: Data
-
-    do {
-        data = try runGitData(
-            repoPath: repoPath,
-            arguments: ["show", "\(commit):\(statusPath)"],
-            maxOutputBytes: byteLimit + 1,
-            allowTruncatedOutput: true
-        )
-    } catch {
-        return nil
+/// The whole project as it was at the commit, for the agents to look things up in. Taken from Git and not from the working
+/// folder, which has secrets, unfinished work and whatever changes while they read.
+func copyProject(repoPath: String, commit: String, ignorePaths: [String], to projectURL: URL) throws {
+    let archiveURL = projectURL.appendingPathExtension("tar")
+    try FileManager.default.createDirectory(at: projectURL, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: archiveURL) }
+    // Read from the top folder: started anywhere below it, Git would take only that part.
+    _ = try runGitData(
+        repoPath: repoPath,
+        arguments: ["archive", "--format=tar", "--output=\(archiveURL.path)", "\(commit)^{tree}"] + gitPathspecArguments(ignorePaths: ignorePaths)
+    )
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
+    process.arguments = ["-x", "-f", archiveURL.path, "-C", projectURL.path]
+    process.standardError = FileHandle.nullDevice
+    try process.run()
+    process.waitUntilExit()
+    guard process.terminationStatus == 0 else {
+        throw AIReviewerError.commandFailed("The copy of the project could not be unpacked (tar exited with status \(process.terminationStatus))")
     }
-
-    let capped = data.count > byteLimit
-    let outputData = capped ? data.prefix(byteLimit) : data[...]
-    let relativeSnapshotPath = "snapshots/\(statusPath)"
-    let snapshotURL = snapshotsURL.appendingPathComponent(statusPath)
-    try writeData(Data(outputData), to: snapshotURL)
-
-    return (relativeSnapshotPath, outputData.count, capped)
 }
 
 func reviewContextExcerpt(_ source: String, path: String, headings: [String]?) -> String {
@@ -187,12 +182,10 @@ func materializeReviewContext(repoPath: String, commit: String, profile: ReviewP
                               changedFiles: [ChangedFile], bundleURL: URL) throws {
     let totalLimit = 196608
     let fileLimit = 65536
-    let dependencyLimit = 24
     var remaining = totalLimit
     var sections: [String] = []
     var records: [ReviewContextFile] = []
     var seen = Set<String>()
-    let changedPaths = Set(changedFiles.map(\.path))
     let tree = try runGitData(repoPath: repoPath, arguments: ["ls-tree", "-r", "-z", "--name-only", commit])
     let available = Set(tree.split(separator: 0).map { String(decoding: $0, as: UTF8.self) }.filter { path in
         !profile.ignorePaths.contains { pattern in
@@ -248,53 +241,6 @@ func materializeReviewContext(repoPath: String, commit: String, profile: ReviewP
     }
     for rule in selectedRules { try include(rule.paths[0], headings: rule.headings) }
 
-    // One-hop relative TS/JS imports provide nearby contracts without a recursive repository dump.
-    let imports = try NSRegularExpression(pattern: #"(?:from\s*|import\s*\(|import\s*)['"](\.[^'"]+)['"]"#)
-    var dependencies = Set<String>()
-    for changed in changedFiles.sorted(by: { $0.path < $1.path }) {
-        guard let snapshot = changed.snapshotPath,
-              ["ts", "tsx", "js", "jsx"].contains((changed.path as NSString).pathExtension),
-              let source = try? String(contentsOf: bundleURL.appendingPathComponent(snapshot), encoding: .utf8)
-        else { continue }
-        for match in imports.matches(in: source, range: NSRange(source.startIndex..., in: source)) {
-            guard let range = Range(match.range(at: 1), in: source) else { continue }
-            let base = (changed.path as NSString).deletingLastPathComponent
-            let combined = (base as NSString).appendingPathComponent(String(source[range]))
-            var components: [String] = []
-            var escaped = false
-            for component in combined.split(separator: "/") {
-                if component == ".." {
-                    if components.isEmpty { escaped = true; break }
-                    components.removeLast()
-                } else if component != "." { components.append(String(component)) }
-            }
-            guard !escaped else { continue }
-            let resolved = components.joined(separator: "/")
-            let stem = (resolved as NSString).deletingPathExtension
-            let candidates = [resolved, stem + ".ts", stem + ".tsx", stem + ".js", stem + ".jsx",
-                              resolved + ".ts", resolved + ".tsx", resolved + "/index.ts", resolved + "/index.tsx"]
-            if let path = candidates.first(where: { available.contains($0) }),
-               ["ts", "tsx", "js", "jsx"].contains((path as NSString).pathExtension), !changedPaths.contains(path) {
-                dependencies.insert(path)
-            }
-        }
-    }
-    func dependencyPriority(_ path: String) -> Int {
-        let name = (path as NSString).lastPathComponent
-        if name == "public.ts" || name == "source.ts" || name == "hooks.ts" { return 0 }
-        if name == "provider.tsx" || name == "organisation.ts" || name == "intents.ts" { return 1 }
-        return 2
-    }
-    let orderedDependencies = dependencies.sorted {
-        let left = dependencyPriority($0), right = dependencyPriority($1)
-        return left == right ? $0 < $1 : left < right
-    }
-    for (index, path) in orderedDependencies.enumerated() {
-        if index < dependencyLimit { try include(path) }
-        else if !seen.contains(path) {
-            records.append(ReviewContextFile(path: path, status: "omitted-dependency-limit", bytes: 0, excerpt: false))
-        }
-    }
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
     try writeData(try encoder.encode(records), to: bundleURL.appendingPathComponent("context-files.json"))
@@ -326,7 +272,6 @@ func materializeCommit(config: AppConfig, profile: ReviewProfile, commit: String
 
     let bundleURL = bundlesURL(config: config)
         .appendingPathComponent(reviewBundleKey(config: config, commit: resolvedCommit))
-    let snapshotsURL = bundleURL.appendingPathComponent("snapshots")
 
     try removeCacheItemDirectly(at: bundleURL, under: bundlesURL(config: config))
     try FileManager.default.createDirectory(at: bundleURL, withIntermediateDirectories: true)
@@ -349,29 +294,8 @@ func materializeCommit(config: AppConfig, profile: ReviewProfile, commit: String
     profileEncoder.outputFormatting = [.prettyPrinted, .sortedKeys]
     try writeData(try profileEncoder.encode(profile), to: bundleURL.appendingPathComponent("review-profile.json"))
 
-    let changedFiles = try parseChangedFiles(repoPath: repoPath, commit: resolvedCommit, ignorePaths: profile.ignorePaths).map { changed -> ChangedFile in
-        let snapshot: (relativePath: String, bytes: Int, capped: Bool)?
-        if changed.status.hasPrefix("D") {
-            snapshot = nil
-        } else {
-            snapshot = try materializeSnapshot(
-                repoPath: repoPath,
-                commit: resolvedCommit,
-                path: changed.path,
-                snapshotsURL: snapshotsURL,
-                byteLimit: config.snapshotByteLimit
-            )
-        }
-
-        return ChangedFile(
-            status: changed.status,
-            path: changed.path,
-            oldPath: changed.oldPath,
-            snapshotPath: snapshot?.relativePath,
-            snapshotBytes: snapshot?.bytes,
-            snapshotCapped: snapshot?.capped ?? false
-        )
-    }
+    let changedFiles = try parseChangedFiles(repoPath: repoPath, commit: resolvedCommit, ignorePaths: profile.ignorePaths)
+        .map { ChangedFile(status: $0.status, path: $0.path, oldPath: $0.oldPath) }
 
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -402,41 +326,4 @@ func materializeCommit(config: AppConfig, profile: ReviewProfile, commit: String
     print("changedFiles: \(changedFiles.count)")
 
     return bundleURL
-}
-
-func resolveBundleURL(config: AppConfig, bundle: String) throws -> URL {
-    let candidate: URL
-    if bundle.contains("/") || bundle.hasPrefix("~") {
-        candidate = URL(fileURLWithPath: expandedPath(bundle))
-    } else {
-        let root = bundlesURL(config: config)
-        let exact = root.appendingPathComponent(bundle)
-        if FileManager.default.fileExists(atPath: exact.path) {
-            candidate = exact
-        } else {
-            let contents = try FileManager.default.contentsOfDirectory(atPath: root.path)
-            let matches = contents.filter { name in
-                name.hasPrefix(bundle) || name.contains("-\(bundle)")
-            }
-            guard matches.count == 1, let match = matches.first else {
-                throw AIReviewerError.missingPath("bundle \(bundle) under \(root.path)")
-            }
-            candidate = root.appendingPathComponent(match)
-        }
-    }
-
-    let resolvedCandidate = candidate.resolvingSymlinksInPath().standardizedFileURL
-    let resolvedRoot = bundlesURL(config: config).resolvingSymlinksInPath().standardizedFileURL
-    guard resolvedCandidate.path == resolvedRoot.path || resolvedCandidate.path.hasPrefix(resolvedRoot.path + "/") else {
-        throw AIReviewerError.invalidPath("bundle must live under \(resolvedRoot.path)")
-    }
-
-    for name in ["bundle.json", "commit.txt", "diff.patch", "changed-files.json"] {
-        let path = resolvedCandidate.appendingPathComponent(name).path
-        guard FileManager.default.fileExists(atPath: path) else {
-            throw AIReviewerError.missingPath(path)
-        }
-    }
-
-    return resolvedCandidate
 }

@@ -105,7 +105,7 @@ func resolveCursorAgentExecutable() throws -> String {
 
 func runCursorExecution(
     config: AppConfig,
-    bundleURL: URL,
+    projectURL: URL,
     prompt: String,
     model: String?,
     outputURL: URL,
@@ -139,6 +139,11 @@ func runCursorExecution(
         keys.add(signIn: URL(fileURLWithPath: sourceCursorHomePath).appendingPathComponent("auth.json"))
     }
 
+    let folder = try ProjectToolServer.emptyFolder(in: homeURL.deletingLastPathComponent())
+    try writeData(
+        ProjectToolServer(projectURL: projectURL).configuration(), to: folder.appendingPathComponent(".cursor/mcp.json")
+    )
+
     let logHandle = try engineOutputFile(logURL)
     defer {
         try? logHandle.close()
@@ -165,7 +170,8 @@ func runCursorExecution(
         "--mode", "ask",
         "--sandbox", "enabled",
         "--trust",
-        "--workspace", bundleURL.path,
+        "--approve-mcps",
+        "--workspace", folder.path,
         "--output-format", "text"
     ]
 
@@ -183,7 +189,7 @@ func runCursorExecution(
     }
     let status = try runEngineProcess(
         "cursor agent", executable: agentExecutable, arguments: arguments, environment: environment,
-        directory: bundleURL, scratch: homeURL.deletingLastPathComponent(), output: outputHandle, errors: logHandle,
+        directory: folder, scratch: homeURL.deletingLastPathComponent(), output: outputHandle, errors: logHandle,
         timeoutSeconds: config.runTimeoutSeconds
     )
     guard status == 0 else {

@@ -18,7 +18,6 @@ struct AppConfig: Codable, Sendable {
     var pollIntervalSeconds: Int
     var codexHome: String
     var reviewCachePath: String
-    var maxSnapshotBytes: Int?
     var codexModel: String?
     var aiProvider: String?
     var cursorHome: String?
@@ -44,10 +43,6 @@ struct AppConfig: Codable, Sendable {
     var maxPromptSnapshotBytes: Int?
     var maxCodexRunCacheEntries: Int?
     var maxBundleCacheEntries: Int?
-
-    var snapshotByteLimit: Int {
-        max(1, maxSnapshotBytes ?? 200_000)
-    }
 
     var promptSnapshotByteLimit: Int {
         max(1, maxPromptSnapshotBytes ?? 150_000)
@@ -147,7 +142,6 @@ func defaultConfig() -> AppConfig {
         pollIntervalSeconds: 10,
         codexHome: "~/.codex",
         reviewCachePath: "~/Library/Caches/com.ai-reviewer",
-        maxSnapshotBytes: 200_000,
         codexModel: nil,
         aiProvider: AIProvider.codex.rawValue,
         cursorHome: "~/.cursor",

@@ -85,14 +85,16 @@ func claudeSandboxSubpaths(for claudeExecutable: String) -> [String] {
     }
 }
 
-func claudeReviewArguments(model: String?, reasoningEffort: String?) -> [String] {
+func claudeReviewArguments(server: ProjectToolServer, model: String?, reasoningEffort: String?) throws -> [String] {
     var arguments = [
         "-p",
         "--output-format", "json",
-        // Read-only review: only these built-in tools exist, and anything that would prompt is denied.
-        "--tools", "Read,Grep,Glob",
+        // None of its own tools, only the project's. Anything that would prompt is denied.
+        "--tools", "",
+        "--mcp-config", String(decoding: try server.configuration(["alwaysLoad": true]), as: UTF8.self),
+        "--allowedTools", ProjectTools.names.map { "mcp__\(ProjectTools.serverName)__\($0)" }.joined(separator: ","),
         "--permission-mode", "dontAsk",
-        // Ignores user/project/local settings (no repo hooks), confines file tools to the bundle.
+        // Ignores user/project/local settings, so no hooks.
         "--restricted",
         "--strict-mcp-config",
         "--disable-slash-commands",
@@ -161,7 +163,7 @@ func claudeFailureMessage(result: [String: Any]) -> String {
 
 func runClaudeExecution(
     config: AppConfig,
-    bundleURL: URL,
+    projectURL: URL,
     prompt: String,
     model: String?,
     reasoningEffort: String?,
@@ -186,7 +188,7 @@ func runClaudeExecution(
     let sandboxURL = runURL.appendingPathComponent("claude.sb")
     try writeData(
         Data(sandboxProfile(
-            bundleURL: bundleURL,
+            projectURL: projectURL,
             runURL: runURL,
             authHomeURL: homeURL,
             outputURL: outputURL,
@@ -219,7 +221,8 @@ func runClaudeExecution(
         "LOGNAME": NSUserName(),
         "SHELL": "/bin/bash",
         "DISABLE_AUTOUPDATER": "1",
-        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        "MAX_MCP_OUTPUT_TOKENS": "50000"
     ]
     switch credential {
     case .oauthToken(let token):
@@ -233,8 +236,8 @@ func runClaudeExecution(
     let exitStatus = try runEngineProcess(
         "claude", executable: "/usr/bin/sandbox-exec",
         arguments: ["-f", sandboxURL.path, claudeExecutable]
-            + claudeReviewArguments(model: model, reasoningEffort: reasoningEffort),
-        environment: environment, directory: bundleURL,
+            + claudeReviewArguments(server: ProjectToolServer(projectURL: projectURL), model: model, reasoningEffort: reasoningEffort),
+        environment: environment, directory: try ProjectToolServer.emptyFolder(in: runURL),
         input: Data(prompt.utf8), scratch: runURL, output: resultHandle, errors: logHandle,
         timeoutSeconds: config.runTimeoutSeconds
     )

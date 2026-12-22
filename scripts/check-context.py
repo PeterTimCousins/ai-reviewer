@@ -27,19 +27,16 @@ with tempfile.TemporaryDirectory(prefix='ai-reviewer-context-') as temporary:
     put('large.md', 'x' * 80000)
     for number in range(4):
         put(f'budget{number}.md', 'y' * 80000)
-    put('src/helper.ts', 'export const value = "FROZEN dependency";\n')
-    put('src/excluded.ts', 'EXCLUDED dependency\n')
     put('app/main.ts', 'export {};\n')
     git('add', '.')
     git('commit', '-qm', 'foundation')
-    put('app/main.ts', 'import {value} from "../src/helper.js";\nimport "../src/excluded.js";\nconsole.log(value);\n')
+    put('app/main.ts', 'export const value = 1;\n')
     git('add', '.')
     git('commit', '-qm', 'UI change')
     commit = git('rev-parse', 'HEAD')
     # Dirty working files must never become review evidence.
     put('AGENTS.md', 'DIRTY instructions\n')
-    put('src/helper.ts', 'DIRTY dependency\n')
-    profile = dict(schemaVersion=1, name='test', ignorePaths=['src/excluded.ts'], globalInstructions='test',
+    profile = dict(schemaVersion=1, name='test', ignorePaths=['ignored.md'], globalInstructions='test',
                    agents=[dict(id='ui',title='UI',category='ui',instructions='test',alwaysRun=False,runIfPathPrefixes=['app/'])],
                    contextRules=[dict(paths=['AGENTS.md','missing.md']),
                                  dict(paths=['ledger.md'],headings=['## Shell'],whenPathPrefixes=['app/']),
@@ -61,14 +58,12 @@ with tempfile.TemporaryDirectory(prefix='ai-reviewer-context-') as temporary:
     text = (bundle/'context.txt').read_text()
     inventory = {item['path']:item for item in json.loads((bundle/'context-files.json').read_text())}
     assert json.loads((bundle/'bundle.json').read_text())['commit'] == commit
-    assert 'FROZEN instruction' in text and 'FROZEN dependency' in text and 'DIRTY' not in text, (inventory, text[:1000], text[-1000:])
+    assert 'FROZEN instruction' in text and 'DIRTY' not in text, (inventory, text[:1000], text[-1000:])
     assert 'SHELL' in text and 'LINKS' in text and 'SECRET-OTHER' not in text
     assert 'ledger.md:5 (selected section)' in text
-    assert 'EXCLUDED' not in text and 'src/excluded.ts' not in inventory
     assert inventory['missing.md']['status'] == 'missing-at-commit'
     assert inventory['large.md']['status'] == 'capped' and inventory['large.md']['bytes'] == 65536
     assert 'inactive.md' not in inventory
-    assert 'src/helper.ts' in inventory
     # Whole-file context overrides section rules regardless of declaration order.
     profile['contextRules'].append(dict(paths=['ledger.md']))
     profile_path.write_text(json.dumps(profile))
@@ -95,7 +90,6 @@ with tempfile.TemporaryDirectory(prefix='ai-reviewer-context-') as temporary:
     changed = {item['path']: item for item in json.loads((named/'changed-files.json').read_text())}
     assert set(changed) == set(names), changed
     assert changed[names[1]]['status'].startswith('R') and changed[names[1]]['oldPath'] == 'app/plain.ts', changed
-    assert (named/changed[names[0]]['snapshotPath']).read_text() == 'export const changed = 1;\n', changed
     assert 'café' in (named/'diff.patch').read_text() and 'export const changed' in (named/'context.txt').read_text()
     # A context path cannot escape the bundle/source boundary.
     profile['contextRules'] = [dict(paths=['../escape'])]
@@ -119,7 +113,7 @@ with tempfile.TemporaryDirectory(prefix='ai-reviewer-context-') as temporary:
 let decoder = JSONDecoder()
 let profile = try decoder.decode(ReviewProfile.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
 func ids(_ path: String, old: String? = nil, diff: String = "") -> Set<String> {
-    Set(runnableAgents(profile: profile, changedFiles: [ChangedFile(status: "M", path: path, oldPath: old, snapshotPath: nil, snapshotBytes: nil, snapshotCapped: false)], diffText: diff).map(\\.id))
+    Set(runnableAgents(profile: profile, changedFiles: [ChangedFile(status: "M", path: path, oldPath: old)], diffText: diff).map(\\.id))
 }
 let ui = ids("app/components/links/link-settings.tsx", diff: "variantLink Shopify fulfilment cancellation")
 precondition(ui.contains("ui") && !ui.contains("integrator") && !ui.contains("workflow"))
@@ -233,4 +227,4 @@ print("Drifted finding formats passed")
     executable = home/'routing'
     subprocess.run(['swiftc',str(harness),'-o',str(executable)],check=True)
     subprocess.run([str(executable),str(root/'scripts/fixtures/routed-review.json')],check=True)
-print('Context checks passed (frozen evidence, sections, imports, omissions, caps, traversal and routing).')
+print('Context checks passed (frozen evidence, sections, omissions, caps, traversal and routing).')

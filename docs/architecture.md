@@ -11,8 +11,12 @@ How the app is put together, and why. The [README](../README.md) says how to use
 
 ## Process boundary
 
-The app is the only process that reads the watched repository. A provider gets a folder with a copy of what it needs: the
-commit's details, its diff and the changed files, each up to a size limit.
+The app is the only process that reads the watched repository. A provider gets the commit's details, its diff and the smaller
+changed files in its instructions. Everything else it looks up in a clean copy of the project at that commit, which the app
+takes out of Git and deletes after the review.
+
+Every provider looks things up with the same three read-only tools, which are the app's own (`ProjectTools.swift`). So they
+all see the same, and what they can reach is decided in one place and not by the rules of each provider.
 
 | Provider | How it runs |
 | --- | --- |
@@ -21,10 +25,11 @@ commit's details, its diff and the changed files, each up to a size limit.
 | OpenRouter | An HTTPS request from the app |
 
 - The app's `sandbox-exec` profile keeps a run away from the repository and from the provider's own home folder.
-- Codex runs without the apps, plugins and web search of the ChatGPT account: those work outside the sandbox.
+- Codex runs without the apps, plugins and web search of the ChatGPT account: those work outside the sandbox. Its commands are
+  off too, because they cannot start inside ours.
 - A run's folder is removed afterwards. Folders of runs that were cut short are removed at the next start.
-- Providers do not read agent files, rules or scripts from the repository. All instructions come from the review profile and
-  the settings.
+- A provider starts in an empty folder, so it does not take the project's agent files, rules or scripts for instructions. All
+  instructions come from the review profile and the settings.
 
 ## Signing in
 
@@ -40,7 +45,8 @@ commit's details, its diff and the changed files, each up to a size limit.
 1. The watcher looks at the HEAD of every watched worktree and walks its recent commits, up to `sweepDepth`.
 2. Commits that are already in the ledger, merges, empty commits, and those marked `[skip-review]` or `[no-review]` are passed
    over. One that is too large is recorded as skipped.
-3. The commit is copied into a bundle in the cache folder, with the review profile and the instructions.
+3. The commit's diff and documents are saved in a bundle in the cache folder, with the review profile. The project as it was at
+   the commit goes into the folder of the run.
 4. The agents that apply run side by side, up to `maxParallelReviews` for each commit. Up to `maxParallelCommitReviews` commits
    are reviewed at once. Every run has a time limit.
 5. Their findings are merged in the profile's order into one report, which is copied to the reports folder.
@@ -81,6 +87,7 @@ The command line is the same program. It reads the same settings and ledger, and
 | `Git.swift`, `ReviewBundle.swift` | Reading the repository and its worktrees, and copying a commit for review |
 | `ReviewAgents.swift`, `ReviewPrompt.swift`, `ReviewReport.swift` | Running the agents of one review, what each is told, and the report made of what they found |
 | `Engines.swift`, `CodexEngine.swift` and one more for each provider | Running a provider, and the sandbox around it |
+| `ProjectTools.swift` | What an agent can look up in the project, and the server that offers it |
 | `EngineProcess.swift` | Starting a provider's tool, its time limit, and stopping it with everything it started |
 | `ReviewLedger.swift`, `ReviewHistory.swift` | The ledger, and the list of reviews made of it |
 | `Settings.swift`, `SettingsFile.swift`, `ReviewProfile.swift`, `AgentSettings.swift` | The settings, and which agents there are and what each is told |

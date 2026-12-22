@@ -66,13 +66,13 @@ func antigravitySandboxSubpaths(for executable: String) -> [String] {
     }
 }
 
-/// Session-only settings. It may read its bundle, and nothing else: the sandbox has to let the tool itself reach the login
-/// keychain, but not the model. Edits, shell commands, URL fetches, downloads and MCP are denied too, and headless print
-/// mode denies whatever else would ask for permission. Rules take whole folders by their full path, not patterns.
-func antigravityReviewSettings(bundlePath: String, keychainPaths: [String]) throws -> String {
+/// Session-only settings. It may use the project tools and nothing else: the sandbox has to let the tool itself reach the
+/// login keychain, but not the model. Headless print mode denies whatever would ask for permission. Rules take whole
+/// folders by their full path, not patterns. In its own folder it finds how the tools work and what they returned.
+func antigravityReviewSettings(ownFolder: String, keychainPaths: [String]) throws -> String {
     let denied = keychainPaths.map { "read_file(\($0))" }
-        + ["write_file(*)", "command(*)", "read_url(*)", "execute_url(*)", "download_url(*)", "mcp(*)"]
-    let settings = ["permissions": ["allow": ["read_file(\(bundlePath))"], "deny": denied]]
+        + ["write_file(*)", "command(*)", "read_url(*)", "execute_url(*)", "download_url(*)"]
+    let settings = ["permissions": ["allow": ["mcp(\(ProjectTools.serverName)/*)", "read_file(\(ownFolder))"], "deny": denied]]
     return String(decoding: try JSONSerialization.data(withJSONObject: settings, options: [.sortedKeys, .withoutEscapingSlashes]), as: UTF8.self)
 }
 
@@ -144,7 +144,7 @@ func antigravityFailureMessage(status: String, error: String, logTail: String) -
 
 func runAntigravityExecution(
     config: AppConfig,
-    bundleURL: URL,
+    projectURL: URL,
     prompt: String,
     model: String?,
     outputURL: URL,
@@ -178,10 +178,14 @@ func runAntigravityExecution(
         try? FileManager.default.removeItem(at: scratchKeychainsURL)
     }
 
+    try writeData(
+        ProjectToolServer(projectURL: projectURL).configuration(),
+        to: homeURL.appendingPathComponent(".gemini/config/mcp_config.json")
+    )
     let sandboxURL = runURL.appendingPathComponent("antigravity.sb")
     try writeData(
         Data(sandboxProfile(
-            bundleURL: bundleURL,
+            projectURL: projectURL,
             runURL: runURL,
             authHomeURL: homeURL,
             outputURL: outputURL,
@@ -218,13 +222,14 @@ func runAntigravityExecution(
     ]
 
     let settings = try antigravityReviewSettings(
-        bundlePath: bundleURL.path, keychainPaths: [realKeychainsURL.path, scratchKeychainsURL.path]
+        ownFolder: homeURL.appendingPathComponent(".gemini/antigravity-cli").path,
+        keychainPaths: [realKeychainsURL.path, scratchKeychainsURL.path]
     )
     let exitStatus = try runEngineProcess(
         "antigravity", executable: "/usr/bin/sandbox-exec",
         arguments: ["-f", sandboxURL.path, executable]
             + antigravityReviewArguments(settings: settings, model: model, timeoutSeconds: config.runTimeoutSeconds),
-        environment: environment, directory: bundleURL,
+        environment: environment, directory: try ProjectToolServer.emptyFolder(in: runURL),
         input: try antigravityPromptMessage(prompt), scratch: runURL, output: resultHandle, errors: logHandle,
         timeoutSeconds: config.runTimeoutSeconds
     )
