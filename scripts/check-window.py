@@ -876,12 +876,22 @@ try { await bridge.postMessage({ do: 'done', ids: ['x'], done: true }) } catch {
 check('nothing written', refused);
 """)
     assert done.read_text() == marks[:-5], "the damaged file was written over"
+    # Somebody repairs it while the window is open.
+    (home / "marks").write_text(marks)
+    repair = subprocess.Popen(["sh", "-c", f"sleep 2; cat '{home}/marks' > '{done}'"])
+    run("repaired done marks", """
+check('damaged at first', data.status.problem?.title.includes('marked as done'), data.status.problem);
+for (let n = 0; n < 40 && data.status.problem; n++) { await new Promise((later) => setTimeout(later, 150)); await bridge.postMessage({ do: 'checkProviders' }) }
+await until(() => !data.status.problem?.title.includes('marked as done'), 'the warning to go');
+""")
+    repair.wait()
+    done.write_text(marks[:-5])
     # When the new file cannot be written, nothing changes.
     support.chmod(0o500)
     run("no room for a new file", """
 let refused = false;
 try { await bridge.postMessage({ do: 'newDone' }) } catch { refused = true }
-await new Promise((later) => setTimeout(later, 2500));
+await bridge.postMessage({ do: 'checkProviders' });
 check('still says so', refused && data.status.problem?.title.includes('marked as done'), [refused, data.status.problem]);
 """)
     support.chmod(0o700)

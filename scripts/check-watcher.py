@@ -262,6 +262,10 @@ def cursor_takes_its_time(home):
     cursor.chmod(0o755)
     s.environment["CURSOR_API_KEY"] = "pretend"
     sha = s.commit("a")
+    # It was reviewed in other worktrees long ago. What those left says nothing about how far this one is.
+    for name in "abmyz":
+        (s.home / f"cache/bundles/{name}-{sha}").mkdir(parents=True)
+        os.utime(s.home / f"cache/bundles/{name}-{sha}", (1e9, 1e9))
     s.start()
     s.until("an agent to start", lambda: (s.control / "reading").exists())
     running = s.activity()["reviewing"][0]
@@ -531,6 +535,16 @@ def fresh_start_with_damaged_project(home):
     time.sleep(1.1)
     s.state_path.unlink()
     s.reviewed(newest, 20)
+    # One that is owed and on a branch that nobody has checked out is still found and reviewed.
+    s.git("checkout", "-q", "-b", "aside", cwd=side)
+    s.mode("slow4")
+    s.commit("c", cwd=side)
+    s.until("busy", lambda: s.activity()["reviewing"])
+    owed = s.commit("d", cwd=side)
+    s.until("owed", lambda: owed in s.state().get("owed", []))
+    s.git("checkout", "-q", "side", cwd=side)
+    s.mode("ok")
+    s.reviewed(owed)
 
 
 def asked_for_and_failed(home):

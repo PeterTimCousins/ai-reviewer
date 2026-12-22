@@ -5724,7 +5724,7 @@ func preferredReviewPath(_ record: ReviewRecord) -> String? {
 /// The commits in the window: the newest ones, and further back or on a branch that no worktree is on any more, those
 /// that are still to be reviewed, were reviewed since the oldest of the newest, or have something open.
 func listedHistoryLines(
-    _ lines: [ReviewHistoryLine], config: AppConfig, state: ReviewState, active: Set<String>, open: Set<String> = []
+    _ lines: [ReviewHistoryLine], config: AppConfig, state: ReviewState, repoPath: String, active: Set<String>, open: Set<String> = []
 ) -> [ReviewHistoryLine] {
     var newest = Set<String>()
     var oldest = Date.distantPast
@@ -5744,7 +5744,6 @@ func listedHistoryLines(
     wanted.subtract(newest)
     var listed = lines.filter { newest.contains($0.sha) || wanted.contains($0.sha) }
     wanted.subtract(listed.map(\.sha))
-    let repoPath = repoURL(config: config).path
     guard !wanted.isEmpty, let names = namesHolding(wanted, repoPath: repoPath), !names.isEmpty, let output = try? runGit(
         repoPath: repoPath, arguments: ["log", "--no-walk", "--format=\(ReviewHistoryLine.format)"] + names.keys.sorted()
     ) else {
@@ -5756,7 +5755,7 @@ func listedHistoryLines(
             continue
         }
         listed.append(ReviewHistoryLine(
-            worktreeID: reportWorktreeID(config: config), worktreePath: standardizedWorktreePath(repoPath),
+            worktreeID: reportWorktreeID(config: config), worktreePath: standardizedWorktreePath(repoURL(config: config).path),
             worktreeBranch: names[String(parts[1].prefix { $0 != "\u{1f}" })], committed: committed, line: parts[1]
         ))
     }
@@ -5829,9 +5828,10 @@ func loadReviewHistory(
 ) throws -> [ReviewHistoryItem] {
     let state = try loadedState ?? loadState(config: config)
     let byCommit = try ledgerIndexes(config: config)
+    let targets = try targets ?? configuredWorktreeTargets(config: config)
     let historyLines = listedHistoryLines(
-        try reviewHistoryLines(config: config, targets: targets ?? configuredWorktreeTargets(config: config), unreadable: unreadable),
-        config: config, state: state,
+        try reviewHistoryLines(config: config, targets: targets, unreadable: unreadable),
+        config: config, state: state, repoPath: readableRepoPath(config: config, targets: targets),
         active: Set(runningCommits.union(queuedCommits).compactMap { $0.split(separator: ":").last.map(String.init) }),
         open: Set(byCommit.reviewedByCommit.values.filter(isOpen).map(\.sha))
     )

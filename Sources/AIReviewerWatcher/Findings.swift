@@ -141,6 +141,7 @@ final class DoneFindings: @unchecked Sendable {
     private var saved: Saved
     private var keys: Set<String>
     private var unreadable: String?
+    private var unreadableStamp = ""
 
     init(url: URL = appSupportURL().appendingPathComponent("done-findings.json"), now: Date = Date()) {
         self.url = url
@@ -160,6 +161,24 @@ final class DoneFindings: @unchecked Sendable {
             let first = text.range(of: #"(?<="since":")\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ(?=")"#, options: .regularExpression)
             saved.since = first.map { String(text[$0]) } ?? ""
             unreadable = "\(url.path): \(describeDecodingError(error))"
+            unreadableStamp = fileStamp(url)
+        }
+    }
+
+    /// Picks up a file that could not be read and has been put right since. True when it did.
+    func readAgainIfFixed() -> Bool {
+        lock.withLock {
+            guard unreadable != nil, case let stamp = fileStamp(url), stamp != unreadableStamp else {
+                return false
+            }
+            unreadableStamp = stamp
+            guard let read = try? JSONDecoder().decode(Saved.self, from: Data(contentsOf: url)) else {
+                return false
+            }
+            saved = read
+            keys = Set(read.done)
+            unreadable = nil
+            return true
         }
     }
 

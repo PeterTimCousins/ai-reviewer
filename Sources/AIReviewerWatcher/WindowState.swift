@@ -252,6 +252,9 @@ final class WindowStateBuilder: @unchecked Sendable {
 
     /// Each part as JSON, so the window is only sent the ones that changed.
     func parts(_ input: WindowInput) -> [String: String] {
+        if done.readAgainIfFixed() {
+            history = nil
+        }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         func json(_ value: some Encodable) -> String {

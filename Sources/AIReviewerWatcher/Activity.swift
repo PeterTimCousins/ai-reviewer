@@ -383,7 +383,11 @@ private func runningReview(sha: String, startedAt: Date, config: AppConfig, repo
         at: bundlesURL(config: config),
         includingPropertiesForKeys: [.contentModificationDateKey]
     )) ?? []
-    guard let bundle = bundles.first(where: { $0.lastPathComponent.hasSuffix("-\(sha)") }) else {
+    // The same commit can have been reviewed in another worktree before. The one written to last is this one.
+    func changed(_ url: URL) -> Date {
+        (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+    }
+    guard let bundle = bundles.filter({ $0.lastPathComponent.hasSuffix("-\(sha)") }).max(by: { changed($0) < changed($1) }) else {
         return review
     }
     if let data = try? Data(contentsOf: bundle.appendingPathComponent("bundle.json")),
@@ -690,7 +694,7 @@ func buildActivitySnapshot(config: AppConfig, targets listed: Result<[WorktreeTa
     if let first = blocking.first {
         snapshot.health = .blocked
         snapshot.healthSummary = "Reviews are blocked: \(first.title). \(first.advice)"
-    } else if let error = snapshot.ledgerError {
+    } else if let error = snapshot.worktreeError ?? snapshot.ledgerError {
         snapshot.health = .blocked
         snapshot.healthSummary = "Reviews are blocked. \(error)"
     } else if snapshot.consecutiveFailures >= 3 {

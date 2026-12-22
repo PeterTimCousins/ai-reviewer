@@ -159,6 +159,14 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-activity-") as temporary:
     [error] = report["errors"]
     assert error["sha"] == shas[2] and error["kind"] == "timeout", report
 
+    # Without the project folder nothing is reviewed, whatever else is well.
+    saved = config_path.read_text()
+    write_state(reviewed=[(shas[0], 5)])
+    config_path.write_text(json.dumps(dict(json.loads(saved), repoPath=str(home / "moved away"))))
+    report = activity(expected_exit=20)
+    assert report["health"] == "blocked" and "moved away" in report["summary"] and not report["willReviewNewCommits"], report
+    config_path.write_text(saved)
+
     # What holds up every review cannot be cleared away while it is still going on.
     limit = "Claude usage limit reached; the review will be retried later."
     clear = [binary, "activity", "--config", str(config_path), "dismiss-errors"]

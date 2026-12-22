@@ -287,7 +287,7 @@ func pendingReviews(config: AppConfig, targets: [WorktreeTarget], now: Date = Da
     let index = try ledgerIndexes(config: config)
     let state = try loadState(config: config)
     let baseline = state.ignoreCommitsBefore.flatMap(isoDate)
-    let repoPath = repoURL(config: config).path
+    let repoPath = readableRepoPath(config: config, targets: targets)
     let inUse = config.enginesInUse()
     var pending = PendingReviews()
     var seen = Set<String>()
@@ -379,7 +379,7 @@ func pendingReviews(config: AppConfig, targets: [WorktreeTarget], now: Date = Da
         where index.reviewedByCommit[commit] == nil && index.skippedByCommit[commit] == nil {
         switch branchHolds(commit, repoPath: repoPath) {
         case true:
-            pending.tasks.append(PendingReviewTask(config: config, commit: commit))
+            pending.tasks.append(PendingReviewTask(config: configForWorktree(config, path: repoPath), commit: commit))
         case false:
             skip(commit, config: config, reason: abandonedCommitReason)
         default:
@@ -401,6 +401,13 @@ func pendingReviews(config: AppConfig, targets: [WorktreeTarget], now: Date = Da
         }
     }
     return pending
+}
+
+/// Where to ask Git about the project as a whole: its folder, or another worktree when that one is damaged.
+func readableRepoPath(config: AppConfig, targets: [WorktreeTarget]) -> String {
+    let folder = repoURL(config: config).path
+    let isDamaged = targets.contains { $0.head.isEmpty && $0.path == standardizedWorktreePath(folder) }
+    return isDamaged ? targets.first { !$0.head.isEmpty }?.path ?? folder : folder
 }
 
 let abandonedCommitReason = "The commit is no longer on any branch."
