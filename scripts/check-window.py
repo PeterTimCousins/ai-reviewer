@@ -167,6 +167,8 @@ check('headline', text('.f h4') === 'Refunds are paid twice.', text('.f h4'));
 check('code is marked', $('.f code')?.innerText === 'pays');
 check('fix', text('.f .txt').includes('keep the payment key'), text('.f .txt'));
 check('parts', all('.sec').map((s) => s.textContent).join() === 'Must fix1,Worth checking1,Minor1', all('.sec').map((s) => s.innerText));
+const edge = (s) => Math.round($(s).getBoundingClientRect().right);
+check('cards line up', edge('.f') === edge('.one') - 21 && all('.f .end').every((e) => e.offsetTop === e.parentElement.firstElementChild.offsetTop), [edge('.f'), edge('.one')]);
 check('several agents', /Found by Security and Authorization and \\w+/.test(all('.f')[1].innerText), all('.f')[1].innerText);
 await click('.chip[aria-pressed]');
 await until(() => all('.f').length === 1, 'one agent to be shown');

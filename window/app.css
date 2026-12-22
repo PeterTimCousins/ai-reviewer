@@ -157,7 +157,7 @@ button.chip:hover { background: var(--soft) }
 .sec { display: flex; align-items: center }
 .sec .st { margin-right: 7px }
 .sec span { color: var(--quiet); font-weight: 500; font-size: 13px; margin-left: 8px }
-.f { margin: 0 20px 10px; padding: 16px; border-radius: 10px }
+.f { margin: 0 calc(20px - var(--bar, 0px)) 10px 20px; padding: 16px; border-radius: 10px }
 .f.big { background: var(--soft) }
 .f .top { display: flex; gap: 12px; align-items: flex-start }
 .f h4 { font-size: 15px; line-height: 1.35; text-wrap: pretty; flex: 1; min-width: 0; padding-top: 4px; overflow-wrap: anywhere }
@@ -167,9 +167,9 @@ button.chip:hover { background: var(--soft) }
 .txt p { margin-top: 6px }
 .txt p b { display: block; font-size: 13px; margin-top: 10px }
 code { font: 12.5px ui-monospace, Menlo, monospace; background: var(--sec); padding: 1px 4px; border-radius: 4px }
-.meta { display: flex; align-items: center; gap: 4px 14px; flex-wrap: wrap; margin-top: 12px }
-.meta .end { margin-left: auto }
-.min { border: 1px solid var(--line); border-radius: 10px; margin: 0 20px 20px; overflow: hidden }
+.meta { display: flex; align-items: center; gap: 14px; margin-top: 12px }
+.meta .end { margin-left: auto; flex: none }
+.min { border: 1px solid var(--line); border-radius: 10px; margin: 0 calc(20px - var(--bar, 0px)) 20px 20px; overflow: hidden }
 .min > div + div { border-top: 1px solid var(--line) }
 .mr { display: grid; grid-template-columns: auto minmax(0, 1fr) 16px; gap: 12px; align-items: center; width: 100%; min-height: 46px; padding: 9px 14px }
 .mr:hover { background: var(--soft) }
@@ -183,7 +183,7 @@ code { font: 12.5px ui-monospace, Menlo, monospace; background: var(--sec); padd
 .prog i { display: block; height: 100%; background: var(--ring); transition: width .5s }
 
 /* Agents */
-.page { flex: 1; overflow: auto; padding: 0 20px 24px; display: flex; flex-direction: column; gap: 16px }
+.page { flex: 1; overflow: auto; padding: 0 calc(20px - var(--bar, 0px)) 24px 20px; display: flex; flex-direction: column; gap: 16px }
 .page > * { flex: none }
 .model { display: flex; align-items: center; gap: 14px; padding: 16px 20px }
 .model .big { width: 38px; height: 38px; border-radius: 10px; background: var(--soft); display: grid; place-items: center; flex: none }

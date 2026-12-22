@@ -1136,7 +1136,8 @@ func runWindowSnapshot(outputPath: String) {
         ("first-time", NSSize(width: 1290, height: 820), "show({ reviews: [], status: { ...data.status, needsProject: true } })")
     ]
     let done = copy.appendingPathExtension("done")
-    runTrial(configURL: copy, done: DoneFindings(url: done)) { delegate in
+    // As if first opened a day ago, so there is something to check in the pictures.
+    runTrial(configURL: copy, done: DoneFindings(url: done, now: Date().addingTimeInterval(-86_400))) { delegate in
         defer {
             try? FileManager.default.removeItem(at: copy)
             try? FileManager.default.removeItem(at: done)

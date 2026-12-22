@@ -289,7 +289,7 @@ function reviewBody(review, all, findings) {
 
 const shorten = (text, length) => text.length <= length ? text : `${text.slice(0, Math.max(text.lastIndexOf(' ', length), length / 2))}…`
 const place = (f) => f.path ? `<button class="link cut" data-a="openFile:${esc(f.id)}" title="Open ${esc(f.path)}">${esc(f.path.split('/').pop())}${f.line ? `, line ${f.line}` : ''}</button>` : ''
-const credit = (f) => `<span class="quiet">Found by ${esc(words(raisedBy(f).map(agentName)))}</span>`
+const credit = (f) => `<span class="quiet cut" title="${esc(words(raisedBy(f).map(agentName)))}">Found by ${esc(words(raisedBy(f).map(agentName)))}</span>`
 const findingText = (f) => [
   f.problem && `<p>${rich(f.problem)}</p>`,
   f.fix && `<p><b>How to fix it</b>${rich(f.fix)}</p>`,
@@ -837,7 +837,17 @@ addEventListener('keydown', (event) => {
     if (next && ui.open && next.classList.contains('row')) act(next.dataset.a)
   }
 })
-addEventListener('resize', () => { if (ui.pop) { ui.pop = null; draw() } })
+/** With a mouse attached macOS gives scrollbars room of their own. Cards line up with what is above them all the same. */
+function measureScrollbar() {
+  const box = document.createElement('div')
+  box.style.cssText = 'position:absolute;visibility:hidden;width:60px;height:60px;overflow:scroll'
+  document.body.append(box)
+  document.documentElement.style.setProperty('--bar', `${Math.min(20, box.offsetWidth - box.clientWidth)}px`)
+  box.remove()
+}
+measureScrollbar()
+addEventListener('focus', measureScrollbar)
+addEventListener('resize', () => { measureScrollbar(); if (ui.pop) { ui.pop = null; draw() } })
 
 // ---------- Opened from the menu bar or Terminal
 
