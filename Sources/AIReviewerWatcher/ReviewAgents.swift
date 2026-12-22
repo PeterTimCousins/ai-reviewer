@@ -142,7 +142,7 @@ func runProfileAgents(
     }
     try? writeData(JSONEncoder().encode(agents.map(\.id)), to: plannedAgentsURL(bundleURL: bundleURL))
 
-    let sharing = SharedPrompts()
+    let sharing = SharedPrompts(agents: agents.compactMap { settings[$0.id] })
     let queue = OperationQueue()
     queue.maxConcurrentOperationCount = parallelism
     for (index, agent) in agents.enumerated() {

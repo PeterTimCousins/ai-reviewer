@@ -151,7 +151,7 @@ func runReviewExecution(
     switch config.resolvedAIProvider {
     case .codex:
         try runCodexExecution(
-            config: config, projectURL: projectURL, prompt: prompt.text, model: model, reasoningEffort: reasoningEffort,
+            config: config, projectURL: projectURL, prompt: prompt, sharing: sharing, model: model, reasoningEffort: reasoningEffort,
             outputURL: outputURL, logURL: logURL, homeURL: homeURL, tmpURL: tmpURL, keys: keys
         )
     case .cursor:

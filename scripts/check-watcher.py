@@ -665,7 +665,7 @@ def what_the_model_says(home):
 
     def fails_with(text):
         codex.write_text(
-            "#!/bin/bash\ncat > /dev/null\ncd \"$CODEX_HOME\"\n"
+            "#!/bin/bash\n[ \"$1\" = features ] && exit 0\ncat > /dev/null\ncd \"$CODEX_HOME\" || exit 1\n"
             "if grep -rq sk-throwaway . || ! grep -q plan auth.json || [ \"$(stat -f %Lp auth.json)\" != 600 ]; then\n"
             "  printf 'codex\\nthe sign-in was copied wrongly\\n' >&2; exit 1\nfi\n"
             f"printf '{text}' >&2\nexit 1\n"
@@ -1020,8 +1020,58 @@ def shared_part_is_paid_for_once(home):
     assert len({part["text"] for part in own}) == 3 and all(len(part["text"]) < 5_000 and "cache_control" not in part for part in own), own
 
 
+def codex_continues_one_session(home):
+    """OpenAI only reuses text within a session. One reads what all agents get, and each continues its own copy of it. When that
+    does not work the agents send everything themselves."""
+    s = Setup(home, aiProvider="codex")
+    (s.home / "auth.json").write_text(json.dumps({"tokens": {"access_token": "plan"}}))
+    codex = s.home / ".local/bin/codex"
+    calls = s.control / "calls"
+    session = "0199aaaa-bbbb-7ccc-8ddd-eeeeffff0000"
+    codex.write_text(f"""#!/bin/bash
+[ "$1" = features ] && exit 0
+continues=none; keeps=yes
+while [ $# -gt 0 ]; do
+  case "$1" in --output-last-message) out=$2; shift;; --ephemeral) keeps=no;; resume) continues=$2; shift;; esac; shift
+done
+file=$CODEX_HOME/sessions/2026/01/01/rollout-2026-01-01T00-00-00-{session}.jsonl
+prompt=$(base64 | tr -d '\\n')
+[ $continues = none ] || had=$(cat "$file")
+/usr/bin/nc 127.0.0.1 {s.listen()} <<< "calls $keeps $continues ${{had:-nothing}} $prompt"
+if [ $keeps = yes ]; then
+  [ "$(cat '{s.control}/reader')" = works ] || exit 1
+  sleep 1; mkdir -p "$(dirname "$file")"; echo has-read > "$file"; touch "$CODEX_HOME/state.sqlite"; echo READY > "$out"; exit 0
+fi
+[ -e "$CODEX_HOME/state.sqlite" ] && exit 1
+[ $continues != none ] && [ "$(cat '{s.control}/agents')" = refuse ] && exit 1
+echo written >> "$file"; echo NO_ISSUES > "$out"
+""")
+    codex.chmod(0o755)
+
+    def review(text, reader="works", agents="work"):
+        (s.control / "reader").write_text(reader)
+        (s.control / "agents").write_text(agents)
+        calls.unlink(missing_ok=True)
+        s.reviewed(s.commit(text))
+        found = [line.split() for line in calls.read_text().splitlines()]
+        return [(*call[:3], base64.b64decode(call[3]).decode()) for call in found]
+
+    s.commit("before")
+    s.start()
+    reader, *agents = review("the text to review")
+    assert reader[:3] == ("yes", "none", "nothing") and "the text to review" in reader[3], reader
+    assert len(agents) == 3 and all(call[:3] == ("no", session, "has-read") for call in agents), agents
+    assert len({call[3] for call in agents}) == 3 and all("the text to review" not in call[3] for call in agents), agents
+
+    reader, *agents = review("more to review", reader="breaks")
+    assert len(agents) == 3 and all(call[1] == "none" and "more to review" in call[3] for call in agents), agents
+    reader, *agents = review("even more to review", agents="refuse")
+    whole = [call for call in agents if call[1] == "none"]
+    assert len(whole) == 3 and all("even more to review" in call[3] for call in whole), agents
+
+
 scenarios = [
-    every_provider_sees_the_same, shared_part_is_paid_for_once,
+    every_provider_sees_the_same, shared_part_is_paid_for_once, codex_continues_one_session,
     waiting_commit_whose_branch_moves, waiting_commit_after_a_restart, result_that_cannot_be_saved, outage_with_docs_commits, what_the_model_says,
     commit_nobody_reads, cursor_sign_in, asked_for_and_failed, cursor_takes_its_time, first_start_with_worktrees, fresh_start_with_damaged_project,
     asked_for_in_a_worktree_that_went, sign_in_renewed_while_running, sign_in_that_ends_soon, failed_again, key_printed_before_a_hang, provider_that_repeats_a_key, interrupted_command, helper_that_will_not_stop, renamed_branch, damaged_worktree, repaired_worktree, unreadable_ledger,

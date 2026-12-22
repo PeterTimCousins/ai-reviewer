@@ -113,9 +113,42 @@ func claudeReviewArguments(server: ProjectToolServer, model: String?, reasoningE
 /// The agents of a review that send the same text first. A provider can only reuse it once it has started to answer the first
 /// one, so that one goes alone and the others follow as soon as it has.
 final class SharedPrompts: @unchecked Sendable {
+    /// How long an agent waits for that. After it, it is quicker to send everything itself.
+    static let patienceSeconds = 30
+
+    private let agents: [AgentExecution]
     private let changed = NSCondition()
     private var sent: Set<String> = []
     private var ready: Set<String> = []
+    private var sessions: [String: URL] = [:]
+
+    init(agents: [AgentExecution]) {
+        self.agents = agents
+    }
+
+    /// A session that has read the shared text, for the agents to continue from. The first agent starts it and the others get
+    /// the same one. None when there is nobody to share it with, or when it did not work out.
+    func session(_ provider: AIProvider, model: String?, start: () throws -> URL?) rethrows -> URL? {
+        guard agents.filter({ $0.provider == provider && $0.model == model }).count > 1 else {
+            return nil
+        }
+        let key = sessionKey(provider, model)
+        if isFirst(key) {
+            defer { isReady(key) }
+            let session = try start()
+            changed.withLock { sessions[key] = session }
+        }
+        return changed.withLock { sessions[key] }
+    }
+
+    /// After a failure the agents send everything themselves, in case the session was the reason.
+    func forgetSession(_ provider: AIProvider, model: String?) {
+        changed.withLock { sessions[sessionKey(provider, model)] = nil }
+    }
+
+    private func sessionKey(_ provider: AIProvider, _ model: String?) -> String {
+        "session \(provider.rawValue) \(model ?? "")"
+    }
 
     /// True for the first, which has to call `isReady`. The others return when it has, and in any case after a while.
     func isFirst(_ key: String) -> Bool {
@@ -124,7 +157,7 @@ final class SharedPrompts: @unchecked Sendable {
         guard !sent.insert(key).inserted else {
             return true
         }
-        let limit = Date().addingTimeInterval(30)
+        let limit = Date().addingTimeInterval(TimeInterval(Self.patienceSeconds))
         while !ready.contains(key), changed.wait(until: limit) {}
         return false
     }
