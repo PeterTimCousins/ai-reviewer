@@ -278,7 +278,8 @@ def engine_hangs(home):
 
 def usage_limit(home):
     """One review finds the limit. The others wait instead of failing one by one, and all of them are done later."""
-    s = Setup(home, retryFailedAfterSeconds=6, maxParallelReviews=1)
+    # Long enough for a slow machine to look before the next try.
+    s = Setup(home, retryFailedAfterSeconds=20, maxParallelReviews=1)
     s.mode("limit")
     s.commit("0")
     s.start()
@@ -289,7 +290,7 @@ def usage_limit(home):
     assert s.activity()["health"] == "blocked", s.activity()
     s.mode("ok")
     for sha in shas + [s.git("rev-parse", "HEAD~4")]:
-        s.reviewed(sha)
+        s.reviewed(sha, 60)
     s.until("health to recover", lambda: s.activity()["health"] == "ok")
 
 

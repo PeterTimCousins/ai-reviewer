@@ -92,7 +92,7 @@ svg.i { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-widt
 .tab:hover { color: var(--fg) }
 .tab.on { background: var(--sec); color: var(--fg) }
 .tab span { margin-left: 5px; font-variant-numeric: tabular-nums; color: var(--quiet) }
-.note { display: flex; gap: 12px; padding: 9px 16px; border-bottom: 1px solid var(--line); flex: none }
+.note { display: flex; align-items: flex-start; gap: 12px; padding: 9px 16px; border-bottom: 1px solid var(--line); flex: none }
 .note .link { flex: none; white-space: nowrap }
 .tried { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; margin: 16px calc(20px - var(--bar, 0px)) 0 20px; padding: 12px 16px; border: 1px solid var(--line); border-radius: 10px }
 .tried p { flex: 1 1 300px; color: var(--quiet) }

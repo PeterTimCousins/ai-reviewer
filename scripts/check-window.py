@@ -129,13 +129,14 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-window-") as temporary:
     def saved():
         return json.loads(path.read_text())
 
-    def run(name, script, appearances=("light",), size=None):
-        """Runs a script in the window. It lists what it found wrong in `wrong`."""
+    def run(name, script, appearances=("light",), size="1290x820"):
+        """Runs a script in the window. It lists what it found wrong in `wrong`. The size is always given, because a small
+        screen makes the window smaller."""
         file = home / "script.js"
         file.write_text(HELPERS + script + "\nreturn wrong.length ? wrong.join('\\n') : 'ok'")
         for look in appearances:
             result = subprocess.run(
-                [binary, "window-check", str(path), str(file), look, *([size] if size else [])], capture_output=True, text=True, env=environment, timeout=60, cwd=root
+                [binary, "window-check", str(path), str(file), look, size], capture_output=True, text=True, env=environment, timeout=60, cwd=root
             )
             assert result.returncode == 0 and result.stdout.strip() == "ok", f"{name} ({look})\n{result.stdout}{result.stderr}"
 
@@ -281,6 +282,18 @@ await act('open:done0');
 const tabs = $('.split .tabs'), last = all('.split .tab').at(-1).getBoundingClientRect();
 check('fits', tabs.scrollWidth <= tabs.clientWidth && last.right <= $('.list').getBoundingClientRect().right - 4 && text('.tab.on') === 'All' && all('.tab')[1].innerText === 'To check60', [tabs.scrollWidth, tabs.clientWidth, all('.tab').map((t) => t.innerText)]);
 """, size=size)
+
+    # Where the text beside it takes two lines as well.
+    run("a second click on a small window", """
+await click('.row');
+await act('tab:check');
+const link = button('Mark all as done').getBoundingClientRect();
+await click('Mark all as done');
+await until(() => button('Cancel', '.note'), 'the question');
+const cancel = button('Cancel', '.note').getBoundingClientRect();
+check('lands on Cancel', ['left', 'top', 'width', 'height'].every((side) => Math.abs(link[side] - cancel[side]) < 1), [link, cancel]);
+""", size="1000x640")
+
     # The cards line up with what is above them, whether or not there is so much that it scrolls.
     for size in ("1290x1100", "1290x500"):
         run(f"alignment at {size}", """
