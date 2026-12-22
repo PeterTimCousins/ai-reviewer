@@ -121,7 +121,7 @@ final class ReportCache: @unchecked Sendable {
 /// raises them again if they are still there.
 final class DoneFindings: @unchecked Sendable {
     private struct Saved: Codable {
-        /// Reviews before this were there before findings could be marked, and are not asked about.
+        /// Reviews that finished before this were there before findings could be marked, and are not asked about.
         var since: String
         /// Finding keys, oldest first.
         var done: [String]
@@ -135,7 +135,7 @@ final class DoneFindings: @unchecked Sendable {
     init(url: URL = appSupportURL().appendingPathComponent("done-findings.json"), now: Date = Date()) {
         self.url = url
         let read = (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(Saved.self, from: $0) }
-        saved = read ?? Saved(since: ISO8601DateFormatter().string(from: now.addingTimeInterval(-86_400)), done: [])
+        saved = read ?? Saved(since: ISO8601DateFormatter().string(from: now), done: [])
         keys = Set(saved.done)
         if read == nil {
             try? writeData(JSONEncoder().encode(saved), to: url)
@@ -157,7 +157,7 @@ final class DoneFindings: @unchecked Sendable {
     }
 
     /// False for a review so old that nobody is asked about it.
-    func asksAbout(committed date: String) -> Bool {
+    func asksAbout(reviewed date: String) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         guard let date = reviewDate(date), let since = reviewDate(saved.since) else {

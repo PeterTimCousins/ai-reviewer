@@ -265,20 +265,10 @@ func inspectProvider(_ provider: AIProvider, config: AppConfig) -> ProviderHealt
 
     switch provider {
     case .codex:
-        let authURL = URL(fileURLWithPath: expandedPath(config.codexHome)).appendingPathComponent("auth.json")
-        if let data = try? Data(contentsOf: authURL) {
-            health.signedIn = true
-            let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-            if object?["tokens"] is [String: Any] {
-                health.signInSummary = "Signed in with your ChatGPT plan"
-            } else if object?["OPENAI_API_KEY"] is String {
-                health.signInSummary = "Using an OpenAI key, which is billed separately from any plan"
-            } else {
-                health.signInSummary = "Signed in"
-            }
-        } else {
-            health.signInSummary = "Not signed in"
-        }
+        let hasFile = FileManager.default.fileExists(atPath: expandedPath(config.codexHome + "/auth.json"))
+        health.signedIn = codexPlanSignIn(home: config.codexHome) != nil
+        health.signInSummary = health.signedIn ? "Signed in with your ChatGPT plan"
+            : hasFile ? "Not signed in with a ChatGPT plan" : "Not signed in"
     case .cursor:
         if resolvedCursorAPIKey(config: config) != nil {
             health.signedIn = true
@@ -320,6 +310,20 @@ func inspectProvider(_ provider: AIProvider, config: AppConfig) -> ProviderHealt
     }
     return health
 }
+
+/// Codex's sign-in with a ChatGPT plan, without the API key its file can also hold. Nil when there is no plan.
+func codexPlanSignIn(home: String) -> Data? {
+    let url = URL(fileURLWithPath: expandedPath(home)).appendingPathComponent("auth.json")
+    guard let data = try? Data(contentsOf: url),
+          var saved = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+          let token = (saved["tokens"] as? [String: Any])?["access_token"] as? String, !token.isEmpty else {
+        return nil
+    }
+    saved["OPENAI_API_KEY"] = NSNull()
+    return try? JSONSerialization.data(withJSONObject: saved)
+}
+
+let codexSignedOutMessage = "Codex is not authenticated with a ChatGPT plan. Run `codex login` before starting AI Reviewer."
 
 // MARK: Terminal
 

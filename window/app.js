@@ -128,12 +128,12 @@ function say(text, undo) {
 // ---------- Reviews
 
 const open = (review) => review.must + review.look
-const kind = (review) => review.state !== 'done' ? review.state : review.must ? 'must' : review.look ? 'look' : review.serious && !settled(review) ? 'older' : 'clear'
+const kind = (review) => review.state !== 'done' ? review.state : !review.hasReport ? 'gone' : review.must ? 'must' : review.look ? 'look' : review.serious && !settled(review) ? 'older' : 'clear'
 // Reviews from before findings could be marked are not asked about, but it is not true that they were dealt with.
 const settled = (review) => !review.serious || review.settled
 const STATES = {
   running: ['loader-circle', 'run', 'spin'], waiting: ['clock', 'off'], skipped: ['circle-slash', 'off'], missed: ['circle-dashed', 'off'],
-  failed: ['triangle-alert', 'bad'], must: ['circle-alert', 'bad'], look: ['circle-alert', 'warn'], older: ['circle-alert', 'off'], clear: ['circle-check', 'good'],
+  failed: ['triangle-alert', 'bad'], must: ['circle-alert', 'bad'], look: ['circle-alert', 'warn'], older: ['circle-alert', 'off'], gone: ['circle-dashed', 'off'], clear: ['circle-check', 'good'],
 }
 const stateIcon = (review) => {
   const [name, tone, extra] = STATES[kind(review)]
@@ -149,6 +149,7 @@ function result(review) {
     case 'failed': return 'Did not finish'
     case 'must': return `${review.must} to fix${review.look ? `, ${review.look} to check` : ''}`
     case 'look': return `${review.look} to check`
+    case 'gone': return 'Report missing'
     case 'older': return count(review.serious, 'finding')
     default: return review.serious ? 'All dealt with' : review.minor ? `${review.minor} minor` : 'Nothing found'
   }
@@ -618,9 +619,10 @@ const openFinding = (id) => details.get(ui.open)?.findings?.find((f) => f.id ===
 
 /** Marks findings at once; the app confirms with the new counts. */
 async function markDone(ids, done) {
-  for (const f of details.get(ui.open)?.findings ?? []) if (ids.includes(f.id)) f.done = done
-  draw()
-  await ask({ do: 'done', ids, done })
+  const findings = (details.get(ui.open)?.findings ?? []).filter((f) => ids.includes(f.id))
+  const mark = (value) => { for (const f of findings) f.done = value; draw() }
+  mark(done)
+  try { await ask({ do: 'done', ids, done }) } catch (error) { mark(!done); throw error }
 }
 
 const ACTIONS = {
@@ -672,12 +674,10 @@ const ACTIONS = {
   },
   saveShared: async () => { await during('save', { do: 'saveShared', text: ui.draft.text }); uncover(); say('Saved. The next review uses it.') },
   removeAgent: async () => {
-    const { id } = ui.draft, agent = data.agents.list.find((a) => a.id === id), name = agentName(id)
+    const { id } = ui.draft, name = agentName(id)
     await ask({ do: 'removeAgent', id })
     uncover()
-    say(`${name} removed`, () => agent.added
-      ? ask({ do: 'saveAgent', id: '', title: agent.title, instructions: agent.instructions, changingWhen: true, folders: agent.everyCommit ? null : agent.folders, changingModel: agent.ownModel, choice: agent.model })
-      : ask({ do: 'restoreAgent', id }))
+    say(`${name} removed`, () => ask({ do: 'restoreAgent', id }))
   },
   restoreAgent: async (id) => { ui.pop = null; await ask({ do: 'restoreAgent', id }); say(`${agentName(id)} is back`) },
   switchAgent: async (id) => { const a = data.agents.list.find((agent) => agent.id === id); a.on = !a.on; draw(); await ask({ do: 'switchAgent', id, on: a.on }) },
@@ -793,7 +793,12 @@ root.addEventListener('click', (event) => {
 })
 
 root.addEventListener('input', ({ target }) => {
-  if (target.id === 'search') { ui.search = target.value; draw() }
+  if (target.id === 'search') {
+    ui.search = target.value
+    // In a small window an open review covers the list that is being searched.
+    if (ui.open && !root.querySelector('.list').offsetParent) ui.open = null
+    draw()
+  }
   else if (target.id === 'filter') { ui.pop.filter = target.value; draw() }
   else if (target.id === 'name') ui.draft.title = target.value
   else if (target.id === 'looksFor') ui.draft.instructions = target.value

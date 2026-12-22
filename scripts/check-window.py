@@ -84,7 +84,7 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-window-") as temporary:
         report.write_text(reports[subject])
         return {
             "sha": shas[subject], "shortSha": shas[subject][:9], "worktreeID": "main", "worktreeBranch": "main",
-            "worktreePath": str(repo), "reviewedAt": stamp(timedelta(minutes=1)), "bundlePath": "", "localReviewPath": "",
+            "worktreePath": str(repo), "reviewedAt": stamp(timedelta(days=5) if subject == "Old commit" else timedelta(minutes=1)), "bundlePath": "", "localReviewPath": "",
             "copiedReportPath": str(report),
             "execution": {agent: {"provider": "claude", "model": "claude-opus-5-6"} for agent in ("correctness", "security", "quality")},
         }
@@ -103,6 +103,7 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-window-") as temporary:
         }},
     }
     (home / "state.json").write_text(json.dumps(state))
+    done = support / "done-findings.json"
     (home / "auth.json").write_text(json.dumps({"tokens": {"access_token": "x"}}))
     config = json.loads((root / "config/local.example.json").read_text())
     config.update(
@@ -134,8 +135,16 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-window-") as temporary:
             return [d for key in sorted({*before, *after}) for d in difference(before.get(key), after.get(key), f"{at}.{key}" if at else key)]
         return [] if before == after else [at]
 
-    # What there is to see. Nothing here may change the settings.
+    # The first time, everything there is was reviewed before findings could be marked, so none of it is asked about.
     before = path.read_text()
+    run("first time", """
+check('nothing asked', data.reviews.every((r) => r.must + r.look === 0) && result(data.reviews[0]) === '2 findings', data.reviews.map(result));
+""")
+    since = json.loads(done.read_text())["since"]
+    assert datetime.fromisoformat(since.replace("Z", "+00:00")) >= now.replace(microsecond=0), since
+    done.write_text(json.dumps({"since": stamp(timedelta(minutes=2)), "done": []}))
+
+    # What there is to see. Nothing here may change the settings.
     run("reviews", """
 check('order', all('.row .t').map((r) => r.innerText).join('|') === data.reviews.map((r) => r.subject).join('|') && data.reviews[0].subject === 'Newest commit', all('.row .t').map((r) => r.innerText));
 const results = Object.fromEntries(all('.row').map((r) => [r.querySelector('.t').innerText, r.querySelector(':scope > .res').innerText]));
@@ -179,6 +188,14 @@ document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: tr
 await until(() => !ui.open, 'Escape to close it');
 await act('clearSearch');
 
+// In a small window the review covers the list, so searching goes back to the list.
+await click('.row');
+document.head.insertAdjacentHTML('beforeend', '<style id="small">.split .list { display: none }</style>');
+await type('#search', 'clean');
+check('search in a small window', !ui.open && all('.row').length === 1 && all('.row')[0].offsetParent && document.activeElement.id === 'search', all('.row').length);
+$('#small').remove();
+await act('clearSearch');
+
 await click('To check');
 await click('Mark all as done');
 await until(() => text('.list').includes('Nothing left to check'), 'everything to be done');
@@ -186,6 +203,39 @@ await click('Undo', '.toast');
 await until(() => all('.row').length === 2, 'the undo');
 """)
     assert path.read_text() == before, "looking around changed the settings"
+
+    # A report that is gone is not a clean review.
+    report = home / f"{shas['Clean commit'][:9]}.md"
+    report.rename(home / "aside.md")
+    run("missing report", """
+const gone = data.reviews.find((r) => r.subject === 'Clean commit');
+check('in the list', result(gone) === 'Report missing' && !$(`[data-key="${gone.key}"] .good`), result(gone));
+await act('open:' + gone.key);
+await until(() => text('.one').includes('The report is no longer on this Mac') && button('Review again', '.one'), 'how to get it back');
+""")
+    (home / "aside.md").rename(report)
+
+    # What could not be saved is not left looking as if it was.
+    done.chmod(0o400)
+    support.chmod(0o500)
+    run("nothing can be saved", """
+await click('.row');
+await click('Done', '.f');
+await until(() => ui.toast && all('.f.gone').length === 0 && button('Done', '.f'), 'the finding to be open again');
+goTo('agents');
+await click('[data-a="switchAgent:security"]');
+await until(() => $('[data-a="switchAgent:security"]').getAttribute('aria-checked') === 'true' && data.agents.list.find((a) => a.id === 'security').on, 'the switch to go back');
+await click('[data-a="pop:standard"]');
+await click('High', '.pop');
+await until(() => data.agents.standard.effort === 'medium', 'the effort to go back');
+goTo('settings');
+await click('Project', '.dlg nav');
+await click('[data-a="setting:allWorktrees"]');
+await until(() => !data.settings.allWorktrees && $('[data-a="setting:allWorktrees"]').getAttribute('aria-checked') === 'false', 'the setting to go back');
+""")
+    support.chmod(0o700)
+    done.chmod(0o600)
+    assert path.read_text() == before
 
     # What only happens while something is going on, and the same colours in light and dark being readable.
     run("states", """
@@ -290,7 +340,7 @@ await until(() => ui.toast?.text.includes('Add at least one folder'), 'what is m
 await click('Every commit', '.side');
 await type('#name', 'Our tests');
 await click('Add agent', '.side footer');
-await until(() => data.agents.list.some((a) => a.id === 'our-tests' && a.added), 'the new agent');
+await until(() => data.agents.list.some((a) => a.id === 'our-tests'), 'the new agent');
 check('the panel closed', !ui.over);
 
 await click('[data-a="edit:security"].name');
@@ -300,16 +350,33 @@ await click('Save', '.side footer');
 await until(() => text('.at').includes('Safety'), 'the new name');
 await click('[data-a="switchAgent:correctness"]');
 await until(() => data.agents.list.find((a) => a.id === 'correctness').on === false, 'it to be off');
+
+// Bringing one back brings back all of it.
+await click('[data-a="switchAgent:our-tests"]');
+await click('[data-a="pop:agent-our-tests"]');
+await click('[aria-label="Codex"]', '.pop');
+await click('[data-a^="model:codex:"]');
+const ours = () => JSON.stringify(data.agents.list.find((a) => a.id === 'our-tests'));
+await until(() => ours().includes('"provider":"codex"') && ours().includes('"on":false') && !ui.busy.size, 'its own model');
+await new Promise((r) => setTimeout(r, 300));
+const asItWas = ours();
+await act('shut');
 await click('[data-a="edit:our-tests"].name');
 await click('Remove agent');
-await until(() => !data.agents.list.some((a) => a.id === 'our-tests'), 'it to be gone');
+await until(() => ours() === undefined && ui.toast, 'it to be gone');
+await click('Undo', '.toast');
+await until(() => ours(), 'it to be back');
+check('all of it is back', ours() === asItWas, [ours(), asItWas]);
+await click('[data-a="edit:our-tests"].name');
+await click('Remove agent');
+await until(() => !ours(), 'it to be gone again');
 await click('[data-a="edit:data-integrity"].name, [data-a="edit:data"].name');
 const gone = ui.draft.id;
 await click('Remove agent');
 await until(() => data.agents.removed.some((a) => a.id === gone), 'one from the profile to be removed');
 await click('Add agent');
 await click('[data-a="restoreAgent:' + gone + '"]');
-await until(() => !data.agents.removed.length, 'it to be back');
+await until(() => data.agents.removed.map((a) => a.id).join() === 'our-tests', 'it to be back');
 
 await click('[data-a="editShared"]');
 await type('#shared', 'This is a shop.');
@@ -317,10 +384,11 @@ await click('Save', '.side footer');
 await until(() => data.agents.shared === 'This is a shop.', 'the shared text');
 """)
     instructions = saved()["instructionSet"]
+    assert instructions["agents"].pop("our-tests")["removed"] is True
     assert instructions["agents"] == {
         "security": {"title": "Safety", "instructions": "Look for leaks."}, "correctness": {"enabled": False},
     }, instructions["agents"]
-    assert instructions["globalInstructions"] == "This is a shop." and not instructions.get("addedAgents"), instructions
+    assert instructions["globalInstructions"] == "This is a shop.", instructions
 
     # Settings, providers, and moving everything to another provider when one stops working.
     before = saved()
@@ -357,6 +425,19 @@ check('its own model', data.agents.standard.model === 'gpt-6.3-astra', data.agen
 """)
     assert saved()["aiProvider"] == "codex" and "throwaway" not in path.read_text()
 
+    # Of three providers, the one that was asked for is the one that takes over.
+    three = saved()
+    three["aiProvider"] = "claude"
+    three["instructionSet"]["agents"] = {"security": {"provider": "openrouter"}}
+    path.write_text(json.dumps(three))
+    run("a third provider", """
+await act('fix:replaceProvider:openrouter:codex');
+await until(() => data.agents.list.find((a) => a.id === 'security').model.provider === 'codex', 'the one that was chosen');
+check('its usual model', data.agents.list.find((a) => a.id === 'security').model.model === 'gpt-6.3-astra', data.agents.list);
+check('the others', data.agents.standard.provider === 'claude', data.agents.standard);
+""")
+    assert saved()["aiProvider"] == "claude" and saved()["instructionSet"]["agents"]["security"]["provider"] == "codex"
+
     # A settings file that cannot be read is never written over.
     path.write_text('{"repoPath": 12}')
     broken = path.read_text()
@@ -370,4 +451,4 @@ check('refuses changes', refused);
     run("starting again", "await click('Start again with new settings');\nawait until(() => text('.blank').includes('Choose the project'), 'a fresh start');")
     assert any("unreadable" in p.name and p.read_text() == broken for p in support.iterdir())
 
-print("Window checks passed (reviews, findings, done and undo, search, untrusted text, no way out, models, agents, settings, keys, provider switch, unreadable file).")
+print("Window checks passed (reviews, findings, missing reports, failed saves, done and undo, search, untrusted text, no way out, models, agents, settings, keys, provider switch, unreadable file).")

@@ -161,31 +161,20 @@ extension AppConfig {
 
     /// Moves everything that ran on one engine to another, on the model last chosen for that one.
     mutating func switchEngine(from old: AIProvider, to new: AIProvider) {
-        for agent in (try? loadReviewProfile(config: self).agents) ?? [] where agent.ownProvider == old {
-            setModel(nil, forAgent: agent.id)
-        }
+        let moving = ((try? loadReviewProfile(config: self).agents) ?? []).filter { $0.ownProvider == old }
         if resolvedAIProvider == old {
             aiProvider = new.rawValue
         }
+        // Without an engine of its own an agent goes to the shared one, which may be a third.
+        let choice = resolvedAIProvider == new ? nil : ModelChoice(provider: new, model: nil, effort: nil)
+        for agent in moving {
+            setModel(choice, forAgent: agent.id)
+        }
     }
 
-    /// One that came with the profile can be brought back later. One that was added here is gone.
+    /// Everything about it is kept, so bringing it back brings back all of it.
     mutating func removeAgent(_ id: String) {
-        setModel(nil, forAgent: id)
-        let added = instructionSet?.addedAgents?.contains { $0.id == id } ?? false
-        editInstructions { instructions in
-            instructions.addedAgents = instructions.addedAgents?.filter { $0.id != id }
-            for engine in (instructions.engineModels ?? [:]).keys where added {
-                instructions.engineModels?[engine]?.agents?[id] = nil
-                instructions.engineModels?[engine]?.agentReasoningEfforts?[id] = nil
-            }
-            if added {
-                instructions.agents?[id] = nil
-            }
-        }
-        if !added {
-            editAgent(id) { $0.removed = true }
-        }
+        editAgent(id) { $0.removed = true }
     }
 }
 

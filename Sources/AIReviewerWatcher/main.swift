@@ -1133,6 +1133,7 @@ struct ReviewHistoryItem: Sendable, Equatable {
     let logPath: String?
     var requestID: UUID?
     var execution: [String: AgentExecution]?
+    var reviewedAt: String?
 }
 
 struct ReviewHistoryLine {
@@ -2286,11 +2287,8 @@ func validateProviderRuntime(config: AppConfig) throws {
     switch config.resolvedAIProvider {
     case .codex:
         _ = try resolveCodexExecutable()
-        let authURL = URL(fileURLWithPath: expandedPath(config.codexHome)).appendingPathComponent("auth.json")
-        guard FileManager.default.fileExists(atPath: authURL.path) else {
-            throw AIReviewerError.invalidConfig(
-                "Codex is not authenticated. Run `codex login` before starting AI Reviewer."
-            )
+        guard codexPlanSignIn(home: config.codexHome) != nil else {
+            throw AIReviewerError.invalidConfig(codexSignedOutMessage)
         }
     case .cursor:
         _ = try resolveCursorAgentExecutable()
@@ -4035,51 +4033,35 @@ func sandboxString(_ value: String) -> String {
         .replacingOccurrences(of: "\"", with: "\\\"")
 }
 
+/// Gives one run its own copy of the sign-in, so it never touches the original. Codex's own settings stay behind:
+/// a review does not use them, and they can hold keys for other services.
 func copyCodexAuthMaterial(from sourcePath: String, to destinationURL: URL) throws {
-    let sourceURL = URL(fileURLWithPath: expandedPath(sourcePath))
-    try FileManager.default.createDirectory(at: destinationURL, withIntermediateDirectories: true)
-
-    for filename in ["auth.json", "config.toml", "version.json", "installation_id", "models_cache.json"] {
-        let sourceFile = sourceURL.appendingPathComponent(filename)
-        guard FileManager.default.fileExists(atPath: sourceFile.path) else {
-            continue
-        }
-
-        let attributes = try FileManager.default.attributesOfItem(atPath: sourceFile.path)
-        let fileSize = attributes[.size] as? NSNumber
-        guard fileSize?.intValue ?? 0 <= 5_000_000 else {
-            continue
-        }
-
-        let destinationFile = destinationURL.appendingPathComponent(filename)
-        if FileManager.default.fileExists(atPath: destinationFile.path) {
-            try FileManager.default.removeItem(at: destinationFile)
-        }
-        try FileManager.default.copyItem(at: sourceFile, to: destinationFile)
+    guard let signIn = codexPlanSignIn(home: sourcePath) else {
+        throw AIReviewerError.invalidConfig(codexSignedOutMessage)
+    }
+    try copyFiles(["version.json", "installation_id", "models_cache.json"], from: sourcePath, to: destinationURL)
+    let copy = destinationURL.appendingPathComponent("auth.json").path
+    guard FileManager.default.createFile(atPath: copy, contents: signIn, attributes: [.posixPermissions: 0o600]) else {
+        throw AIReviewerError.unableToWrite(copy)
     }
 }
 
 func copyCursorAuthMaterial(from sourcePath: String, to destinationURL: URL) throws {
+    try copyFiles(["auth.json", "cli-config.json", "agent-cli-state.json"], from: sourcePath, to: destinationURL)
+}
+
+private func copyFiles(_ names: [String], from sourcePath: String, to destinationURL: URL) throws {
     let sourceURL = URL(fileURLWithPath: expandedPath(sourcePath))
     try FileManager.default.createDirectory(at: destinationURL, withIntermediateDirectories: true)
-
-    for filename in ["auth.json", "cli-config.json", "config.json", "mcp.json", "settings.json", "agent-cli-state.json"] {
-        let sourceFile = sourceURL.appendingPathComponent(filename)
-        guard FileManager.default.fileExists(atPath: sourceFile.path) else {
+    for name in names {
+        let source = sourceURL.appendingPathComponent(name)
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: source.path),
+              (attributes[.size] as? NSNumber)?.intValue ?? 0 <= 5_000_000 else {
             continue
         }
-
-        let attributes = try FileManager.default.attributesOfItem(atPath: sourceFile.path)
-        let fileSize = attributes[.size] as? NSNumber
-        guard fileSize?.intValue ?? 0 <= 5_000_000 else {
-            continue
-        }
-
-        let destinationFile = destinationURL.appendingPathComponent(filename)
-        if FileManager.default.fileExists(atPath: destinationFile.path) {
-            try FileManager.default.removeItem(at: destinationFile)
-        }
-        try FileManager.default.copyItem(at: sourceFile, to: destinationFile)
+        let destination = destinationURL.appendingPathComponent(name)
+        try? FileManager.default.removeItem(at: destination)
+        try FileManager.default.copyItem(at: source, to: destination)
     }
 }
 
@@ -4094,13 +4076,14 @@ func prepareCursorRuntimeHome(homeURL: URL, cursorHomeURL: URL) throws {
     try FileManager.default.createSymbolicLink(at: homeCursorURL, withDestinationURL: cursorHomeURL)
 }
 
-let cursorAuthMaterialFiles = ["auth.json", "cli-config.json", "config.json", "mcp.json", "settings.json", "agent-cli-state.json"]
-
+/// Cursor's command says who is signed in in its own settings; the token itself is in a file or the keychain.
 func cursorAuthMaterialExists(at path: String) -> Bool {
-    let baseURL = URL(fileURLWithPath: expandedPath(path))
-    return cursorAuthMaterialFiles.contains { filename in
-        FileManager.default.fileExists(atPath: baseURL.appendingPathComponent(filename).path)
+    let folder = URL(fileURLWithPath: expandedPath(path))
+    func saved(_ name: String) -> [String: Any] {
+        let data = try? Data(contentsOf: folder.appendingPathComponent(name))
+        return data.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] } ?? [:]
     }
+    return !saved("auth.json").isEmpty || (saved("cli-config.json")["authInfo"] as? [String: Any])?.isEmpty == false
 }
 
 func resolvedCursorAPIKey(config: AppConfig) -> String? {
@@ -5794,7 +5777,8 @@ func loadReviewHistory(
                     localReviewPath: reviewed.localReviewPath,
                     bundlePath: reviewed.bundlePath,
                     logPath: logPathForReviewPath(reviewed.localReviewPath),
-                    execution: reviewed.execution
+                    execution: reviewed.execution,
+                    reviewedAt: reviewed.reviewedAt
                 )
             }
 

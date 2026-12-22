@@ -129,6 +129,8 @@ final class AppWindow: NSObject, WKNavigationDelegate, WKScriptMessageHandlerWit
             do {
                 return (try await answer(request) ?? NSNull(), nil)
             } catch {
+                // The page shows a change before it is saved. This one was not, so it is told how things are.
+                send(parts)
                 return (nil, "\(error)")
             }
         }

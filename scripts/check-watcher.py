@@ -406,11 +406,18 @@ def outage_with_docs_commits(home):
 def what_the_model_says(home):
     """Codex prints the model's words when it fails. Those are about the code, not about Codex."""
     s = Setup(home, aiProvider="codex")
-    (s.home / "auth.json").write_text("{}")
+    # Only the plan sign-in goes with a run: not a key in the same file, and not Codex's own settings.
+    (s.home / "auth.json").write_text(json.dumps({"OPENAI_API_KEY": "sk-throwaway", "tokens": {"access_token": "plan"}}))
+    (s.home / "config.toml").write_text('key = "sk-throwaway"')
     codex = s.home / ".local/bin/codex"
 
     def fails_with(text):
-        codex.write_text(f"#!/bin/bash\ncat > /dev/null\nprintf '{text}' >&2\nexit 1\n")
+        codex.write_text(
+            "#!/bin/bash\ncat > /dev/null\ncd \"$CODEX_HOME\"\n"
+            "if grep -rq sk-throwaway . || ! grep -q plan auth.json || [ \"$(stat -f %Lp auth.json)\" != 600 ]; then\n"
+            "  printf 'codex\\nthe sign-in was copied wrongly\\n' >&2; exit 1\nfi\n"
+            f"printf '{text}' >&2\nexit 1\n"
+        )
         codex.chmod(0o755)
 
     fails_with("codex\\nThe new login route has no rate limit and returns 401 unauthorized.\\n")

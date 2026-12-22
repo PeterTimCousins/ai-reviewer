@@ -69,7 +69,6 @@ struct WindowAgent: Encodable, Equatable {
     /// It also looks at file names or changed text, which only the profile can set.
     var hasOtherRules: Bool
     var on: Bool
-    var added: Bool
     var model: WindowModel
     var ownModel: Bool
 }
@@ -325,7 +324,7 @@ final class WindowStateBuilder: @unchecked Sendable {
                 let findings = report(of: item)
                 review.hasReport = findings != nil
                 review.agents = (item.execution ?? [:]).keys.sorted()
-                let asked = done.asksAbout(committed: item.date)
+                let asked = done.asksAbout(reviewed: item.reviewedAt ?? item.date)
                 review.settled = true
                 for finding in findings ?? [] {
                     let score = finding.score ?? ReviewScore.warn
@@ -377,7 +376,7 @@ final class WindowStateBuilder: @unchecked Sendable {
 
     /// Every finding in the list that is still open.
     func openFindings() -> [String] {
-        (history?.items ?? []).filter { $0.status == .completed && done.asksAbout(committed: $0.date) }.flatMap { item in
+        (history?.items ?? []).filter { $0.status == .completed && done.asksAbout(reviewed: $0.reviewedAt ?? $0.date) }.flatMap { item in
             (report(of: item) ?? []).filter { ($0.score ?? ReviewScore.warn) >= ReviewScore.warn }
                 .map { DoneFindings.key(commit: item.sha, finding: $0) }
         }.filter { !done.contains($0) }
@@ -414,16 +413,16 @@ final class WindowStateBuilder: @unchecked Sendable {
             return WindowAgents()
         }
         let original = profileAgents(config: config)
-        let added = Set((config.instructionSet?.addedAgents ?? []).map(\.id))
+        let addedAgents = config.instructionSet?.addedAgents ?? []
         var result = WindowAgents()
         result.shared = profile.globalInstructions
         result.standard = WindowModel(config.modelChoice(for: nil, in: profile))
-        for agent in original + profile.agents {
+        for agent in original + addedAgents + profile.agents {
             result.titles[agent.category] = agent.title
             result.titles[agent.id] = agent.title
         }
-        result.removed = original.filter { config.instructionSet?.agents?[$0.id]?.removed == true }
-            .map { WindowAgents.Name(id: $0.id, title: $0.title) }
+        result.removed = (original + addedAgents).filter { config.instructionSet?.agents?[$0.id]?.removed == true }
+            .map { WindowAgents.Name(id: $0.id, title: config.instructionSet?.agents?[$0.id]?.title ?? $0.title) }
         result.list = profile.agents.map { agent in
             let model = WindowModel(config.modelChoice(for: agent, in: profile))
             return WindowAgent(
@@ -431,7 +430,7 @@ final class WindowStateBuilder: @unchecked Sendable {
                 folders: agent.runIfPathPrefixes ?? [],
                 hasOtherRules: !agent.shouldAlwaysRun
                     && (agent.runIfPathContains?.isEmpty == false || agent.runIfDiffContains?.isEmpty == false),
-                on: agent.isOn, added: added.contains(agent.id), model: model, ownModel: model != result.standard
+                on: agent.isOn, model: model, ownModel: model != result.standard
             )
         }
         return result
