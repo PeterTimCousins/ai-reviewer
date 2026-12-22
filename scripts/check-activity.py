@@ -159,6 +159,15 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-activity-") as temporary:
     [error] = report["errors"]
     assert error["sha"] == shas[2] and error["kind"] == "timeout", report
 
+    # What holds up every review cannot be cleared away while it is still going on.
+    limit = "Claude usage limit reached; the review will be retried later."
+    clear = [binary, "activity", "--config", str(config_path), "dismiss-errors"]
+    for minutes, blocked in ((1, True), (40, False)):
+        write_state(reviewed=[(shas[0], 500)], failed=[(shas[1], minutes, limit)])
+        subprocess.run(clear, check=True, capture_output=True, env=environment)
+        assert activity(expected_exit=20 if blocked else 0)["health"] == ("blocked" if blocked else "ok")
+    write_state(reviewed=[(shas[0], 500)], failed=[(shas[1], 30, "old"), (shas[2], -1, "claude timed out after 900 seconds")])
+
     text = subprocess.run(
         [binary, "activity", "--config", str(config_path)], capture_output=True, text=True, env=environment,
     ).stdout

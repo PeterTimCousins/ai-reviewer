@@ -118,6 +118,8 @@ struct WindowAction: Encodable, Equatable {
 
 struct WindowProblem: Encodable, Equatable {
     var title: String
+    /// The same in a few words, for the sidebar.
+    var short = "Reviews have stopped"
     var detail: String
     var provider: String?
     /// Set when no review can finish until this is fixed.
@@ -303,7 +305,7 @@ final class WindowStateBuilder: @unchecked Sendable {
         var unreadable = Set<String>()
         guard let items = try? loadReviewHistory(
             config: config, targets: targets, runningCommits: input.reviewing, queuedCommits: input.queued,
-            unreadable: { unreadable.insert($0.path) }
+            isOpen: done.isOpen, unreadable: { unreadable.insert($0.path) }
         ) else {
             // What was there a moment ago is better than nothing, as long as it is the same project.
             let project = signature.prefix { $0 != "\u{1F}" } + "\u{1F}"
@@ -600,10 +602,20 @@ final class WindowStateBuilder: @unchecked Sendable {
         }
         guard blocking != nil || snapshot.consecutiveFailures >= 3 else {
             let broken = (history?.unreadable ?? []).map { ($0 as NSString).abbreviatingWithTildeInPath }.sorted()
-            return broken.isEmpty ? nil : WindowProblem(
+            if broken.isEmpty {
+                return done.problem.map { error in
+                    WindowProblem(
+                        title: "What you marked as done could not be read, so every finding is shown as open.",
+                        short: "Done marks are missing", detail: error, stops: false,
+                        actions: [WindowAction(label: "Show the file", action: "showDone"),
+                                  WindowAction(label: "Start again from now", action: "newDone")]
+                    )
+                }
+            }
+            return WindowProblem(
                 title: broken.count == 1 ? "Git cannot read one worktree, so its commits are not being reviewed."
                     : "Git cannot read \(broken.count) worktrees, so their commits are not being reviewed.",
-                detail: "The others carry on. Repair or remove \(broken.joined(separator: ", ")).", stops: false
+                short: "Not everything is reviewed", detail: "The others carry on. Repair or remove \(broken.joined(separator: ", ")).", stops: false
             )
         }
         // With agents on two providers, the one that failed last is the one to look at.
@@ -618,6 +630,9 @@ final class WindowStateBuilder: @unchecked Sendable {
         var problem = WindowProblem(title: "", detail: "", provider: engine.rawValue, stops: true)
         problem.retryAt = blocking?.retryAt.map(ISO8601DateFormatter().string(from:))
         guard let blocking else {
+            // Nothing holds the next one up, so this is a warning.
+            problem.stops = false
+            problem.short = "Recent reviews failed"
             problem.title = "The last \(snapshot.consecutiveFailures) reviews did not finish."
             problem.detail = "\(name) may not be working. The reviews that failed say what happened."
             problem.actions = [change, WindowAction(label: "Show them", action: "showFailed")].compactMap { $0 }

@@ -386,6 +386,18 @@ draw();
 check('all of it is shown', all('.f').length === 1 && text('.f h4') === 'Refunds are paid twice.' && ui.agent === null && !text('.one').includes('Nothing found'), text('.one'));
 """)
 
+    # A limit that was reached just now holds everything up, so it cannot be ignored.
+    run("ignoring what stops reviews", """
+await bridge.postMessage({ do: 'ignoreFailed' });
+check('still stopped', data.status.problem?.stops && text('.watch').includes('Reviews have stopped'), data.status.problem);
+""")
+    ledger = home / "state.json"
+    recent = ledger.read_text()
+    long_ago = json.loads(recent)
+    for failure in long_ago["failed"].values():
+        failure["failedAt"] = stamp(timedelta(minutes=30))
+    ledger.write_text(json.dumps(long_ago))
+    (support / "activity.json").unlink()
     # Ignoring a failure hides the warning. The review is still tried again, and still says so.
     run("an ignored failure", """
 await act('open:' + data.reviews.find((r) => r.state === 'failed').key);
@@ -396,6 +408,7 @@ await until(() => !data.status.problem, 'the warning to go');
 check('still says so', text('.one') === said, text('.one'));
 """)
     (support / "activity.json").unlink()
+    ledger.write_text(recent)
 
     # A report that is replaced, deleted or put back while it is open is shown as it is, also with as many findings.
     report = home / f"{shas['Newest commit'][:9]}.md"
@@ -801,7 +814,7 @@ check('still four', all('.wt').length === 4, all('.wt').map((w) => w.innerText))
     run("a damaged worktree", """
 check('the others', data.reviews.length === 6, data.reviews.length);
 check('says so', data.status.worktrees.filter((w) => w.broken).length === 1, data.status.worktrees);
-show({ status: { ...data.status, watching: true, unfinished: 0, problem: { title: 'Git cannot read one worktree', detail: '', stops: false, actions: [] } } });
+show({ status: { ...data.status, watching: true, unfinished: 0, problem: { title: 'Git cannot read one worktree', short: 'Not everything is reviewed', detail: '', stops: false, actions: [] } } });
 check('not all well', text('.watch').startsWith('Not everything is reviewed') && !text('.watch').includes('stopped'), text('.watch'));
 goTo('status');
 check('in the list', text('.side').includes('Cannot be read') && text('.side').startsWith('Not everything is reviewed'), text('.side').slice(0, 200));
@@ -810,13 +823,58 @@ check('in the list', text('.side').includes('Cannot be read') && text('.side').s
     run("an empty HEAD", "check('is not forgotten', data.status.worktrees.length === 4 && data.status.worktrees.filter((w) => w.broken).length === 1, data.status.worktrees);")
     head.write_text(fine)
     # Without the ledger nothing can be reviewed, whatever else is well.
-    ledger = home / "state.json"
     records = ledger.read_text()
     ledger.write_text("{")
     run("an unreadable ledger", """
 check('stopped', data.status.problem?.stops && text('.watch').includes('Reviews have stopped'), data.status.problem);
 check('says why', text('.strip').includes('could not be read') && text('.strip').includes('Open the log'), text('.strip'));
 """)
+    # Failures that hold nothing up are a warning, however many there are.
+    failing = json.loads(records)
+    failing["reviewed"], template = {}, next(iter(failing["failed"].values()))
+    failing["failed"] = {f"main:{sha}": dict(template, sha=sha, shortSha=sha[:9], failedAt=stamp(timedelta(seconds=n)), error="claude exited with status 1")
+                         for n, sha in enumerate(list(shas.values())[:3])}
+    ledger.write_text(json.dumps(failing))
+    run("three failures", """
+check('a warning', data.status.problem?.title.includes('last 3 reviews') && !data.status.problem.stops && !text('.watch').includes('stopped'), data.status.problem);
+""")
+    # A review with something open stays in the list when it is no longer among the newest, until that is done.
+    aged = json.loads(records)
+    aged["reviewed"][f"main:{shas['Old commit']}"]["reviewedAt"] = stamp(timedelta(seconds=100))
+    ledger.write_text(json.dumps(aged))
+    path.write_text(json.dumps(dict(more, watchAllWorktrees=False, sweepDepth=1)))
+    git("commit", "-q", "--allow-empty", "-m", "Newer than every review")
+    old = f"data.reviews.find((r) => r.subject === 'Old commit')"
+    run("something open a long time", f"""
+check('there', {old} && {old}.must + {old}.look === 1, data.reviews.map((r) => r.subject));
+await act('open:' + {old}.key);
+await until(() => all('.f').length === 1, 'its finding');
+await bridge.postMessage({{ do: 'done', ids: details.get(ui.open).findings.map((f) => f.id), done: true }});
+""")
+    run("nothing open any more", f"check('gone', !{old} && data.reviews.length > 0, data.reviews.map((r) => r.subject));")
+    git("reset", "-q", "--hard", "HEAD~1")
+    ledger.write_text(records)
+    path.write_text(json.dumps(more))
+    # What was marked as done is not forgotten because the file is damaged.
+    marks = done.read_text()
+    done.write_text(marks[:-5])
+    ledger.write_text(json.dumps(dict(json.loads(records), failed={})))
+    run("unreadable done marks", """
+check('says so', data.status.problem?.title.includes('marked as done') && !data.status.problem.stops && text('.strip').includes('Start again from now'), data.status.problem);
+check('all open', data.reviews.some((r) => r.must + r.look > 0), data.reviews.map((r) => r.must + r.look));
+let refused = false;
+try { await bridge.postMessage({ do: 'done', ids: ['x'], done: true }) } catch { refused = true }
+check('nothing written', refused);
+""")
+    assert done.read_text() == marks[:-5], "the damaged file was written over"
+    run("a new file for done marks", """
+await act('fix:newDone:');
+await until(() => !data.status.problem?.title.includes('marked as done'), 'the warning to go');
+""")
+    aside, = support.glob("done-findings.json.unreadable-*")
+    assert aside.read_text() == marks[:-5] and json.loads(done.read_text())["done"] == []
+    aside.unlink()
+    done.write_text(marks)
     ledger.write_text(records)
     run("many removed agents", """
 goTo('agents');

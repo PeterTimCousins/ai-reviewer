@@ -658,6 +658,15 @@ def unreadable_ledger(home):
     s.state_path.unlink()
     s.reviewed(s.git("rev-parse", "HEAD"))
     assert not s.calls(old), "a new ledger made it go through the whole history"
+    # The same when it is already there at the start: it carries on as soon as the ledger is right again.
+    s.stop()
+    records = s.state_path.read_text()
+    s.state_path.write_text("{")
+    s.start()
+    sha = s.commit("c")
+    time.sleep(3)
+    s.state_path.write_text(records)
+    s.reviewed(sha)
 
 
 scenarios = [

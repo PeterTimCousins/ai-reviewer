@@ -301,6 +301,7 @@ final class ReviewWatcher: @unchecked Sendable {
     /// What the last full check looked at. While none of it has changed there is nothing to do.
     private var lastLook: String?
     private var failedChecks = 0
+    private var hasStarted = false
     private let checkedLock = NSLock()
     private var checkedAt: Date?
     private var problem: String?
@@ -344,6 +345,7 @@ final class ReviewWatcher: @unchecked Sendable {
             heldUntil = [:]
             lastReview = nil
             failedChecks = 0
+            hasStarted = false
             checkedLock.withLock { problem = nil }
             lastUpdate = nil
             lastLogged = nil
@@ -354,7 +356,8 @@ final class ReviewWatcher: @unchecked Sendable {
             do {
                 let config = try currentConfig()
                 scheduleReviewCacheCleanup(config: config)
-                try setBaselineOnFirstRun(config: config, targets: configuredWorktreeTargets(config: config))
+                // From here on whatever goes wrong is tried again, so a ledger that is repaired or a disk that comes back
+                // is enough.
                 check()
                 let interval = max(1, config.pollIntervalSeconds)
                 let timer = DispatchSource.makeTimerSource(queue: queue)
@@ -424,11 +427,12 @@ final class ReviewWatcher: @unchecked Sendable {
                 return
             }
 
-            if fileStamp(stateURL(config: config)) == "missing" {
-                // Somebody took the ledger away. That is a fresh start, not a reason to review all there is.
+            if !hasStarted || fileStamp(stateURL(config: config)) == "missing" {
+                // Also when somebody took the ledger away: a fresh start, not a reason to review all there is.
                 try setBaselineOnFirstRun(config: config, targets: targets)
             }
             let pending = try pendingReviews(config: config, targets: targets, now: now)
+            hasStarted = true
             checked()
             worktreeProblem = pending.problem
             heldUntil = heldUntil.filter { $0.value > now }

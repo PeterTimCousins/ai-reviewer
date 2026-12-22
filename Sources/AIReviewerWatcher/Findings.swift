@@ -140,24 +140,76 @@ final class DoneFindings: @unchecked Sendable {
     private let url: URL
     private var saved: Saved
     private var keys: Set<String>
+    private var unreadable: String?
 
     init(url: URL = appSupportURL().appendingPathComponent("done-findings.json"), now: Date = Date()) {
         self.url = url
-        let read = (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(Saved.self, from: $0) }
-        saved = read ?? Saved(since: ISO8601DateFormatter().string(from: now), done: [])
-        keys = Set(saved.done)
-        if read == nil {
+        saved = Saved(since: ISO8601DateFormatter().string(from: now), done: [])
+        keys = []
+        guard FileManager.default.fileExists(atPath: url.path) else {
             try? writeData(JSONEncoder().encode(saved), to: url)
+            return
+        }
+        do {
+            saved = try JSONDecoder().decode(Saved.self, from: Data(contentsOf: url))
+            keys = Set(saved.done)
+        } catch {
+            // Starting again by itself would hide every open finding. So until somebody decides, all of them are open.
+            saved.since = ""
+            unreadable = "\(url.path): \(describeDecodingError(error))"
+        }
+    }
+
+    /// Why nothing is known about what was done, if the file is there and cannot be read.
+    var problem: String? {
+        lock.withLock { unreadable }
+    }
+
+    /// From when on reviews are asked about. Empty when that is not known.
+    var since: String {
+        lock.withLock { saved.since }
+    }
+
+    /// Puts a file that cannot be read aside and begins a new one, as on the first day. Returns the name it has now.
+    func startAgain(now: Date = Date()) throws -> String {
+        try lock.withLock {
+            let stamp = ISO8601DateFormatter().string(from: now)
+            let aside = url.appendingPathExtension("unreadable-\(stamp.filter(\.isNumber))")
+            if unreadable != nil {
+                try FileManager.default.moveItem(at: url, to: aside)
+            }
+            saved = Saved(since: stamp, done: [])
+            keys = []
+            unreadable = nil
+            try writeData(JSONEncoder().encode(saved), to: url)
+            return aside.lastPathComponent
         }
     }
 
     /// One finding of one review. When the commit is reviewed again the same finding is a new one.
     static func key(_ item: ReviewHistoryItem, _ finding: ReviewFindingLine) -> String {
+        key(sha: item.sha, reviewedAt: item.reviewedAt ?? "", finding)
+    }
+
+    private static func key(sha: String, reviewedAt: String, _ finding: ReviewFindingLine) -> String {
         var hash: UInt64 = 0xcbf2_9ce4_8422_2325
-        for byte in "\(item.reviewedAt ?? "") \(finding.location) \(finding.description)".utf8 {
+        for byte in "\(reviewedAt) \(finding.location) \(finding.description)".utf8 {
             hash = (hash ^ UInt64(byte)) &* 0x0000_0100_0000_01b3
         }
-        return "\(item.sha.prefix(12)):\(String(hash, radix: 16))"
+        return "\(sha.prefix(12)):\(String(hash, radix: 16))"
+    }
+
+    /// Whether a review still has something to check, however long ago it was.
+    func isOpen(_ record: ReviewRecord) -> Bool {
+        let since = since
+        guard !since.isEmpty, record.reviewedAt >= since,
+              let findings = reportPaths(record).lazy.compactMap({ ReportCache.shared.findings(at: $0) }).first else {
+            return false
+        }
+        return findings.contains {
+            ($0.score ?? ReviewScore.warn) >= ReviewScore.warn
+                && !contains(Self.key(sha: record.sha, reviewedAt: record.reviewedAt, $0))
+        }
     }
 
     func contains(_ key: String) -> Bool {
@@ -179,10 +231,14 @@ final class DoneFindings: @unchecked Sendable {
     func set(_ changed: [String], done: Bool) throws {
         lock.lock()
         defer { lock.unlock() }
+        if let unreadable {
+            throw AIReviewerError.commandFailed("What was marked as done could not be read. \(unreadable)")
+        }
         var next = saved
         if done {
             next.done += changed.filter { !keys.contains($0) }
-            next.done = Array(next.done.suffix(5_000))
+            // Years of them. One that is forgotten would come back.
+            next.done = Array(next.done.suffix(50_000))
         } else {
             next.done.removeAll(where: Set(changed).contains)
         }

@@ -514,6 +514,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 NSWorkspace.shared.activateFileViewerSelecting([configURL])
             }
             return nil
+        case "newDone":
+            let aside = try builder.done.startAgain()
+            await refreshOnce()
+            return aside
+        case "showDone":
+            if !isTrial {
+                NSWorkspace.shared.activateFileViewerSelecting([appSupportURL().appendingPathComponent("done-findings.json")])
+            }
+            return nil
         case "openLog":
             open(appLogsURL())
             return nil
@@ -1060,9 +1069,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return .reviewing
         }
         guard isWatching else {
-            return settingsProblem == nil && startProblem == nil ? .paused : .blocked
+            return couldNotStart ? .blocked : .paused
         }
         return update.health == .ok ? .healthy : .attention
+    }
+
+    /// Not watching, and not because somebody paused it.
+    private var couldNotStart: Bool {
+        settingsProblem != nil || startProblem != nil || watcher.checkProblem != nil
     }
 
     private func updateMenuBar() {
@@ -1075,7 +1089,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         problemLine.title = first.count > 90 ? "\(first.prefix(88))…" : first
         problemLine.toolTip = problem
         problemLine.isHidden = first.isEmpty
-        statusLine.title = isWatching ? update.status : "Reviews are paused"
+        statusLine.title = isWatching ? update.status : couldNotStart ? "Reviews could not start" : "Reviews are paused"
         pauseLine.title = isWatching ? "Pause Reviews" : "Start Watching"
         button.toolTip = ["AI Reviewer: \(statusLine.title)", problem].compactMap { $0 }.joined(separator: "\n")
         let badge = badge

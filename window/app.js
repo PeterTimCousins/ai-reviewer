@@ -398,7 +398,7 @@ function rail() {
   const toCheck = (data.reviews ?? []).filter(TABS.check[1]).length
   const busy = (data.reviews ?? []).filter((r) => r.state === 'running').length
   const [tone, line] = !status ? ['off', 'Starting'] : status.needsProject ? ['off', 'Nothing to watch yet'] : status.problem?.stops ? ['bad', 'Reviews have stopped']
-    : !status.watching ? ['off', 'Paused'] : busy ? ['busy', `Reviewing ${count(busy, 'commit')}`] : status.unfinished ? ['warn', `${status.unfinished} did not finish`] : status.problem ? ['warn', 'Not everything is reviewed'] : ['live', `Watching ${status.project}`]
+    : !status.watching ? ['off', 'Paused'] : busy ? ['busy', `Reviewing ${count(busy, 'commit')}`] : status.unfinished ? ['warn', `${status.unfinished} did not finish`] : status.problem ? ['warn', status.problem.short] : ['live', `Watching ${status.project}`]
   const nav = (id, name, look, badge = '') => `<button class="nav ${ui.page === id && ui.over !== 'settings' ? 'on' : ''}" data-a="page:${id}" title="${name}" ${ui.page === id ? 'aria-current="page"' : ''}>${icon(look)}<span>${name}</span>${badge}</button>`
   return `<nav class="rail" data-drag aria-label="AI Reviewer"><div class="lights" data-drag></div>
     ${nav('reviews', 'Reviews', 'list-checks', toCheck ? `<b title="${count(toCheck, 'review')} to check">${toCheck}</b>` : '')}${nav('agents', 'Agents', 'bot')}
@@ -412,7 +412,7 @@ function statusPanel() {
   const s = data.status
   if (!s) return ''
   const fact = (name, value, extra = '') => `<div class="kv"><span class="quiet">${name}</span><span ${extra}>${value}</span></div>`
-  const title = s.needsProject ? 'Nothing to watch yet' : s.problem?.stops ? 'Reviews have stopped' : !s.watching ? 'Reviews are paused' : s.unfinished ? `${count(s.unfinished, 'review')} did not finish` : s.problem ? 'Not everything is reviewed' : 'Everything is working'
+  const title = s.needsProject ? 'Nothing to watch yet' : s.problem?.stops ? 'Reviews have stopped' : !s.watching ? 'Reviews are paused' : s.unfinished ? `${count(s.unfinished, 'review')} did not finish` : s.problem ? s.problem.short : 'Everything is working'
   return sidePanel(title, null, s.needsProject ? blank('Choose the project to review', '', '<button class="btn main" data-a="chooseProject">Choose a folder</button>') : `${strip()}
     <div>${fact('Project', esc(s.project))}${fact('Last checked for commits', lastChecked(), 'data-checked')}${fact('Last review finished', s.lastReview ? when(s.lastReview) : 'None yet')}${fact('Reviews today', s.today)}</div>
     ${!s.problem && s.unfinished ? `<div><p>Other commits are still being reviewed.</p><button class="btn below" data-a="fix:showFailed:">Show ${s.unfinished === 1 ? 'it' : 'them'}</button></div>` : ''}
@@ -426,7 +426,7 @@ function statusPanel() {
 const KEYS = { claudeOAuthToken: 'Claude token', claudeAPIKey: 'Anthropic key', cursorAPIKey: 'Cursor key', openRouterAPIKey: 'OpenRouter key' }
 
 function providerRow(p) {
-  const problem = data.status?.problem?.provider === p.id
+  const problem = data.status?.problem?.stops && data.status.problem.provider === p.id
   const badge = p.inUse ? `<span class="bdg ${problem ? 'warn' : ''}">${problem ? 'In use, not working' : 'In use'}</span>` : ''
   const sentence = !p.checked ? 'Checking' : `${esc(p.sentence)}${p.newer ? '. A newer version is ready.' : ''}`
   const connecting = ui.connect?.provider === p.id
@@ -755,6 +755,7 @@ const ACTIONS = {
     const answer = await during('fix', { do: action, value: what })
     if (action === 'replaceProvider') say(`${providerName(what.split(':')[1])} is reviewing now`)
     if (action === 'newSettings') say(`The old settings are in ${answer}`)
+    if (action === 'newDone') say(`The old file is now ${answer}`)
     return undefined
   },
   shut: () => uncover(),

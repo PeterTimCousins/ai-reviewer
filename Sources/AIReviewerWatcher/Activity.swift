@@ -575,17 +575,16 @@ func buildActivitySnapshot(config: AppConfig, targets listed: Result<[WorktreeTa
             continue
         }
         ledgerMessages.insert(failure.note)
-        if dismissed(date) {
-            continue
-        }
         if date < windowStart {
+            guard !dismissed(date) else {
+                continue
+            }
             snapshot.olderFailures += 1
             if snapshot.newestOlderFailure.map({ date > $0 }) ?? true {
                 snapshot.newestOlderFailure = date
             }
             continue
         }
-        let subject = ActivityCache.shared.subject(of: failure.sha, repoPath: repoPath) ?? "commit \(failure.sha.prefix(9))"
         var diagnosis = diagnoseReviewerError(failure.note, sha: failure.sha)
         let failedOn = failure.engines?.first ?? engine
         let workedSince = (try? ledgerIndexes(config: config))?.lastSuccess(of: failedOn).flatMap { iso.date(from: $0) }
@@ -602,6 +601,11 @@ func buildActivitySnapshot(config: AppConfig, targets listed: Result<[WorktreeTa
             diagnosis.advice = "The cause looks fixed, because reviews have succeeded since. "
                 + "Rerun this one with `reviews rerun \(failure.sha.prefix(12))`."
         }
+        // What holds up every review is tried again every few minutes. While that keeps failing it cannot be cleared away.
+        if dismissed(date), diagnosis.severity != .blocking || now.timeIntervalSince(date) > TimeInterval(engineRetrySeconds + 300) {
+            continue
+        }
+        let subject = ActivityCache.shared.subject(of: failure.sha, repoPath: repoPath) ?? "commit \(failure.sha.prefix(9))"
         var retryAt: Date?
         if let record = failure.failure {
             switch retryDecision(record, retryAfterSeconds: config.failedReviewRetrySeconds, inUse: inUse, now: now) {

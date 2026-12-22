@@ -804,10 +804,11 @@ which agents are still reading and which have finished. **To check**, **In progr
 
 A finding is a headline, what goes wrong and how to fix it. When several agents raise the
 same thing it appears once, with all their names. **Done** takes a finding off the list and
-out of the count; the report keeps it, and a later review raises it again if it is still
-there. What is done is kept in `done-findings.json` beside the config. **Copy findings**
-copies what is left as text for whoever fixes it. A file name opens at its line in VS Code,
-Cursor or Zed, or in Finder when none of them is installed.
+out of the count; until then its review stays in the list, however old it gets. The report
+keeps it, and a later review raises it again if it is still there. What is done is kept in
+`done-findings.json` beside the config. **Copy findings** copies what is left as text for
+whoever fixes it. A file name opens at its line in VS Code, Cursor or Zed, or in Finder when
+none of them is installed.
 
 **Agents** holds the model every agent uses and what every agent is told about the project,
 then each agent with a switch. An agent has a name, what it looks for, when it runs (every

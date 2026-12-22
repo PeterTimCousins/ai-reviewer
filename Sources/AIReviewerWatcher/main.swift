@@ -5717,9 +5717,9 @@ func preferredReviewPath(_ record: ReviewRecord) -> String? {
 }
 
 /// The commits in the window: the newest ones, and further back or on a branch that no worktree is on any more, those
-/// that are still to be reviewed or were reviewed since the oldest of the newest.
+/// that are still to be reviewed, were reviewed since the oldest of the newest, or have something open.
 func listedHistoryLines(
-    _ lines: [ReviewHistoryLine], config: AppConfig, state: ReviewState, active: Set<String>
+    _ lines: [ReviewHistoryLine], config: AppConfig, state: ReviewState, active: Set<String>, open: Set<String> = []
 ) -> [ReviewHistoryLine] {
     var newest = Set<String>()
     var oldest = Date.distantPast
@@ -5728,7 +5728,7 @@ func listedHistoryLines(
     }
     let since = ISO8601DateFormatter().string(from: oldest)
     let inUse = config.enginesInUse()
-    var wanted = active.union(state.owed ?? [])
+    var wanted = active.union(state.owed ?? []).union(open)
     for record in state.reviewed.values where record.reviewedAt > since {
         wanted.insert(record.sha)
     }
@@ -5819,6 +5819,7 @@ func loadReviewHistory(
     runningCommits: Set<String> = [],
     queuedCommits: Set<String> = [],
     state loadedState: ReviewState? = nil,
+    isOpen: (ReviewRecord) -> Bool = { _ in false },
     unreadable: (WorktreeTarget) -> Void = { _ in }
 ) throws -> [ReviewHistoryItem] {
     let state = try loadedState ?? loadState(config: config)
@@ -5826,7 +5827,8 @@ func loadReviewHistory(
     let historyLines = listedHistoryLines(
         try reviewHistoryLines(config: config, targets: targets ?? configuredWorktreeTargets(config: config), unreadable: unreadable),
         config: config, state: state,
-        active: Set(runningCommits.union(queuedCommits).compactMap { $0.split(separator: ":").last.map(String.init) })
+        active: Set(runningCommits.union(queuedCommits).compactMap { $0.split(separator: ":").last.map(String.init) }),
+        open: Set(byCommit.reviewedByCommit.values.filter(isOpen).map(\.sha))
     )
     let primaryPath = primaryWorktreePath(config: config)
     let historyCommits = historyLines.compactMap { line -> String? in
