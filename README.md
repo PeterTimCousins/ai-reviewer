@@ -380,10 +380,11 @@ resolved verdict and findings. Bounded list enrichment is available with
 Review profiles live under `profiles/`. A blank `reviewProfilePath` uses the
 bundled default profile (`default-review.json`) regardless of provider. Every
 profile in `profiles/` is copied into the app when it is built, so an installed
-app can use its own copy, which changes only when the app is reinstalled:
+app can use its own copy, which changes only when the app is reinstalled.
+Keep a profile about a private project out of the repository, next to the settings:
 
 ```bash
-ai-reviewer config set reviewProfilePath "~/Applications/AI Reviewer.app/Contents/Resources/profiles/default-review.json"
+ai-reviewer config set reviewProfilePath "~/Library/Application Support/com.ai-reviewer/profiles/my-review.json"
 ```
 
 Pointing `reviewProfilePath` at a file in a source checkout also works, but
@@ -594,8 +595,7 @@ overall, 64 KiB per file and 24 imported dependencies. Omissions are explicit;
 reviewers must not treat absent evidence as proof of a defect. Context is read
 from Git blobs, never from dirty working files or symlink targets.
 
-Agents can
-use `runIfPathPrefixes` for directory routing without broad vocabulary matches;
+Agents can use `runIfPathPrefixes` for directory routing without broad vocabulary matches;
 legacy substring/diff triggers continue to work. Installed instruction overrides
 take precedence over profile prompts, so update both when migrating an existing
 installation.
