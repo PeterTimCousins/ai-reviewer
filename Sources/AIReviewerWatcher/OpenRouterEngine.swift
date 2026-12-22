@@ -98,7 +98,7 @@ func runOpenRouterExecution(
 
     var request = URLRequest(url: endpointURL)
     request.httpMethod = "POST"
-    request.timeoutInterval = TimeInterval(config.codexRunTimeoutSeconds)
+    request.timeoutInterval = TimeInterval(config.runTimeoutSeconds)
     request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
     request.setValue("AI Reviewer", forHTTPHeaderField: "X-Title")
@@ -119,11 +119,11 @@ func runOpenRouterExecution(
     }
 
     task.resume()
-    if semaphore.wait(timeout: .now() + .seconds(config.codexRunTimeoutSeconds)) == .timedOut {
+    if semaphore.wait(timeout: .now() + .seconds(config.runTimeoutSeconds)) == .timedOut {
         task.cancel()
-        logLines.append("error: OpenRouter request timed out after \(config.codexRunTimeoutSeconds) seconds")
+        logLines.append("error: OpenRouter request timed out after \(config.runTimeoutSeconds) seconds")
         try writeData(Data(logLines.joined(separator: "\n").utf8), to: logURL)
-        throw AIReviewerError.commandFailed("OpenRouter request timed out after \(config.codexRunTimeoutSeconds) seconds")
+        throw AIReviewerError.commandFailed("OpenRouter request timed out after \(config.runTimeoutSeconds) seconds")
     }
 
     let (responseData, response, responseError) = resultBox.snapshot()

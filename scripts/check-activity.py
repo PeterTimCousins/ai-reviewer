@@ -167,6 +167,12 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-activity-") as temporary:
     assert report["health"] == "blocked" and "moved away" in report["summary"] and not report["willReviewNewCommits"], report
     config_path.write_text(saved)
 
+    # Being busy for a moment holds reviews up like a limit does, and is not called one.
+    for error in ("Claude is overloaded; the review will be retried later.\nAPI Error: 529", "ERROR: 529 overloaded_error"):
+        write_state(reviewed=[(shas[0], 500)], failed=[(shas[1], 1, error)])
+        report = activity(expected_exit=20)
+        assert report["errors"][0]["kind"] == "overloaded" and "limit" not in report["errors"][0]["advice"], report
+
     # What holds up every review cannot be cleared away while it is still going on.
     limit = "Claude usage limit reached; the review will be retried later."
     clear = [binary, "activity", "--config", str(config_path), "dismiss-errors"]

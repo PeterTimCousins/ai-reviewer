@@ -142,6 +142,9 @@ final class AppWindow: NSObject, WKNavigationDelegate, WKScriptMessageHandlerWit
                 // The page shows a change before it is saved. This one was not, so it is told how things are.
                 send(parts)
                 await sending?.value
+                if case AIReviewerError.invalidConfig(let message) = error {
+                    return (nil, message)
+                }
                 return (nil, "\(error)")
             }
         }

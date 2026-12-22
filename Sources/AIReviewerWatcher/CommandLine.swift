@@ -17,7 +17,7 @@ enum Command: String {
     case models
     case watch
     case materializeHead = "materialize-head"
-    case runCodex = "run-codex"
+    case runPlainReview = "run-codex"
     case reviewHead = "review-head"
     case reviewOnce = "review-once"
 }
@@ -152,7 +152,7 @@ func validationSummary(config: AppConfig) throws -> String {
     reviewCurrentHeadOnStartup: \(config.shouldReviewCurrentHeadOnStartup)
     sweepDepth: \(config.reviewSweepDepth)
     retryFailedAfterSeconds: \(config.failedReviewRetrySeconds)
-    codexTimeoutSeconds: \(config.codexRunTimeoutSeconds)
+    codexTimeoutSeconds: \(config.runTimeoutSeconds)
     maxDiffBytes: \(profile.maxDiffBytes.map(String.init) ?? "unlimited")
     maxSnapshotBytes: \(config.snapshotByteLimit)
     maxPromptSnapshotBytes: \(config.promptSnapshotByteLimit)

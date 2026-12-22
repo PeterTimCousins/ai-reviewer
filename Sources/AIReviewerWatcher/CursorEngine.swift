@@ -180,7 +180,7 @@ func runCursorExecution(
     let status = try runEngineProcess(
         "cursor agent", executable: agentExecutable, arguments: arguments, environment: environment,
         directory: bundleURL, scratch: homeURL.deletingLastPathComponent(), output: outputHandle, errors: logHandle,
-        timeoutSeconds: config.codexRunTimeoutSeconds
+        timeoutSeconds: config.runTimeoutSeconds
     )
     guard status == 0 else {
         let logData = (try? Data(contentsOf: logURL)) ?? Data()

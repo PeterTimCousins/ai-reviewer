@@ -22,7 +22,7 @@ func activeCLIReviewLockDetails(config: AppConfig, commits: Set<String>) -> [Str
     ) else {
         return [:]
     }
-    let cutoff = Date().addingTimeInterval(-max(86_400, Double(config.codexRunTimeoutSeconds) * 2))
+    let cutoff = Date().addingTimeInterval(-max(86_400, Double(config.runTimeoutSeconds) * 2))
     let candidates = urls.compactMap { url -> String? in
         let commit = url.deletingPathExtension().lastPathComponent
         guard commits.contains(commit),

@@ -128,9 +128,14 @@ func parseClaudePrintResult(_ data: Data) -> [String: Any]? {
 /// Every engine words this differently: "You've hit your session limit", "Usage limit reached", "429"...
 func isUsageLimitMessage(_ text: String) -> Bool {
     text.lowercased().range(
-        of: #"(usage|session|weekly|daily|hourly|5-hour|opus|sonnet|request|spend|rate)[ _-]limit|(?<!context |token |output |length )limit (reached|exceeded)|hit your [a-z0-9 -]*limit|quota|resource_exhausted|too many requests|overloaded"#,
+        of: #"(usage|session|weekly|daily|hourly|5-hour|opus|sonnet|request|spend|rate)[ _-]limit|(?<!context |token |output |length )limit (reached|exceeded)|hit your [a-z0-9 -]*limit|quota|resource_exhausted|too many requests"#,
         options: .regularExpression
     ) != nil
+}
+
+/// Busy for a moment, which has nothing to do with the plan.
+func isOverloadedMessage(_ text: String) -> Bool {
+    text.lowercased().contains("overloaded")
 }
 
 func claudeFailureMessage(result: [String: Any]) -> String {
@@ -143,6 +148,9 @@ func claudeFailureMessage(result: [String: Any]) -> String {
     }
     if isUsageLimitMessage(lowered) {
         return "Claude usage limit reached; the review will be retried later.\n\(detail)"
+    }
+    if isOverloadedMessage(lowered) {
+        return "Claude is overloaded; the review will be retried later.\n\(detail)"
     }
     if apiError.contains("auth") || lowered.contains("invalid api key") || lowered.contains("oauth") {
         return "Claude rejected the configured credential (\(apiError)). Regenerate it with `claude setup-token`.\n\(detail)"
@@ -226,7 +234,7 @@ func runClaudeExecution(
             + claudeReviewArguments(model: model, reasoningEffort: reasoningEffort),
         environment: environment, directory: bundleURL,
         input: Data(prompt.utf8), scratch: runURL, output: resultHandle, errors: logHandle,
-        timeoutSeconds: config.codexRunTimeoutSeconds
+        timeoutSeconds: config.runTimeoutSeconds
     )
 
     let resultData = (try? Data(contentsOf: resultURL)) ?? Data()

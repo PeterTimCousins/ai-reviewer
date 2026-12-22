@@ -84,7 +84,7 @@ struct AppConfig: Codable, Sendable {
         max(0, retryFailedAfterSeconds ?? 3_600)
     }
 
-    var codexRunTimeoutSeconds: Int {
+    var runTimeoutSeconds: Int {
         max(30, codexTimeoutSeconds ?? 1_800)
     }
 

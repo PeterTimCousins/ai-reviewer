@@ -43,7 +43,7 @@ func parseCommand(_ args: [String]) throws -> ParsedCommand {
             throw AIReviewerError.missingArgument(usage())
         }
         return ParsedCommand(command: command, configPath: configPath, bundle: nil, arguments: trailing)
-    case .runCodex:
+    case .runPlainReview:
         guard trailing.count == 2, trailing[0] == "--bundle" else {
             throw AIReviewerError.missingArgument(usage())
         }
@@ -140,12 +140,12 @@ if CommandLine.arguments.count == 1 {
             try watch(config: config, configURL: URL(fileURLWithPath: expandedPath(parsed.configPath)))
         case .materializeHead:
             _ = try materializeHead(config: config)
-        case .runCodex:
+        case .runPlainReview:
             guard let bundle = parsed.bundle else {
                 throw AIReviewerError.missingArgument(usage())
             }
             let bundleURL = try resolveBundleURL(config: config, bundle: bundle)
-            _ = try runCodex(config: config, bundleURL: bundleURL)
+            _ = try runPlainReview(config: config, bundleURL: bundleURL)
         case .reviewHead:
             let prepared = try ReviewOverrides().prepare(config)
             let bundleURL = try materializeHead(config: config, profile: prepared.profile)

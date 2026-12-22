@@ -119,7 +119,7 @@ func runCodexExecution(
     try FileManager.default.createDirectory(at: outputURL.deletingLastPathComponent(), withIntermediateDirectories: true)
     let runURL = homeURL.deletingLastPathComponent()
     let runCodexHomeURL = runURL.appendingPathComponent("codex-home", isDirectory: true)
-    renewCodexSignIn(ifItEndsWithin: config.codexRunTimeoutSeconds + 600, home: config.codexHome, executable: codexExecutable)
+    renewCodexSignIn(ifItEndsWithin: config.runTimeoutSeconds + 600, home: config.codexHome, executable: codexExecutable)
     try copyCodexAuthMaterial(from: config.codexHome, to: runCodexHomeURL)
     keys.add(signIn: runCodexHomeURL.appendingPathComponent("auth.json"))
     let sandboxURL = runURL.appendingPathComponent("codex.sb")
@@ -182,7 +182,7 @@ func runCodexExecution(
     let status = try runEngineProcess(
         "codex", executable: "/usr/bin/sandbox-exec", arguments: arguments, directory: bundleURL,
         input: Data(prompt.utf8), scratch: runURL, output: logHandle, errors: logHandle,
-        timeoutSeconds: config.codexRunTimeoutSeconds
+        timeoutSeconds: config.runTimeoutSeconds
     )
     guard status == 0 else {
         throw AIReviewerError.commandFailed(codexFailureMessage(status: status, logURL: logURL))

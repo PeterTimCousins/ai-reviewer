@@ -207,6 +207,7 @@ func plainProblem(_ kind: String, engine: AIProvider?, message: String) -> Strin
     let name = engine.map(providerDisplayName) ?? "The provider"
     switch kind {
     case "usage-limit": return "\(name) has reached its limit."
+    case "overloaded": return "\(name) is too busy at the moment."
     case "sign-in": return "\(name) is not signed in."
     case "engine-missing": return "\(name) is not installed on this Mac."
     case "keychain-locked": return "Your Mac’s keychain is locked, so the saved key could not be read."
@@ -671,6 +672,9 @@ final class WindowStateBuilder: @unchecked Sendable {
         switch blocking.kind {
         case "usage-limit":
             problem.detail = limitReset(blocking.message).map { "It resets \($0)." } ?? "Reviews start again by themselves when it resets."
+            actions = [change]
+        case "overloaded":
+            problem.detail = "There is nothing to fix. Reviews start again by themselves."
             actions = [change]
         case "sign-in":
             problem.detail = "The commits that are waiting are reviewed as soon as you sign in."

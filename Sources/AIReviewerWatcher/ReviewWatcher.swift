@@ -27,6 +27,7 @@ final class EnginePauses: @unchecked Sendable {
         let reason: String
         switch diagnoseReviewerError(error, sha: "").kind {
         case "usage-limit": reason = "usage limit reached"
+        case "overloaded": reason = "too busy at the moment"
         case "sign-in": reason = "not signed in"
         case "keychain-locked": reason = "the login keychain is locked"
         case "engine-missing": reason = "not installed"

@@ -163,6 +163,13 @@ func diagnoseReviewerError(_ message: String, sha: String?) -> ActivityDiagnosis
             advice: "The engine's plan limit was reached. Wait for it to reset or switch engine with `engine set`; failed reviews are retried."
         )
     }
+    if isOverloadedMessage(text) {
+        return ActivityDiagnosis(
+            kind: "overloaded",
+            severity: .blocking,
+            advice: "The engine has too much to do at the moment. Nothing to fix; it is tried again every few minutes."
+        )
+    }
     if has("invalid config", "is not a git worktree", "numeric settings must be") {
         return ActivityDiagnosis(
             kind: "configuration",

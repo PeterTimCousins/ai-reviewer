@@ -274,7 +274,7 @@ function reviewPane(review, rows) {
 
 const reported = (review) => !review.error ? '' : `<button class="link more" data-a="x:error" aria-expanded="${ui.expanded.has('error')}">${ui.expanded.has('error') ? 'Hide what was reported' : 'Show what was reported'}</button>${ui.expanded.has('error') ? `<pre>${esc(review.error)}</pre>` : ''}`
 /** Reviewing it again gave nothing new, so what is shown is from before. */
-const triedAgain = (review, findings) => !review.again ? '' : `<div class="tried" data-key="tried"><p><b>${review.again === 'skipped' ? 'It was not reviewed again' : 'Reviewing it again did not finish'}</b> ${esc(review.reason)}${findings ? ' This is the review from before.' : ''}</p>${review.again === 'skipped' ? '' : `<button class="link" data-a="review" ${ui.busy.has('review') ? 'disabled' : ''}>Try again</button>`}${reported(review)}</div>`
+const triedAgain = (review, findings) => !review.again ? '' : `<div class="tried" data-key="tried"><p><b>${review.again === 'skipped' ? 'It was not reviewed again.' : 'Reviewing it again did not finish.'}</b> ${esc(review.reason)}${findings ? ' This is the review from before.' : ''}</p>${review.again === 'skipped' ? '' : `<button class="link" data-a="review" ${ui.busy.has('review') ? 'disabled' : ''}>Try again</button>`}${reported(review)}</div>`
 
 /** Reports name a category; it is shown as the agent that has it. */
 const raisedBy = (finding) => [...new Set(finding.agents.map((category) => data.agents.owners[category] ?? category))]
@@ -406,13 +406,14 @@ function rail() {
   const busy = (data.reviews ?? []).filter((r) => r.state === 'running').length
   const [tone, line] = !status ? ['off', 'Starting'] : status.needsProject ? ['off', 'Nothing to watch yet'] : status.problem?.stops ? ['bad', status.problem.short]
     : !status.watching ? ['off', 'Paused'] : busy ? ['busy', `Reviewing ${count(busy, 'commit')}`] : status.unfinished ? ['warn', `${status.unfinished} did not finish`] : status.problem ? ['warn', status.problem.short] : ['live', `Watching ${status.project}`]
+  const update = data.providers?.find((p) => p.inUse && p.newer)
   const nav = (id, name, look, badge = '') => `<button class="nav ${ui.page === id && ui.over !== 'settings' ? 'on' : ''}" data-a="page:${id}" title="${name}" ${ui.page === id ? 'aria-current="page"' : ''}>${icon(look)}<span>${name}</span>${badge}</button>`
   return `<nav class="rail" data-drag aria-label="AI Reviewer"><div class="lights" data-drag></div>
     ${nav('reviews', 'Reviews', 'list-checks', toCheck ? `<b title="${count(toCheck, 'review')} to check">${toCheck}</b>` : '')}${nav('agents', 'Agents', 'bot')}
     <div class="grow" data-drag></div>
     <button class="watch" data-a="status" title="${esc(line)}"><span class="top"><span class="dot ${tone}"></span><span class="cut">${esc(line)}</span></span>
       ${!status || status.needsProject ? '' : `<span class="l"><span>Worktrees</span><span>${status.worktrees.length}</span></span><span class="l"><span>Last checked</span><span data-checked>${lastChecked()}</span></span><span class="l"><span>Last review</span><span>${status.lastReview ? shortWhen(status.lastReview) : 'None yet'}</span></span>`}</button>
-    <button class="nav ${ui.over === 'settings' ? 'on' : ''}" data-a="set:${ui.settings}" title="Settings">${icon('settings')}<span>Settings</span></button></nav>`
+    <button class="nav ${ui.over === 'settings' ? 'on' : ''}" data-a="set:${update ? 'providers' : ui.settings}" title="${update ? `Settings. A newer version of ${esc(update.name)} is ready` : 'Settings'}">${icon('settings')}<span>Settings</span>${update ? '<i class="dot"></i>' : ''}</button></nav>`
 }
 
 function statusPanel() {
@@ -654,6 +655,18 @@ function uncover() {
   returnTo = null
 }
 
+const written = ({ title, instructions, everyCommit, folders, choice, text }) => JSON.stringify([title, instructions, everyCommit, folders, choice, text])
+function openEditor(name, draft) {
+  ui.draft = { ...draft, before: written(draft) }
+  cover(name)
+}
+/** Only Save and Cancel end an editor in which something was changed. A stray click or key does not. */
+function wouldLose(draft) {
+  if (!draft || written(draft) === draft.before) return false
+  say('Save or cancel your changes first')
+  return true
+}
+
 /** Closes every panel, also one that settings were opened from. */
 function leave() {
   below = null
@@ -706,8 +719,13 @@ const ACTIONS = {
   clearSearch: () => { emptySearch()?.focus() },
   done: (id) => markDone([id], true),
   undone: (id) => markDone([id], false),
-  askAllDone: async () => { ui.sure = await ask({ do: 'openFindings' }) },
-  notDone: () => {},
+  askAllDone: async () => {
+    ui.sure = await ask({ do: 'openFindings' })
+    draw()
+    // Pressing the same key again is no more of a yes than clicking again.
+    root.querySelector('[data-a="notDone"]')?.focus()
+  },
+  notDone: () => { draw(); root.querySelector('[data-a="askAllDone"]')?.focus() },
   allDone: async (_, ids) => {
     await ask({ do: 'done', ids, done: true })
     reread()
@@ -721,9 +739,9 @@ const ACTIONS = {
   openFile: (id) => { const f = openFinding(id); return f && ask({ do: 'openFile', key: ui.open, path: f.path, line: f.line ?? null }) },
   openReport: () => { ui.pop = null; return ask({ do: 'openReport', key: ui.open }) },
 
-  edit: (id) => { ui.draft = draftOf(data.agents.list.find((a) => a.id === id)); cover('agent') },
-  new: (title) => { ui.draft = draftOf(null, title); cover('agent') },
-  editShared: () => { ui.draft = { text: data.agents.shared }; cover('shared') },
+  edit: (id) => openEditor('agent', draftOf(data.agents.list.find((a) => a.id === id))),
+  new: (title) => openEditor('agent', draftOf(null, title)),
+  editShared: () => openEditor('shared', { text: data.agents.shared }),
   draftModel: (own) => { ui.draft.choice = own ? ui.draft.choice ?? data.agents.standard : null; ui.draft.changingModel = true },
   draftWhen: (value) => { ui.draft.everyCommit = value === 'always'; ui.draft.changingWhen = true },
   dropFolder: (folder) => { ui.draft.folders = ui.draft.folders.filter((f) => f !== folder); ui.draft.changingWhen = true },
@@ -856,8 +874,8 @@ root.addEventListener('click', (event) => {
   if (!button || button.disabled) return undefined
   // WebKit leaves the focus where it was when a button is clicked, and the arrow keys need to start from it.
   if (!button.classList.contains('scrim')) button.focus({ focusVisible: false })
-  // The dimmed part closes a panel; a click that lands on the panel itself does not.
-  if (button.classList.contains('scrim') && event.target !== button) return undefined
+  // The dimmed part closes a panel. A click on the panel itself does not, nor does selecting text and letting go outside.
+  if (button.classList.contains('scrim') && (event.target !== button || pressed !== button || wouldLose(ui.draft))) return undefined
   if (action.startsWith('pop:')) return openPopover(action.slice(4), button)
   return act(action)
 })
@@ -881,7 +899,9 @@ root.addEventListener('scroll', () => {
   if (button && Math.abs(button.getBoundingClientRect().top - ui.pop.top) > 1) { ui.pop = null; draw() }
 }, true)
 
+let pressed = null
 root.addEventListener('mousedown', (event) => {
+  pressed = event.target
   if (event.button === 0 && event.target.hasAttribute('data-drag') && event.detail === 1) bridge?.postMessage({ do: 'drag' })
 })
 root.addEventListener('dblclick', (event) => {
@@ -891,7 +911,7 @@ root.addEventListener('dblclick', (event) => {
 addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
     if (ui.pop) closePopover()
-    else if (ui.over) uncover()
+    else if (ui.over) { if (!wouldLose(ui.draft)) uncover() }
     else if (ui.sure) act('notDone')
     else if (document.activeElement?.id === 'search' && ui.search) act('clearSearch')
     else if (ui.open) act('open:')
@@ -924,6 +944,7 @@ addEventListener('resize', () => { measureScrollbar(); if (ui.pop) { ui.pop = nu
 // ---------- Opened from the menu bar or Terminal
 
 function goTo(page) {
+  if (wouldLose(ui.draft ?? below?.draft)) return
   leave()
   ui.pop = null
   if (page === 'settings' || page === 'providers') act('set:providers')

@@ -102,7 +102,7 @@ func trimCacheDirectory(
 }
 
 func cleanupReviewCache(config: AppConfig) throws {
-    let activeRunMarkerMaxAgeSeconds = TimeInterval(config.codexRunTimeoutSeconds + 300)
+    let activeRunMarkerMaxAgeSeconds = TimeInterval(config.runTimeoutSeconds + 300)
     removeAbandonedRuns(under: aiRunsURL(config: config))
     for runsURL in [aiRunsURL(config: config), legacyCodexRunsURL(config: config)] {
         try trimCacheDirectory(

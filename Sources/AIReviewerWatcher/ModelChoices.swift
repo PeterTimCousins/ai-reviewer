@@ -26,14 +26,14 @@ struct CodexModelsCacheReasoningLevel: Codable {
     let effort: String?
 }
 
-struct CodexReasoningEffortOptions {
+struct ReasoningEffortOptions {
     let supported: [String]
     let defaultEffort: String?
 }
 
-func codexReasoningEffortOptions(config: AppConfig, model: String?) -> CodexReasoningEffortOptions {
+func codexReasoningEffortOptions(config: AppConfig, model: String?) -> ReasoningEffortOptions {
     guard let model = model?.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty else {
-        return CodexReasoningEffortOptions(supported: [], defaultEffort: nil)
+        return ReasoningEffortOptions(supported: [], defaultEffort: nil)
     }
 
     let cacheURL = URL(fileURLWithPath: expandedPath(config.codexHome))
@@ -48,7 +48,7 @@ func codexReasoningEffortOptions(config: AppConfig, model: String?) -> CodexReas
             .filter { !$0.isEmpty && $0 != "ultra" } ?? []
         let defaultEffort = cachedModel.defaultReasoningLevel?
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        return CodexReasoningEffortOptions(
+        return ReasoningEffortOptions(
             supported: supported,
             defaultEffort: supported.contains(defaultEffort ?? "") ? defaultEffort : supported.first
         )
@@ -72,21 +72,21 @@ func codexReasoningEffortOptions(config: AppConfig, model: String?) -> CodexReas
     case "gpt-5.3-codex-spark": defaultEffort = "high"
     default: defaultEffort = supported.contains("medium") ? "medium" : supported.first
     }
-    return CodexReasoningEffortOptions(supported: supported, defaultEffort: defaultEffort)
+    return ReasoningEffortOptions(supported: supported, defaultEffort: defaultEffort)
 }
 
 let claudeReasoningEfforts = ["low", "medium", "high", "xhigh", "max"]
 
-func claudeReasoningEffortOptions(model: String?) -> CodexReasoningEffortOptions {
+func claudeReasoningEffortOptions(model: String?) -> ReasoningEffortOptions {
     guard let model = model?.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty else {
-        return CodexReasoningEffortOptions(supported: [], defaultEffort: nil)
+        return ReasoningEffortOptions(supported: [], defaultEffort: nil)
     }
     var supported = claudeReasoningEfforts
     if let listed = claudeCatalogModels().first(where: { $0.id == model }) {
         // A listed model without effort levels, such as Haiku 4.5, does not take an effort at all.
         supported = (listed.runtime?.effortLevels ?? []).filter { claudeReasoningEfforts.contains($0) }
     }
-    return CodexReasoningEffortOptions(
+    return ReasoningEffortOptions(
         supported: supported,
         defaultEffort: supported.contains("high") ? "high" : supported.first
     )
@@ -102,14 +102,14 @@ func providerSupportsReasoningEffort(_ provider: AIProvider) -> Bool {
     }
 }
 
-func reasoningEffortOptions(provider: AIProvider, config: AppConfig, model: String?) -> CodexReasoningEffortOptions {
+func reasoningEffortOptions(provider: AIProvider, config: AppConfig, model: String?) -> ReasoningEffortOptions {
     switch provider {
     case .codex:
         return codexReasoningEffortOptions(config: config, model: model)
     case .claude:
         return claudeReasoningEffortOptions(model: model)
     case .cursor, .openrouter, .antigravity:
-        return CodexReasoningEffortOptions(supported: [], defaultEffort: nil)
+        return ReasoningEffortOptions(supported: [], defaultEffort: nil)
     }
 }
 

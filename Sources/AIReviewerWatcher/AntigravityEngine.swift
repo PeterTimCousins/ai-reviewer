@@ -133,6 +133,9 @@ func antigravityFailureMessage(status: String, error: String, logTail: String) -
     if isUsageLimitMessage(lowered) {
         return "Antigravity usage limit reached; the review will be retried later.\n\(error)"
     }
+    if isOverloadedMessage(lowered) {
+        return "Antigravity is overloaded; the review will be retried later.\n\(error)"
+    }
     return "antigravity reported \(status)\n\(error)\n\(logTail)"
 }
 
@@ -214,10 +217,10 @@ func runAntigravityExecution(
     let exitStatus = try runEngineProcess(
         "antigravity", executable: "/usr/bin/sandbox-exec",
         arguments: ["-f", sandboxURL.path, executable]
-            + antigravityReviewArguments(model: model, timeoutSeconds: config.codexRunTimeoutSeconds),
+            + antigravityReviewArguments(model: model, timeoutSeconds: config.runTimeoutSeconds),
         environment: environment, directory: bundleURL,
         input: try antigravityPromptMessage(prompt), scratch: runURL, output: resultHandle, errors: logHandle,
-        timeoutSeconds: config.codexRunTimeoutSeconds
+        timeoutSeconds: config.runTimeoutSeconds
     )
 
     let logTail: () -> String = {

@@ -38,7 +38,7 @@ func validateProviderRuntime(config: AppConfig) throws {
     }
 }
 
-func runCodexPrompt(config: AppConfig, bundleURL: URL) -> String {
+func plainReviewPrompt(config: AppConfig, bundleURL: URL) -> String {
     """
     You are \(reviewAgentIdentity(config: config)) running a read-only review against a local AI Reviewer bundle.
 
@@ -75,7 +75,7 @@ func runCodexPrompt(config: AppConfig, bundleURL: URL) -> String {
     """
 }
 
-func runCodex(config: AppConfig, bundleURL: URL) throws -> URL {
+func runPlainReview(config: AppConfig, bundleURL: URL) throws -> URL {
     let runRoot = aiRunsURL(config: config)
     let runID = "\(bundleURL.lastPathComponent)-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString)"
     let runURL = runRoot.appendingPathComponent(runID)
@@ -87,7 +87,7 @@ func runCodex(config: AppConfig, bundleURL: URL) throws -> URL {
     let tmpURL = runURL.appendingPathComponent("tmp")
     let outputURL = bundleReviewURL(bundleURL: bundleURL)
     let logURL = bundleReviewLogURL(bundleURL: bundleURL)
-    let prompt = runCodexPrompt(config: config, bundleURL: bundleURL)
+    let prompt = plainReviewPrompt(config: config, bundleURL: bundleURL)
     let provider = config.resolvedAIProvider
     let model: String?
     switch provider {

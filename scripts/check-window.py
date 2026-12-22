@@ -230,6 +230,7 @@ await until(() => all('.row').length === 2, 'the others to be back');
 const link = button('Mark all as done').getBoundingClientRect();
 await click('Mark all as done');
 await until(() => button('Cancel', '.note'), 'the question');
+check('the same key again is a no too', document.activeElement === button('Cancel', '.note'), document.activeElement.textContent);
 check('a second click anywhere on it lands on Cancel', [1, link.width / 2, link.width - 1].every((x) => document.elementFromPoint(link.left + x, link.top + link.height / 2)?.textContent === 'Cancel'), [link.left, button('Cancel', '.note').getBoundingClientRect().left]);
 await click('Mark as done', '.note');
 await until(() => text('.list').includes('Nothing left to check'), 'everything to be done');
@@ -418,7 +419,7 @@ check('still to fix', result(data.reviews[0]) === '1 to fix, 1 to check', result
 check('not among the unfinished', data.status.unfinished === 0 && all('.tab')[3].innerText === 'Not reviewed2', [data.status.unfinished, all('.tab')[3].innerText]);
 await act('open:' + data.reviews[0].key);
 await until(() => all('.f').length === 2, 'the findings');
-check('says so', text('.tried').includes('Reviewing it again did not finish') && text('.tried').includes('This is the review from before'), text('.tried'));
+check('says so', text('.tried').includes('Reviewing it again did not finish. ') && text('.tried').includes('This is the review from before'), text('.tried'));
 const ends = (s) => { const box = $(s).getBoundingClientRect(); return [box.left, box.right].map(Math.round).join() };
 check('lines up', ends('.tried') === ends('.f'), [ends('.tried'), ends('.f')]);
 check('no promise', !text('.tried').includes('by itself'), text('.tried'));
@@ -713,6 +714,42 @@ await click('Save', '.side footer');
 await until(() => data.agents.shared === 'This is a shop.', 'the shared text');
 """)
     instructions = saved()["instructionSet"]
+    # Only Save and Cancel end an editor with changes in it.
+    run("what was typed is not lost", """
+const escape = () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+const press = (down, up) => {
+  down.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+  up.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+};
+const tries = { 'a click outside': () => press($('.scrim'), $('.scrim')), 'Escape': escape, 'a shortcut': () => goTo('agents'), 'another shortcut': () => goTo('settings') };
+goTo('agents');
+for (const [open, box] of [['edit:bug', '#looksFor'], ['editShared:', '#shared'], ['new:', '#name']]) {
+  for (const [name, leaves] of Object.entries(tries)) {
+    await act(open);
+    // Nothing was changed yet, so it just closes. Selecting text and letting go outside is not a click there.
+    press($(box), $('.scrim'));
+    check(open + ' selecting', ui.over && ui.over !== 'settings', ui.over);
+    leaves();
+    check(open + ' closes with ' + name, !ui.over || ui.over === 'settings', ui.over);
+    if (ui.over) await act('shut');
+    await act(open);
+    await type(box, 'Typed just now');
+    ui.toast = null;
+    leaves();
+    check(open + ' stays with ' + name, $(box)?.value === 'Typed just now' && ui.toast?.text === 'Save or cancel your changes first', [ui.over, ui.toast]);
+    await click('Cancel', '.scrim');
+    check('Cancel ends it', !ui.over && !ui.draft, ui.over);
+  }
+}
+await act('new:');
+await type('#name', 'Without instructions');
+await act('saveAgent');
+check('a plain sentence', ui.toast.text.startsWith('Say what'), ui.toast.text);
+await act('shut');
+check('no update, no dot', !$('.nav .dot'));
+show({ providers: data.providers.map((p) => p.inUse ? { ...p, newer: '99.0' } : p) });
+check('an update shows without opening settings', $('.nav .dot') && $('.nav .dot').closest('button').title.includes('A newer version of'), $('.nav[data-a^="set:"]').title);
+""")
     # Looking at the providers from a new agent's model comes back to what was typed.
     run("providers from an unsaved agent", """
 goTo('agents');
