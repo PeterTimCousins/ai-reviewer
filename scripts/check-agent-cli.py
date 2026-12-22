@@ -213,4 +213,24 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-agent-cli-") as temporary:
     assert waiting.returncode == 1 and "no longer in a watched worktree" in errors, (waiting.returncode, errors)
     os.close(watcher)
 
-print("Agent command checks passed (default config, HEAD, wait outcomes and exit codes, rerun --wait).")
+    # Another project gets a ledger of its own, and the first one comes back with its own.
+    other = home / "other"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(other)], check=True)
+    subprocess.run(["git", "-C", str(other), *git[3:], "commit", "-q", "--allow-empty", "-m", "feat: other"], check=True)
+    settings = support / "config.json"
+    settings.write_text(json.dumps({key: value for key, value in config.items() if key != "statePath"}))
+    ledgers = []
+    for project in (repo, other, repo, other):
+        run("config", "set", "repoPath", str(project))
+        saved = json.loads(settings.read_text())
+        assert saved["repoPath"] == str(project), saved
+        ledgers.append(saved.get("statePath"))
+    assert ledgers[0] is ledgers[2] is None and ledgers[1] and ledgers[1] == ledgers[3], ledgers
+    assert json.loads(Path(ledgers[1]).read_text())["ignoreCommitsBefore"]
+    run("config", "set", "repoPath", str(home / "nowhere"), expected_exit=1)
+    assert json.loads(settings.read_text())["repoPath"] == str(other)
+    run("config", "set", "statePath", str(state_path))
+    run("config", "set", "repoPath", str(repo))
+    assert json.loads(settings.read_text())["statePath"] == str(state_path), "a chosen ledger stays"
+
+print("Agent command checks passed (default config, HEAD, wait outcomes and exit codes, rerun --wait, another project).")

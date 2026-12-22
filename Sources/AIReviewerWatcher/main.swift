@@ -2180,6 +2180,23 @@ func resolveGitHead(worktreePath: String) -> (head: String, branch: String?)? {
     return (resolved, branch)
 }
 
+/// Whether a checkout is there but what it has checked out cannot be read. One on a branch without any commits is fine.
+func hasDamagedHead(worktreePath: String) -> Bool {
+    guard FileManager.default.fileExists(atPath: "\(worktreePath)/.git") else {
+        return false
+    }
+    guard let gitDirURL = gitDirURL(forWorktreePath: worktreePath),
+          let head = try? String(contentsOf: gitDirURL.appendingPathComponent("HEAD"), encoding: .utf8) else {
+        return true
+    }
+    let line = head.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard line.hasPrefix("ref: ") else {
+        return line.isEmpty
+    }
+    let ref = commonGitDirURL(for: gitDirURL).appendingPathComponent(String(line.dropFirst("ref: ".count)))
+    return (try? String(contentsOf: ref, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? false
+}
+
 func worktreeStateKey(config: AppConfig) -> String {
     standardizedWorktreePath(repoURL(config: config).path)
 }
@@ -2261,14 +2278,17 @@ func discoveredWorktreeTargets(config: AppConfig) throws -> [WorktreeTarget] {
     let targets = paths.compactMap { rawPath -> WorktreeTarget? in
         let path = standardizedWorktreePath(rawPath)
         guard seen.insert(path).inserted,
-              FileManager.default.fileExists(atPath: path),
-              let resolved = resolveGitHead(worktreePath: path) else {
+              FileManager.default.fileExists(atPath: path) else {
             return nil
+        }
+        guard let resolved = resolveGitHead(worktreePath: path) else {
+            // Kept without a commit, so that it is missed rather than forgotten.
+            return hasDamagedHead(worktreePath: path) ? WorktreeTarget(path: path, head: "", branch: nil) : nil
         }
         return WorktreeTarget(path: path, head: resolved.head, branch: resolved.branch)
     }
 
-    if targets.isEmpty {
+    if targets.allSatisfy(\.head.isEmpty) {
         return [try currentWorktreeTarget(config: config)]
     }
 
@@ -3222,7 +3242,14 @@ func runConfigCLI(configPath: String, arguments: [String]) throws {
         guard arguments.count == 3 else {
             throw AIReviewerError.missingArgument(usage())
         }
-        try settingConfigValue(parsedCLIJSONValue(arguments[2]), path: arguments[1], in: &object)
+        let value = parsedCLIJSONValue(arguments[2])
+        if arguments[1] == "repoPath", let folder = value as? String {
+            // As when it is chosen in the window: another project gets a ledger of its own.
+            var config = try JSONDecoder().decode(AppConfig.self, from: JSONSerialization.data(withJSONObject: object))
+            try config.moveToRepository(folder)
+            object["statePath"] = config.statePath
+        }
+        try settingConfigValue(value, path: arguments[1], in: &object)
         _ = try saveConfigJSONObject(object, to: configPath)
         print("Updated \(arguments[1])")
     case "unset":

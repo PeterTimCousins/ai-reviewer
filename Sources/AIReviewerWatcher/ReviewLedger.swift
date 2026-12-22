@@ -98,7 +98,15 @@ private final class LedgerCache: @unchecked Sendable {
         if path == url.path, stamp == current, let state {
             return state
         }
-        let loaded = try JSONDecoder().decode(ReviewState.self, from: Data(contentsOf: url))
+        let loaded: ReviewState
+        do {
+            loaded = try JSONDecoder().decode(ReviewState.self, from: Data(contentsOf: url))
+        } catch {
+            throw AIReviewerError.commandFailed(
+                "The list of finished reviews could not be read: \(describeDecodingError(error)). "
+                    + "Put back a copy of \(url.path), or move it away to start a new list."
+            )
+        }
         remember(loaded, url: url, stamp: current)
         return loaded
     }
@@ -352,7 +360,9 @@ func pendingReviews(config: AppConfig, targets: [WorktreeTarget], now: Date = Da
                 continue
             }
             // Neither must one that is damaged, unless Git does not work at all.
-            guard targets.count > 1, (try? runGit(repoPath: repoPath, arguments: ["rev-parse", "HEAD"])) != nil else {
+            guard targets.contains(where: { other in
+                other.path != target.path && (try? runGit(repoPath: other.path, arguments: ["rev-parse", "HEAD"])) != nil
+            }) else {
                 throw error
             }
             pending.problem = "Commits in \(target.displayName) are not being reviewed, because Git cannot read it. \(error)"

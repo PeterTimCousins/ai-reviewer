@@ -215,6 +215,8 @@ func plainProblem(_ kind: String, engine: AIProvider?, message: String) -> Strin
 struct WindowInput: Sendable {
     var configURL: URL
     var settingsProblem: String?
+    /// Why the watcher cannot find out what is new.
+    var checkProblem: String?
     var isWatching = false
     var reviewing: Set<String> = []
     var queued: Set<String> = []
@@ -590,6 +592,12 @@ final class WindowStateBuilder: @unchecked Sendable {
             )
         }
         let blocking = snapshot.problems.first { $0.needsAction && $0.severity == .blocking }
+        if blocking == nil, let error = snapshot.ledgerError ?? input.checkProblem {
+            return WindowProblem(
+                title: "New commits cannot be looked for, so nothing is being reviewed.", detail: String(error.prefix(400)),
+                stops: true, actions: [WindowAction(label: "Open the log", action: "openLog")]
+            )
+        }
         guard blocking != nil || snapshot.consecutiveFailures >= 3 else {
             let broken = (history?.unreadable ?? []).map { ($0 as NSString).abbreviatingWithTildeInPath }.sorted()
             return broken.isEmpty ? nil : WindowProblem(

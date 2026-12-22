@@ -619,10 +619,51 @@ def damaged_worktree(home):
     assert not s.calls(old), "the damaged one made it go through the whole history"
 
 
+def repaired_worktree(home):
+    s = Setup(home, watchAllWorktrees=True)
+    s.commit("base")
+    side = s.home / "side"
+    s.git("worktree", "add", "-q", "-b", "side", str(side))
+    s.git("worktree", "add", "-q", "--orphan", "-b", "nothing-yet", str(s.home / "new"))
+    sha = s.commit("b", cwd=side)
+    head = s.repo / ".git/worktrees/side/HEAD"
+    head.write_text("")
+    log = s.home / "watch.log"
+    s.start()
+    s.until("the damaged one is missed", lambda: "Commits in side are not being reviewed" in log.read_text())
+    assert "Commits in new" not in log.read_text(), "one without commits is not damaged"
+    # Now Git fails on it while nothing the watcher looks at changes, also when it works again.
+    common = s.repo / ".git/worktrees/side/commondir"
+    fine = common.read_text()
+    common.write_text("nowhere\n")
+    head.write_text(sha + "\n")
+    time.sleep(3)
+    assert not s.calls(sha)
+    common.write_text(fine)
+    s.reviewed(sha, 25)
+
+
+def unreadable_ledger(home):
+    s = Setup(home)
+    old = s.commit("old")
+    time.sleep(1.1)
+    s.commit("base")
+    s.start()
+    s.reviewed(s.commit("a"))
+    s.state_path.write_text("{")
+    s.commit("b")
+    s.until("it says so", lambda: "could not be read" in (s.home / "watch.log").read_text())
+    report = s.activity()
+    assert report["health"] == "blocked" and "could not be read" in report["summary"], report["summary"]
+    s.state_path.unlink()
+    s.reviewed(s.git("rev-parse", "HEAD"))
+    assert not s.calls(old), "a new ledger made it go through the whole history"
+
+
 scenarios = [
     waiting_commit_whose_branch_moves, waiting_commit_after_a_restart, result_that_cannot_be_saved, outage_with_docs_commits, what_the_model_says,
     commit_nobody_reads, cursor_sign_in, asked_for_and_failed, cursor_takes_its_time, first_start_with_worktrees,
-    interrupted_command, helper_that_will_not_stop, renamed_branch, damaged_worktree,
+    interrupted_command, helper_that_will_not_stop, renamed_branch, damaged_worktree, repaired_worktree, unreadable_ledger,
     incomplete_review, unusable_answer, engine_quits_early, engine_hangs, usage_limit, moved_to_another_engine, agents_on_two_engines, shared_commit,
     stopped_midway, removed_worktree, commits_during_a_review, quiet_when_idle,
 ]

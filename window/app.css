@@ -270,7 +270,7 @@ h3 + .wt { border-top: 0 }
 .ls .mi svg { margin-left: auto }
 .ef { grid-column: 1 / -1; border-top: 1px solid var(--line); padding: 10px 14px; display: flex; align-items: center; justify-content: space-between; gap: 10px }
 .ef .seg button { padding: 0 9px }
-.menu { padding: 5px; width: 250px }
+.menu { padding: 5px; width: 250px; max-height: calc(100vh - 16px); overflow-y: auto }
 .menu .mi svg { color: var(--quiet) }
 .menu p { padding: 7px 9px 5px; color: var(--quiet) }
 

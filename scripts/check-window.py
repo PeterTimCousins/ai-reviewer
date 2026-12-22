@@ -806,7 +806,27 @@ check('not all well', text('.watch').startsWith('Not everything is reviewed') &&
 goTo('status');
 check('in the list', text('.side').includes('Cannot be read') && text('.side').startsWith('Not everything is reviewed'), text('.side').slice(0, 200));
 """)
+    head.write_text("")
+    run("an empty HEAD", "check('is not forgotten', data.status.worktrees.length === 4 && data.status.worktrees.filter((w) => w.broken).length === 1, data.status.worktrees);")
     head.write_text(fine)
+    # Without the ledger nothing can be reviewed, whatever else is well.
+    ledger = home / "state.json"
+    records = ledger.read_text()
+    ledger.write_text("{")
+    run("an unreadable ledger", """
+check('stopped', data.status.problem?.stops && text('.watch').includes('Reviews have stopped'), data.status.problem);
+check('says why', text('.strip').includes('could not be read') && text('.strip').includes('Open the log'), text('.strip'));
+""")
+    ledger.write_text(records)
+    run("many removed agents", """
+goTo('agents');
+data.agents.removed = Array.from({ length: 25 }, (_, n) => ({ id: `gone-${n}`, title: `Gone ${n}` }));
+document.querySelector('[data-a="pop:add"]').click();
+const menu = document.querySelector('.menu'), frame = menu.getBoundingClientRect();
+check('fits', frame.top >= 0 && frame.bottom <= innerHeight, [frame.top, frame.bottom, innerHeight]);
+menu.scrollTop = 1e6;
+check('last one', all('.menu .mi').at(-1).getBoundingClientRect().bottom <= innerHeight, all('.menu .mi').at(-1).getBoundingClientRect().bottom);
+""", size="860x600")
     for name in ("linked", "w1/same", "w2/same"):
         git("worktree", "remove", "--force", str(home / name))
     git("checkout", "-q", "main")

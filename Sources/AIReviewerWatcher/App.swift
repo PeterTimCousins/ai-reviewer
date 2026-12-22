@@ -217,6 +217,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func refreshOnce() async {
         var input = WindowInput(configURL: configURL, settingsProblem: settingsProblem)
         input.isWatching = isWatching
+        input.checkProblem = watcher.checkProblem
         input.reviewing = running
         input.queued = Set(queued.map(\.ledgerKey))
         input.waiting = Set(update.waiting)

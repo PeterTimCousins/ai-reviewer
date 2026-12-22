@@ -76,6 +76,7 @@ struct ActivitySnapshot: Sendable, Equatable {
     var worktreeNames: [String] = []
     var repoName = ""
     var worktreeError: String?
+    var ledgerError: String?
     /// When the watcher last started, if it has not stopped since.
     var watchingSince: Date?
 }
@@ -530,6 +531,11 @@ func buildActivitySnapshot(config: AppConfig, targets listed: Result<[WorktreeTa
         runningReview(sha: $0.sha, startedAt: $0.startedAt, config: config, repoPath: repoPath)
     }
 
+    do {
+        _ = try loadState(config: config)
+    } catch {
+        snapshot.ledgerError = "\(error)"
+    }
     let ledger = ActivityCache.shared.ledger(config: config)
     // How things stand: the newest review that worked, and how many have failed in a row since.
     let dismissedBefore = activityErrorsDismissedAt()
@@ -680,6 +686,9 @@ func buildActivitySnapshot(config: AppConfig, targets listed: Result<[WorktreeTa
     if let first = blocking.first {
         snapshot.health = .blocked
         snapshot.healthSummary = "Reviews are blocked: \(first.title). \(first.advice)"
+    } else if let error = snapshot.ledgerError {
+        snapshot.health = .blocked
+        snapshot.healthSummary = "Reviews are blocked. \(error)"
     } else if snapshot.consecutiveFailures >= 3 {
         snapshot.health = .blocked
         snapshot.healthSummary = "The last \(snapshot.consecutiveFailures) reviews all failed, so the review engine is "

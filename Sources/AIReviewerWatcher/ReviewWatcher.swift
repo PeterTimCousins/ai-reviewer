@@ -300,14 +300,27 @@ final class ReviewWatcher: @unchecked Sendable {
     private var heldUntil: [String: Date] = [:]
     /// What the last full check looked at. While none of it has changed there is nothing to do.
     private var lastLook: String?
+    private var failedChecks = 0
     private let checkedLock = NSLock()
     private var checkedAt: Date?
+    private var problem: String?
 
-    /// When the worktrees were last looked at without a problem.
+    /// When it was last known what still needs a review.
     var lastChecked: Date? {
-        checkedLock.lock()
-        defer { checkedLock.unlock() }
-        return checkedAt
+        checkedLock.withLock { checkedAt }
+    }
+
+    /// Why nothing new can be found to review, while that is so.
+    var checkProblem: String? {
+        checkedLock.withLock { problem }
+    }
+
+    private func checked(_ problem: String? = nil) {
+        failedChecks = 0
+        checkedLock.withLock {
+            self.problem = problem
+            checkedAt = problem == nil ? Date() : checkedAt
+        }
     }
     private var lookAgainAt = Date.distantPast
 
@@ -330,6 +343,8 @@ final class ReviewWatcher: @unchecked Sendable {
             waiting = []
             heldUntil = [:]
             lastReview = nil
+            failedChecks = 0
+            checkedLock.withLock { problem = nil }
             lastUpdate = nil
             lastLogged = nil
             lastLoggedIdleStatus = nil
@@ -351,6 +366,7 @@ final class ReviewWatcher: @unchecked Sendable {
                 timer.resume()
             } catch {
                 isRunning = false
+                checked("\(error)")
                 send("Watcher failed to start", error: "\(error)")
             }
         }
@@ -361,6 +377,7 @@ final class ReviewWatcher: @unchecked Sendable {
             timer?.cancel()
             timer = nil
             waiting = []
+            checkedLock.withLock { problem = nil }
             if isRunning {
                 isRunning = false
                 send(inFlight.isEmpty ? "Watcher stopped" : "Watcher stopped after current review finishes")
@@ -399,22 +416,27 @@ final class ReviewWatcher: @unchecked Sendable {
         do {
             let config = try currentConfig()
             let targets = try configuredWorktreeTargets(config: config)
-            checkedLock.lock()
-            checkedAt = Date()
-            checkedLock.unlock()
             let look = ([configStamp, fileStamp(stateURL(config: config)), fileStamp(activityDismissalURL())]
                 + targets.map { "\($0.path) \($0.head)" }).joined(separator: "\n")
             let now = Date()
             guard look != lastLook || now >= lookAgainAt else {
+                checked()
                 return
             }
 
+            if fileStamp(stateURL(config: config)) == "missing" {
+                // Somebody took the ledger away. That is a fresh start, not a reason to review all there is.
+                try setBaselineOnFirstRun(config: config, targets: targets)
+            }
             let pending = try pendingReviews(config: config, targets: targets, now: now)
+            checked()
             worktreeProblem = pending.problem
             heldUntil = heldUntil.filter { $0.value > now }
             waiting = pending.tasks.filter { !inFlight.contains($0.commit) && heldUntil[$0.commit] == nil }
-            // Once an hour regardless, so old errors drop off by themselves.
-            lookAgainAt = ([pending.nextRetry, heldUntil.values.min()].compactMap { $0 } + [now.addingTimeInterval(3600)]).min()!
+            // Once an hour regardless, so old errors drop off by themselves. A worktree that Git cannot read may be
+            // repaired without anything here changing, so that is looked at again soon.
+            let regardless = now.addingTimeInterval(pending.problem == nil ? 3600 : 10)
+            lookAgainAt = ([pending.nextRetry, heldUntil.values.min()].compactMap { $0 } + [regardless]).min()!
             lastLook = look
             if let target = targets.first {
                 watching = config.shouldWatchAllWorktrees
@@ -424,6 +446,11 @@ final class ReviewWatcher: @unchecked Sendable {
             sendProgress()
         } catch {
             lastLook = nil
+            failedChecks += 1
+            if failedChecks > 1 {
+                // Once can be a file that was just being replaced.
+                checkedLock.withLock { problem = "\(error)" }
+            }
             send("Watcher poll failed", error: "\(error)")
         }
     }
@@ -504,7 +531,10 @@ final class ReviewWatcher: @unchecked Sendable {
             let activity = buildActivitySnapshot(config: config)
             update.health = activity.health
             update.healthSummary = activity.healthSummary
-            if let worktreeProblem, update.health == .ok {
+            if let checkProblem, update.health != .blocked {
+                update.health = .blocked
+                update.healthSummary = "New commits cannot be looked for. \(checkProblem)"
+            } else if let worktreeProblem, update.health == .ok {
                 update.health = .attention
                 update.healthSummary = worktreeProblem
             }
