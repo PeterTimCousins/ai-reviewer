@@ -70,6 +70,8 @@ svg.i { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-widt
 .btn:disabled { opacity: .4 }
 .link { color: var(--blue); font-weight: 500 }
 .link:hover { text-decoration: underline }
+.link.in-place { text-align: right }
+.link.in-place::before { content: attr(data-was); display: block; height: 0; overflow: hidden; visibility: hidden }
 .find { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); width: 220px; color: var(--quiet) }
 .find input { border: 0; background: none; outline: 0; width: 100%; color: var(--fg); -webkit-appearance: none; appearance: none }
 .find input::-webkit-search-cancel-button { display: none }
@@ -90,6 +92,7 @@ svg.i { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-widt
 .tab.on { background: var(--sec); color: var(--fg) }
 .tab span { margin-left: 5px; font-variant-numeric: tabular-nums; color: var(--quiet) }
 .note { display: flex; gap: 12px; padding: 9px 16px; border-bottom: 1px solid var(--line); flex: none }
+.note .link { flex: none; white-space: nowrap }
 .tried { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; margin: 16px calc(20px - var(--bar, 0px)) 0 20px; padding: 12px 16px; border: 1px solid var(--line); border-radius: 10px }
 .tried p { flex: 1 1 300px; color: var(--quiet) }
 .tried b { color: var(--fg); font-weight: 600; margin-right: 2px }

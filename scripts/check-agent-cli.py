@@ -167,6 +167,13 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-agent-cli-") as temporary:
     assert report["outcome"] == "blocked" and report["reviewer"]["health"] == "blocked", report
     assert "tell the user" in report["advice"], report
 
+    # An older commit has the date it was committed, as in the window, not the one it was first written.
+    dated = {**os.environ, "GIT_AUTHOR_DATE": "2025-01-02T03:04:05Z", "GIT_COMMITTER_DATE": "2025-06-07T08:09:10Z"}
+    old = subprocess.run([*git, "commit-tree", "-m", "feat: old", f"{head}^{{tree}}"], check=True, capture_output=True, text=True, env=dated).stdout.strip()
+    write_state(reviewed=[(old, 5, "gone")])
+    shown = json.loads(run("reviews", "show", old, "--json").stdout)
+    assert shown["subject"] == "feat: old" and shown["timestamp"].startswith("2025-06-07T08:09:10"), shown
+
     # A commit recorded under two worktrees is one review, not an ambiguity.
     write_state(reviewed=[(head, 5, "main")], failed=[(head, 30, "lane", "claude exited with status 1")])
     assert json.loads(run("reviews", "show", head, "--json").stdout)["status"] == "completed"

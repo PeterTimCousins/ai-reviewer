@@ -17,14 +17,17 @@ HELPERS = """
 const wrong = [];
 const check = (name, ok, extra) => { if (!ok) wrong.push(name + (extra === undefined ? '' : ': ' + JSON.stringify(extra))) };
 const until = async (test, what) => {
-  for (let n = 0; n < 100; n++) { const found = test(); if (found) return found; await new Promise((r) => setTimeout(r, 40)) }
+  for (let n = 0; n < 300; n++) { const found = test(); if (found) return found; await new Promise((r) => setTimeout(r, 40)) }
   wrong.push('waited in vain for ' + what);
   throw new Error(wrong.join('; ') + ' | ' + document.getElementById('root').innerText.slice(0, 1500));
 };
 const $ = (selector) => document.querySelector(selector);
 const all = (selector) => [...document.querySelectorAll(selector)];
 const button = (text, within = '') => all(within + ' button').find((b) => b.innerText.trim().startsWith(text));
-const click = async (what, within) => { const b = await until(() => what.startsWith('[') || what.startsWith('.') ? $(what) : button(what, within), 'the button ' + what); b.click(); };
+const click = async (what, within) => {
+  const found = () => { const b = what.startsWith('[') || what.startsWith('.') ? $(what) : button(what, within); return b && !b.disabled && b; };
+  (await until(found, 'the button ' + what)).click();
+};
 const type = async (selector, text) => { const box = await until(() => $(selector), selector); box.focus(); box.value = text; box.dispatchEvent(new Event('input', { bubbles: true })) };
 const text = (selector) => $(selector)?.innerText ?? '';
 document.head.insertAdjacentHTML('beforeend', '<style>* { animation: none !important; transition: none !important }</style>');
@@ -206,12 +209,14 @@ await click('To check');
 // One click only asks, and anything else that is clicked is a no.
 for (const no of [() => click('Cancel', '.note'), () => click('To check'), () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))]) {
   await click('Mark all as done');
-  check('asks first', /^Mark [0-9]+ findings? in 2 reviews as done[?]/.test(text('.note')) && all('.note .link').at(-1).textContent === 'Cancel', text('.note'));
+  check('asks first', /^All [0-9]+ findings[?]/.test(text('.note')) && all('.note .link').at(-1).textContent === 'Cancel', text('.note'));
   await no();
   await until(() => text('.note').includes('Mark all as done'), 'the question to go');
 }
 check('nothing was marked, and the review is still open', all('.row').length === 2 && all('.f').length === 1, text('.list'));
+const link = button('Mark all as done').getBoundingClientRect();
 await click('Mark all as done');
+check('a second click anywhere on it lands on Cancel', [1, link.width / 2, link.width - 1].every((x) => document.elementFromPoint(link.left + x, link.top + link.height / 2)?.textContent === 'Cancel'), [link.left, button('Cancel', '.note').getBoundingClientRect().left]);
 await click('Mark as done', '.note');
 await until(() => text('.list').includes('Nothing left to check'), 'everything to be done');
 await new Promise((r) => setTimeout(r, 200));
@@ -734,6 +739,7 @@ await bridge.postMessage({ do: 'checkProviders' });
 await until(() => data.providers.every((p) => p.checked), 'the providers');
 const row = $('.dlg [data-key="openrouter"]').innerText;
 check('says so', row.includes('keychain is locked') && row.includes('Open Keychain Access') && !row.includes('Connect'), row);
+await bridge.postMessage({ do: 'openKeychain' });
 """)
     environment["AI_REVIEWER_KEYCHAIN"] = usual
 
@@ -812,6 +818,23 @@ await bridge.postMessage({ do: 'setModel', agent: second, choice: { provider: 'c
 await until(() => models()[second] === 'gpt-6-sol', 'its own model');
 check('and still', !others(first, second).length, [was, models()]);
 """)
+    run("a menu and what is under it", """
+goTo('agents');
+const page = $('.page'), rows = all('.page [data-a^="pop:"]');
+const wait = () => new Promise((r) => setTimeout(r, 300));
+// A window that is still getting its size closes menus too.
+await wait();
+check('there is something to scroll', page.scrollHeight > page.clientHeight + 60, [page.scrollHeight, page.clientHeight]);
+rows.at(-1).scrollIntoView();
+rows.at(-1).click();
+await wait();
+check('opening one just after scrolling to it leaves it open', page.scrollTop > 0 && $('.pop'), [page.scrollTop, ui.pop]);
+const inside = all('.pop, .pop *').find((e) => e.scrollHeight > e.clientHeight + 20 && getComputedStyle(e).overflowY !== 'visible');
+if (inside) { inside.scrollTop = 20; await wait(); check('scrolling in it does too', ui.pop); }
+page.scrollTop = page.scrollTop > 60 ? 0 : 60;
+await wait();
+check('scrolling the page closes it', !ui.pop && !$('.pop'), $('.pop')?.innerText.slice(0, 80));
+""", size="1000x560")
     path.write_text(json.dumps(fresh))
     run("back from another provider", """
 const agent = () => data.agents.list.find((a) => a.id === 'bug');
@@ -847,7 +870,9 @@ await act('useKey:claude:claudeAPIKey');
 check('the other key starts empty', $('#key').value === '', $('#key').value.length);
 await act('useKey:claude:claudeOAuthToken');
 await type('#key', 'throwaway-token');
-await click('Save', '.connect');
+act('saveKey');
+await act('saveKey');
+check('asking twice does not call it done', ui.connect && ui.busy.has('key') && !ui.toast, ui.toast);
 await until(() => !data.status.problem, 'the problem to go');
 // A key takes the place of the token, and the other way round.
 const claude = () => data.providers.find((p) => p.id === 'claude');

@@ -2873,7 +2873,7 @@ func enrichedReviewMetadata(config: AppConfig, item: ReviewHistoryItem) -> (date
     for path in Array(Set(paths)) {
         guard let output = try? runGit(
             repoPath: path,
-            arguments: ["show", "-s", "--date=iso-strict", "--format=%ad%x1f%s", item.sha]
+            arguments: ["show", "-s", "--format=%cI%x1f%s", item.sha]
         ) else {
             continue
         }
@@ -6239,10 +6239,8 @@ if CommandLine.arguments.count == 1 {
         configPath: CommandLine.arguments[2], scriptPath: CommandLine.arguments[3], dark: CommandLine.arguments.dropFirst(4).first == "dark",
         size: size.count == 2 ? NSSize(width: size[0], height: size[1]) : nil
     )
-} else if (4...5).contains(CommandLine.arguments.count) && CommandLine.arguments[1] == "review-again" {
-    runReviewAgain(
-        configPath: CommandLine.arguments[2], commit: CommandLine.arguments[3], worktree: CommandLine.arguments.dropFirst(4).first
-    )
+} else if CommandLine.arguments.count == 4 && CommandLine.arguments[1] == "review-again" {
+    runReviewAgain(configPath: CommandLine.arguments[2], commit: CommandLine.arguments[3])
 } else if CommandLine.arguments.count == 2 && ["--help", "-h", "help"].contains(CommandLine.arguments[1]) {
     print(usage())
 } else {

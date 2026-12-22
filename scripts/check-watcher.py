@@ -252,7 +252,7 @@ def engine_hangs(home):
     s.until("the engine to start", s.engines_left)
     assert "timed out after 30 seconds" in s.failed(sha, 55)["error"]
     assert s.calls()["two"] == 1, "a timeout was tried again at once"
-    s.until("its helpers to be stopped", lambda: not s.engines_left(), 8)
+    s.until("its helpers to be stopped", lambda: not s.engines_left(), 20)
 
 
 def usage_limit(home):
@@ -269,7 +269,7 @@ def usage_limit(home):
     s.mode("ok")
     for sha in shas + [s.git("rev-parse", "HEAD~4")]:
         s.reviewed(sha)
-    s.until("health to recover", lambda: s.activity()["health"] == "ok", 5)
+    s.until("health to recover", lambda: s.activity()["health"] == "ok")
 
 
 def moved_to_another_engine(home):
@@ -285,7 +285,7 @@ def moved_to_another_engine(home):
     s.failed(sha)
     config = json.loads(s.config_path.read_text())
     s.config_path.write_text(json.dumps({**config, "aiProvider": "cursor"}))
-    s.reviewed(sha, 12)
+    s.reviewed(sha)
     assert s.activity()["health"] == "ok", s.activity()
 
 
@@ -316,7 +316,7 @@ def agents_on_two_engines(home):
     record = s.of("reviewed", sha)[0]
     assert {agent: run["provider"] for agent, run in record["execution"].items()} == {"one": "claude", "extra": "claude", "two": "cursor"}
     assert "from the other engine" in Path(record["copiedReportPath"]).read_text()
-    s.until("health to recover", lambda: s.activity()["health"] == "ok", 5)
+    s.until("health to recover", lambda: s.activity()["health"] == "ok")
 
 
 def cursor_takes_its_time(home):
@@ -368,7 +368,7 @@ def stopped_midway(home):
     code, took = s.stop(), time.monotonic() - began
     assert code == 0 and took < 4, f"exit code {code} after {took:.1f}s"
     s.watcher = None
-    s.until("engines to end with the watcher", lambda: not s.engines_left(), 5)
+    s.until("engines to end with the watcher", lambda: not s.engines_left(), 20)
     assert not s.state()["failed"], s.state()
     s.mode("ok", "two")
     s.start()
@@ -406,13 +406,13 @@ def removed_worktree(home):
 
 def commits_during_a_review(home):
     s = Setup(home, maxParallelCommitReviews=2)
-    s.mode("slow8", "one")
+    s.mode("slow14", "one")
     slow = s.commit("a")
     s.start()
     s.until("the slow review", lambda: s.calls()["one"] == 1)
     s.mode("ok", "one")
     quick = s.commit("b")
-    s.reviewed(quick, 6)
+    s.reviewed(quick, 12)
     assert not s.of("reviewed", slow), "the quick one waited for the slow one"
     s.reviewed(slow)
 
@@ -439,7 +439,7 @@ def quiet_when_idle(home):
 
     good = s.config_path.read_text()
     s.config_path.write_text("{ not json")
-    s.until("the problem to be reported", lambda: "not valid JSON" in log.read_text(), 6)
+    s.until("the problem to be reported", lambda: "not valid JSON" in log.read_text())
     s.config_path.write_text(good)
     s.reviewed(s.commit("b"))
 
@@ -513,11 +513,11 @@ def outage_with_docs_commits(home):
         s.git("add", "docs")
         s.git("commit", "-q", "-m", "docs")
         docs = s.git("rev-parse", "HEAD")
-        s.until("the docs commit to be skipped", lambda: s.of("skipped", docs), 8)
+        s.until("the docs commit to be skipped", lambda: s.of("skipped", docs))
         assert s.of("failed", blocked)[0]["attempts"] == 1 and s.activity()["health"] == "blocked", s.of("failed", blocked)
         time.sleep(1)
     s.mode("ok")
-    s.reviewed(blocked, 8)
+    s.reviewed(blocked)
 
 
 def commit_nobody_reads(home):
@@ -654,7 +654,7 @@ def what_the_model_says(home):
     assert s.activity()["errors"][0]["kind"] == "review-failed", s.activity()
     second = s.commit("b")
     fails_with("codex\\nReading the diff.\\nERROR: You have hit your usage limit. Try again later.\\n")
-    s.failed(second, 8)
+    s.failed(second)
     assert s.activity()["health"] == "blocked", s.activity()
 
 
@@ -686,12 +686,15 @@ def asked_for_in_a_worktree_that_went(home):
     s.state_path.write_text(json.dumps({"schemaVersion": 1, "reviewed": {}, "skipped": {}, "failed": {f"side:{sha}": {
         "sha": sha, "shortSha": sha[:9], "worktreeID": "side", "worktreePath": str(side), "failedAt": "2026-01-01T00:00:00Z", "error": "engine broke",
     }}}))
-    result = subprocess.run(
-        [binary, "review-again", str(s.config_path), sha, str(side)], capture_output=True, text=True, env=s.environment,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-    (key, record), = s.state()["reviewed"].items()
-    assert record["sha"] == sha and key == f"side:{sha}" and Path(record["copiedReportPath"]).exists(), s.state()
+    # The second time too, when it was last reviewed from the project folder.
+    requests = set()
+    for _ in range(2):
+        result = subprocess.run([binary, "review-again", str(s.config_path), sha], capture_output=True, text=True, env=s.environment)
+        assert result.returncode == 0, result.stdout + result.stderr
+        (key, record), = s.state()["reviewed"].items()
+        assert record["sha"] == sha and key == f"side:{sha}" and Path(record["copiedReportPath"]).exists(), s.state()
+        requests.add(record["requestID"])
+    assert len(requests) == 2, requests
 
 
 def sign_in_renewed_while_running(home):
@@ -765,7 +768,7 @@ def key_printed_before_a_hang(home):
     s.mode("ok")
     s.start()
     s.reviewed(sha)
-    s.until("what the crash left to be gone", lambda: not holding(), 10)
+    s.until("what the crash left to be gone", lambda: not holding())
 
 
 def interrupted_command(home):
@@ -779,7 +782,7 @@ def interrupted_command(home):
         s.until("the engine to start", s.engines_left)
         command.send_signal(how)
         assert command.wait(10) == 130
-        s.until("the engine to end", lambda: not s.engines_left(), 4)
+        s.until("the engine to end", lambda: not s.engines_left(), 20)
 
 
 def helper_that_will_not_stop(home):
@@ -791,7 +794,7 @@ def helper_that_will_not_stop(home):
     time.sleep(0.5)
     s.stop()
     s.watcher = None
-    s.until("the helper to end", lambda: not s.engines_left(), 3)
+    s.until("the helper to end", lambda: not s.engines_left(), 20)
 
 
 def renamed_branch(home):

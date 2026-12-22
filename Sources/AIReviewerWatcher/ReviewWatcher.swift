@@ -77,11 +77,7 @@ func reviewCommit(
         !FileManager.default.fileExists(atPath: repoURL(config: requested).path)
     }
     let replaced = base != nil && worktreeIsGone()
-    var config = replaced ? base ?? requested : requested
-    if hasDamagedHead(worktreePath: repoURL(config: config).path), let targets = try? configuredWorktreeTargets(config: config) {
-        // The commit is the same in every worktree, so one that Git can read will do.
-        config = configForWorktree(config, path: readableRepoPath(config: config, targets: targets))
-    }
+    let config = configToRead(requested, base: base)
     try validatePaths(config: config)
     defer {
         scheduleReviewCacheCleanup(config: config)
@@ -235,17 +231,46 @@ func reviewAsAsked(_ request: ManualReviewRequest, project: AppConfig) throws ->
     )
 }
 
-/// `review-again <config> <commit> [worktree]`: what the app does then, for the checks to run without it.
-func runReviewAgain(configPath: String, commit: String, worktree: String?) -> Never {
+/// The same commit is in every worktree, so when its own is gone or Git cannot read it, another one will do.
+private func configToRead(_ requested: AppConfig, base: AppConfig?) -> AppConfig {
+    let isThere = FileManager.default.fileExists(atPath: repoURL(config: requested).path)
+    let config = isThere ? requested : base ?? requested
+    guard hasDamagedHead(worktreePath: repoURL(config: config).path), let targets = try? configuredWorktreeTargets(config: config) else {
+        return config
+    }
+    return configForWorktree(config, path: readableRepoPath(config: config, targets: targets))
+}
+
+/// Whether a review that is asked for in Terminal can be done, and with which settings. What it is kept under stays as it
+/// is, wherever it was reviewed last and will be now.
+func acceptReview(_ command: ReviewCommand, config: AppConfig) throws -> (item: ReviewHistoryItem, prepared: PreparedReview) {
+    guard let item = try findReviewItems(config: config, queries: [command.ledgerKey]).first,
+          item.ledgerKey == command.ledgerKey else {
+        throw AIReviewerError.reviewNotFound(command.ledgerKey)
+    }
+    guard item.status != .running, item.status != .queued else {
+        throw AIReviewerError.reviewAlreadyRunning(item.sha)
+    }
+    let target = configToRead(configForWorktree(config, path: item.worktreePath), base: config)
+    try validatePaths(config: target)
+    _ = try runGit(
+        repoPath: repoURL(config: target).path, arguments: ["rev-parse", "--verify", "--end-of-options", "\(item.sha)^{commit}"]
+    )
+    return (item, try command.overrides.prepare(target))
+}
+
+/// `review-again <config> <commit>`: what the app does with a request from Terminal, for the checks to run without it.
+func runReviewAgain(configPath: String, commit: String) -> Never {
     do {
         let config = try loadConfig(path: configPath)
-        guard let item = try findReviewItems(config: config, queries: [commit]).first else {
+        guard let found = try findReviewItems(config: config, queries: [commit]).first else {
             throw AIReviewerError.reviewNotFound(commit)
         }
+        let command = ReviewCommand(id: UUID(), ledgerKey: found.ledgerKey, overrides: ReviewOverrides())
+        let (item, prepared) = try acceptReview(command, config: config)
         _ = try reviewAsAsked(ManualReviewRequest(
-            sha: item.sha, shortSha: item.shortSha, worktreePath: worktree ?? item.worktreePath,
-            ledgerKey: worktree.map { reviewLedgerKey(config: configForWorktree(config, path: $0), commit: item.sha) } ?? item.ledgerKey,
-            config: config
+            sha: item.sha, shortSha: item.shortSha, worktreePath: item.worktreePath, ledgerKey: item.ledgerKey,
+            config: config, command: command, prepared: prepared
         ), project: config)
         exit(0)
     } catch {

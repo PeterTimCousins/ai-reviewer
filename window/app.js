@@ -73,9 +73,10 @@ async function ask(request) {
   }
 }
 
-/** Runs a request once at a time and shows that it is under way on the button that asked. */
+/** Runs a request once at a time and shows that it is under way on the button that asked. Asking again meanwhile ends there,
+    so nobody is told that it is done before it is. */
 async function during(name, request) {
-  if (ui.busy.has(name)) return undefined
+  if (ui.busy.has(name)) throw new Error('Already under way')
   ui.busy.add(name)
   draw()
   try {
@@ -207,8 +208,8 @@ function reviewsPage() {
 function listNote(rows) {
   if (ui.search || !rows.length) return ''
   const failed = rows.filter((r) => r.state === 'failed' || r.state === 'missed').length
-  // Cancel is where the link was, so clicking twice changes nothing.
-  if (ui.tab === 'check' && ui.sure) return `<div class="note" data-key="note"><span>Mark ${count(rows.reduce((sum, r) => sum + open(r), 0), 'finding')} in ${count(rows.length, 'review')} as done?</span><span class="grow"></span><button class="link" data-a="allDone">Mark as done</button><button class="link" data-a="notDone">Cancel</button></div>`
+  // Cancel is where the link was, and as wide, so clicking twice changes nothing.
+  if (ui.tab === 'check' && ui.sure) return `<div class="note" data-key="note"><span>All ${count(rows.reduce((sum, r) => sum + open(r), 0), 'finding')}?</span><span class="grow"></span><button class="link" data-a="allDone">Mark as done</button><button class="link in-place" data-a="notDone" data-was="Mark all as done">Cancel</button></div>`
   if (ui.tab === 'check') return `<div class="note" data-key="note"><span>${count(rows.length, 'review')} with something to check</span><span class="grow"></span><button class="link" data-a="askAllDone">Mark all as done</button></div>`
   if (ui.tab === 'missed' && failed) return `<div class="note" data-key="note"><span>${count(failed, 'commit')} could still be reviewed</span><span class="grow"></span>${data.status?.unfinished ? '<button class="link" data-a="ignoreFailed" title="Stop warning about them. They stay in this list.">Ignore</button>' : ''}<button class="link" data-a="reviewFailed">Review ${failed === 1 ? 'it' : 'them'} now</button></div>`
   return ''
@@ -765,10 +766,10 @@ const ACTIONS = {
   },
   cancelKey: () => { ui.connect = null },
   saveKey: async () => {
-    const { provider: id, key } = ui.connect, box = document.getElementById('key')
+    const form = ui.connect, { provider: id, key } = form, box = document.getElementById('key')
     if (!box.value.trim()) return box.focus()
     await during('key', { do: 'saveKey', provider: id, name: key, value: box.value.trim() })
-    ui.connect = null
+    if (ui.connect === form) ui.connect = null
     say(`${providerName(id)} is connected`)
   },
   dropKey: async (id) => {
@@ -816,7 +817,7 @@ async function act(value) {
     draw()
     if (!(work instanceof Promise)) return
     await work
-  } catch { /* `ask` has already said what went wrong. */ }
+  } catch { /* `ask` has already said what went wrong, and `during` needs nothing said. */ }
   draw()
 }
 
@@ -864,6 +865,12 @@ root.addEventListener('input', ({ target }) => {
   else if (target.id === 'looksFor') ui.draft.instructions = target.value
   else if (target.id === 'shared') ui.draft.text = target.value
 })
+
+// A menu stays where it opened, so it closes once the button it belongs to has moved away.
+root.addEventListener('scroll', () => {
+  const button = ui.pop && root.querySelector(`[data-a="${CSS.escape(ui.pop.from)}"]`)
+  if (button && Math.abs(button.getBoundingClientRect().top - ui.pop.top) > 1) { ui.pop = null; draw() }
+}, true)
 
 root.addEventListener('mousedown', (event) => {
   if (event.button === 0 && event.target.hasAttribute('data-drag') && event.detail === 1) bridge?.postMessage({ do: 'drag' })

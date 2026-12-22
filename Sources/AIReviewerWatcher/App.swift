@@ -489,7 +489,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             open(URL(string: "https://openrouter.ai/keys")!)
             return nil
         case "openKeychain":
-            open(URL(fileURLWithPath: "/System/Applications/Utilities/Keychain Access.app"))
+            // macOS has moved it before, so ask where it is.
+            guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.keychainaccess") else {
+                throw AIReviewerError.commandFailed("Keychain Access was not found on this Mac. Lock and unlock your Mac instead.")
+            }
+            open(app)
             return nil
         case "acceptLicence":
             try await runInTerminal("sudo xcodebuild -license", title: "accept the Xcode licence")
@@ -889,20 +893,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let found = Result {
                 let config = try config.get()
-                guard let item = try findReviewItems(config: config, queries: [command.ledgerKey]).first,
-                      item.ledgerKey == command.ledgerKey else {
-                    throw AIReviewerError.reviewNotFound(command.ledgerKey)
-                }
-                guard item.status != .running, item.status != .queued else {
-                    throw AIReviewerError.reviewAlreadyRunning(item.sha)
-                }
-                let target = configForWorktree(config, path: item.worktreePath)
-                guard reviewLedgerKey(config: target, commit: item.sha) == item.ledgerKey else {
-                    throw AIReviewerError.invalidConfig("Worktree changed for \(item.ledgerKey)")
-                }
-                try validatePaths(config: target)
-                _ = try runGit(repoPath: item.worktreePath, arguments: ["rev-parse", "--verify", "--end-of-options", "\(item.sha)^{commit}"])
-                return (config: config, item: item, prepared: try command.overrides.prepare(target))
+                let (item, prepared) = try acceptReview(command, config: config)
+                return (config: config, item: item, prepared: prepared)
             }
             DispatchQueue.main.async { [weak self] in
                 var reply = "accepted"
@@ -1196,7 +1188,7 @@ func runWindowSnapshot(outputPath: String) {
             Object.assign(shown, { again: 'failed', reason: 'Claude has reached its limit.', error: 'Usage limit reached' }); act('open:' + shown.key)
             """),
         ("review-small", NSSize(width: 860, height: 640), "act('open:' + (data.reviews.find((r) => r.must + r.look > 1) ?? data.reviews.find((r) => r.serious)).key)"),
-        ("mark-all", NSSize(width: 1290, height: 820), "act('open:'); act('tab:check'); act('askAllDone')"),
+        ("mark-all", NSSize(width: 1290, height: 820), "act('open:' + data.reviews.find((r) => r.must + r.look).key); act('tab:check'); act('askAllDone')"),
         ("agents", NSSize(width: 1290, height: 820), "goTo('agents')"),
         ("agent", NSSize(width: 1290, height: 820), "goTo('agents'); act('edit:' + data.agents.list.at(-1).id)"),
         ("model", NSSize(width: 1290, height: 820), "goTo('agents'); document.querySelector('[data-a=\"pop:standard\"]').click()"),
