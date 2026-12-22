@@ -191,7 +191,26 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-agent-cli-") as temporary:
     output, _ = rerun.communicate(timeout=60)
     assert rerun.returncode == 0 and json.loads(output)["reviews"][0]["status"] == "completed", (rerun.returncode, output)
 
+    # The worktree it was asked for in can go before its turn comes. The result is still waited for.
+    write_state(reviewed=[(head, 5, "main"), (second, 5, "lane")])
+    rerun = subprocess.Popen(
+        [binary, "reviews", "rerun", f"lane:{second}", "--wait", "--timeout", "60", "--json"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=environment, cwd=repo,
+    )
+    receipts = []
+    while not receipts:
+        time.sleep(0.1)
+        receipts = list(support.glob("queue-*.reply"))
+    time.sleep(2)
+    write_state(reviewed=[(head, 5, "main")])
+    time.sleep(3)
+    assert rerun.poll() is None, rerun.communicate()
+    write_state(reviewed=[(head, 5, "main"), (second, 0, "lane")], request_id=receipts[0].stem.removeprefix("queue-"))
+    output, _ = rerun.communicate(timeout=60)
+    assert rerun.returncode == 0 and json.loads(output)["reviews"][0]["ledgerKey"] == f"lane:{second}", (rerun.returncode, output)
+
     # Whoever asked for a new review hears that it failed, although the review from before is still there.
+    write_state(reviewed=[(second, 5, "main"), (head, 5, "main")])
     rerun = subprocess.Popen(
         [binary, "reviews", "rerun", second, "--wait", "--timeout", "60", "--json"],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=environment, cwd=repo,

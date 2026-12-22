@@ -212,15 +212,16 @@ private func runProfileAgent(
                 model: selection.model, reasoningEffort: selection.effort, outputURL: outputURL, logURL: logURL,
                 homeURL: agentURL.appendingPathComponent("home"), tmpURL: agentURL.appendingPathComponent("tmp"), keys: keys
             )
+            let output = String(decoding: try Data(contentsOf: outputURL), as: UTF8.self)
+            guard agentOutputIsUsable(output) else {
+                // Without the keys before it is cut short, because part of one would not be recognised.
+                let start = removing(keys.all, from: output).trimmingCharacters(in: .whitespacesAndNewlines).prefix(200)
+                throw AIReviewerError.commandFailed(
+                    start.isEmpty ? "\(agent.id) returned nothing." : "\(agent.id) \(unusableAnswerNote): \(start)"
+                )
+            }
         }
-        let output = String(decoding: try Data(contentsOf: outputURL), as: UTF8.self)
-        guard agentOutputIsUsable(output) else {
-            let start = output.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200)
-            throw AIReviewerError.commandFailed(
-                start.isEmpty ? "\(agent.id) returned nothing." : "\(agent.id) \(unusableAnswerNote): \(start)"
-            )
-        }
-        return output
+        return String(decoding: try Data(contentsOf: outputURL), as: UTF8.self)
     }
 
     do {

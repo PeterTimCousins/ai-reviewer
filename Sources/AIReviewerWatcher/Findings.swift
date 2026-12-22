@@ -9,7 +9,9 @@ struct ReviewFindingLine {
     let location: String
     let description: String
 
-    private static let pattern = try? NSRegularExpression(pattern: #"^\[([0-9]+)\|([^\]]*)\]\s+(?:(\S+)\s+-\s+)?(.*)$"#)
+    private static let pattern = try? NSRegularExpression(
+        pattern: "^\\[([0-9]+)\\|([^\\]]*)\\]\\s+(?:(\\S+|\(RaisedFinding.placeWithSpaces))\\s+-\\s+)?(.*)$"
+    )
 
     init(_ line: String) {
         guard let match = Self.pattern?.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) else {

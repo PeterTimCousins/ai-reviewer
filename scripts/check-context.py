@@ -138,6 +138,13 @@ let minor = requiredFindings(from: [
 precondition(minor == ["[55|quality] b.ts:9 - third copy of the digest", "[40|correctness, quality] a.ts:3 - sibling helper uses another currency name", "[30|correctness] a.ts:3 - drops the currency when saving", "[10|correctness] c.ts:1 - below the scale"], "\\(minor)")
 let own = requiredFindings(from: [(agent("bug", "bug"), "[80|bug] a.ts:3 - total ignores refunds\\n[40|bug] a.ts:3 - total ignores refunds twice\\n[80|bug] a.ts:3 - total ignores refunds")])
 precondition(own.count == 2, "\\(own)")
+// A name with spaces is a file too: the same point is brought together, and another file is another file.
+let spaced = requiredFindings(from: [
+    (agent("bug", "bug"), "[90|b] src/Order History.swift:42 - refunds are counted twice when the page is loaded again"),
+    (agent("sec", "sec"), "[80|s] src/Order History.swift:42 - refunds are counted twice whenever the page is loaded"),
+    (agent("quality", "quality"), "[80|q] src/Order Details.swift:42 - refunds are counted twice whenever the page is loaded"),
+])
+precondition(spaced.count == 2 && spaced[0].hasPrefix("[90|bug, sec]"), "\\(spaced)")
 precondition(reviewVerdict(findings: minor) == "PASS")
 // A word or two in common is chance. Losing the second of these would hide a serious problem.
 for (first, second) in [

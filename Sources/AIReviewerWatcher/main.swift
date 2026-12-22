@@ -2458,7 +2458,7 @@ func statusSummary(config: AppConfig) throws -> String {
     profile: \(profile.name)
     defaultModel: \(providerSelection?.defaultModel ?? profile.defaultModel ?? "(engine default)")
     defaultReasoningEffort: \(providerSelection?.defaultReasoningEffort ?? "(model default)")
-    configuredAgents: \(providerSelection?.agents?.count ?? profile.agents.count)
+    configuredAgents: \(profile.agents.count)
     reviewed: \(state.reviewed.count)
     failed: \(state.failed.count)
     skipped: \(state.skipped?.count ?? 0)
@@ -2493,7 +2493,7 @@ func statusJSONObject(config: AppConfig) throws -> [String: Any] {
         "profile": profile.name,
         "defaultModel": jsonNullable(providerSelection?.defaultModel ?? profile.defaultModel),
         "defaultReasoningEffort": jsonNullable(providerSelection?.defaultReasoningEffort),
-        "configuredAgents": providerSelection?.agents?.count ?? profile.agents.count,
+        "configuredAgents": profile.agents.count,
         "reviewed": state.reviewed.count,
         "failed": state.failed.count,
         "skipped": state.skipped?.count ?? 0,
@@ -2614,11 +2614,22 @@ func saveConfigJSONObject(_ object: [String: Any], to path: String) throws -> Ap
     return decoded
 }
 
-func cliOption(_ name: String, arguments: [String]) -> String? {
-    guard let index = arguments.firstIndex(of: name), arguments.indices.contains(index + 1) else {
-        return nil
+/// Options that each take a value. Anything else is refused, so a slip never changes more than was meant.
+func cliOptions(_ names: Set<String>, in arguments: some Collection<String>) throws -> [String: String] {
+    var options: [String: String] = [:]
+    var rest = Array(arguments)[...]
+    while let name = rest.popFirst() {
+        guard names.contains(name) else {
+            throw AIReviewerError.invalidConfig("Unknown option '\(name)'")
+        }
+        guard let value = rest.popFirst(), !value.isEmpty, !value.hasPrefix("--") else {
+            throw AIReviewerError.invalidConfig("\(name) needs a value")
+        }
+        guard options.updateValue(value, forKey: name) == nil else {
+            throw AIReviewerError.invalidConfig("\(name) is there twice")
+        }
     }
-    return arguments[index + 1]
+    return options
 }
 
 func cliProvider(_ rawValue: String?) throws -> AIProvider? {
@@ -3405,9 +3416,16 @@ func runModelsCLI(configPath: String, config: AppConfig, arguments: [String]) th
             throw AIReviewerError.missingArgument(usage())
         }
         let model = arguments[1]
-        let provider = try cliProvider(cliOption("--provider", arguments: arguments)) ?? config.resolvedAIProvider
-        let requestedEffort = cliOption("--effort", arguments: arguments)
-        let agentID = cliOption("--agent", arguments: arguments)
+        let options = try cliOptions(["--provider", "--effort", "--agent"], in: arguments.dropFirst(2))
+        let provider = try cliProvider(options["--provider"]) ?? config.resolvedAIProvider
+        let requestedEffort = options["--effort"]
+        let agentID = options["--agent"]
+        if let agentID {
+            let agents = try loadReviewProfile(config: config).agents.map(\.id)
+            guard agents.contains(agentID) else {
+                throw AIReviewerError.invalidConfig("There is no agent '\(agentID)'; choose \(agents.joined(separator: ", "))")
+            }
+        }
         let knownModels = currentModels(for: provider, config: config, naming: [model])
         guard knownModels.contains(model) else {
             throw AIReviewerError.invalidConfig("Model '\(model)' is not available for \(provider.rawValue)")
@@ -4444,6 +4462,7 @@ func runCodexExecution(
     try FileManager.default.createDirectory(at: outputURL.deletingLastPathComponent(), withIntermediateDirectories: true)
     let runURL = homeURL.deletingLastPathComponent()
     let runCodexHomeURL = runURL.appendingPathComponent("codex-home", isDirectory: true)
+    renewCodexSignIn(ifItEndsWithin: config.codexRunTimeoutSeconds + 600, home: config.codexHome, executable: codexExecutable)
     try copyCodexAuthMaterial(from: config.codexHome, to: runCodexHomeURL)
     keys.add(signIn: runCodexHomeURL.appendingPathComponent("auth.json"))
     let sandboxURL = runURL.appendingPathComponent("codex.sb")
@@ -5634,9 +5653,19 @@ struct RaisedFinding {
     var line: String { "[\(score)|\(categories.joined(separator: ", "))] \(text)" }
 
     var place: (file: Substring, line: Int?) {
-        let parts = text.prefix { $0 != " " }.split(separator: ":", omittingEmptySubsequences: false)
+        let parts = text[..<locationEnd].split(separator: ":", omittingEmptySubsequences: false)
         return (parts.first ?? "", parts.dropFirst().first.flatMap { Int($0.prefix { $0.isNumber }) })
     }
+
+    /// Where the place it is about stops: the first word, or a name with spaces up to its line number.
+    var locationEnd: String.Index {
+        let word = text.firstIndex(of: " ") ?? text.endIndex
+        return text[word...].hasPrefix(" - ") ? word
+            : text.range(of: "^\(Self.placeWithSpaces)(?=\\s+-\\s)", options: .regularExpression)?.upperBound ?? word
+    }
+
+    /// Only with a line number, and never past a comma or colon, so a sentence is not taken for a file.
+    static let placeWithSpaces = #"[^,;:]+:\d+(?:-\d+)?"#
 }
 
 /// Specialists often raise the same thing about nearby lines. It is reported once, in the words of the higher
@@ -5677,9 +5706,10 @@ func findingsDescribeTheSameThing(_ first: RaisedFinding, _ second: RaisedFindin
     case (nil, nil): needed = 0.42
     default: needed = 0.6
     }
-    func words(_ text: String) -> Set<String> {
+    func words(_ finding: RaisedFinding) -> Set<String> {
+        let text = finding.text[finding.locationEnd...]
         // Without the file name, which both share, and the labels every finding has.
-        let explanation = text.drop { $0 != " " }.lowercased()
+        let explanation = text.lowercased()
             .replacingOccurrences(of: "what goes wrong:", with: "").replacingOccurrences(of: "how to fix it:", with: "")
             .replacingOccurrences(of: "evidence:", with: "")
         return Set(explanation.split { !$0.isLetter && $0 != "_" }.filter { $0.count >= 4 }.map(String.init))
@@ -5687,7 +5717,7 @@ func findingsDescribeTheSameThing(_ first: RaisedFinding, _ second: RaisedFindin
                           "only", "same", "does", "they", "than", "then", "also", "after", "before", "because",
                           "would", "should", "could"])
     }
-    let (one, other) = (words(first.text), words(second.text))
+    let (one, other) = (words(first), words(second))
     let shared = one.intersection(other).count
     return shared >= (left.line == right.line ? 3 : 5) && Double(shared) / Double(min(one.count, other.count)) >= needed
 }
@@ -6209,8 +6239,10 @@ if CommandLine.arguments.count == 1 {
         configPath: CommandLine.arguments[2], scriptPath: CommandLine.arguments[3], dark: CommandLine.arguments.dropFirst(4).first == "dark",
         size: size.count == 2 ? NSSize(width: size[0], height: size[1]) : nil
     )
-} else if CommandLine.arguments.count == 4 && CommandLine.arguments[1] == "review-again" {
-    runReviewAgain(configPath: CommandLine.arguments[2], commit: CommandLine.arguments[3])
+} else if (4...5).contains(CommandLine.arguments.count) && CommandLine.arguments[1] == "review-again" {
+    runReviewAgain(
+        configPath: CommandLine.arguments[2], commit: CommandLine.arguments[3], worktree: CommandLine.arguments.dropFirst(4).first
+    )
 } else if CommandLine.arguments.count == 2 && ["--help", "-h", "help"].contains(CommandLine.arguments[1]) {
     print(usage())
 } else {

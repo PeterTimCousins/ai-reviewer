@@ -112,6 +112,7 @@ struct WindowProvider: Encodable, Equatable {
     /// The keys it can take, and whether one is in the keychain.
     var keys: [String] = []
     var hasSavedKey = false
+    var locked = false
 }
 
 struct WindowAction: Encodable, Equatable {
@@ -534,6 +535,7 @@ final class WindowStateBuilder: @unchecked Sendable {
                 shown.installed = health.installed
                 shown.ready = health.ready
                 shown.hasSavedKey = health.hasSavedKey
+                shown.locked = health.keychainIsLocked
                 shown.sentence = health.installed ? health.signInSummary : "Not installed on this Mac"
                 shown.version = health.installedVersion.map(displayVersion)
                 shown.newer = health.updateAvailable ? health.latestVersion.map(displayVersion) : nil

@@ -296,9 +296,9 @@ func keepingKeysOut(
     try writeData(Data(), to: log)
 
     let keys = SuppliedKeys()
-    func publish() throws {
+    func publish(_ files: [(kept: URL, written: URL)]) throws {
         let secrets = keys.all
-        for (kept, written) in pairs {
+        for (kept, written) in files {
             if let data = try? Data(contentsOf: written) {
                 try writeData(Data(removing(secrets, from: String(decoding: data, as: UTF8.self)).utf8), to: kept)
             }
@@ -307,7 +307,8 @@ func keepingKeysOut(
     do {
         try run(pairs[0].written, pairs[1].written, keys)
     } catch {
-        try? publish()
+        // Not the answer: it counts as finished once that is there.
+        try? publish([pairs[0]])
         if case AIReviewerError.interrupted = error {
             throw error
         }
@@ -317,5 +318,5 @@ func keepingKeysOut(
         }
         throw cleaned == message ? error : AIReviewerError.commandFailed(cleaned)
     }
-    try publish()
+    try publish(pairs)
 }

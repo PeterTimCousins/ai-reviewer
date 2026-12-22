@@ -82,7 +82,7 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-window-") as temporary:
 """,
         subjects[4]: "VERDICT: WARN\n\n[80|security] <script>window.hacked=1</script>:1 - <img src=x onerror=window.hacked=1> is shown. It runs <b>as code</b> for everyone.\n",
         "Clean commit": "VERDICT: PASS\n\nNO_ISSUES\n",
-        "Old commit": "VERDICT: WARN\n\n[80|quality] file.txt:1 - An old problem. It was there before.\n",
+        "Old commit": "VERDICT: WARN\n\n[80|quality] an old file.txt:1 - An old problem. It was there before.\n",
     }
 
     def reviewed(subject):
@@ -201,8 +201,18 @@ await act('clearSearch');
 // A review that is open keeps showing what was found, also one that was not on the list.
 await act('open:' + data.reviews.find((r) => r.subject === 'Old commit').key);
 await until(() => all('.f').length === 1, 'the old review');
+check('a name with spaces', $('.f .file').textContent === 'an old file.txt, line 1' && text('.f h4').startsWith('An old problem'), text('.f'));
 await click('To check');
+// One click only asks, and anything else that is clicked is a no.
+for (const no of [() => click('Cancel', '.note'), () => click('To check'), () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))]) {
+  await click('Mark all as done');
+  check('asks first', /^Mark [0-9]+ findings? in 2 reviews as done[?]/.test(text('.note')) && all('.note .link').at(-1).textContent === 'Cancel', text('.note'));
+  await no();
+  await until(() => text('.note').includes('Mark all as done'), 'the question to go');
+}
+check('nothing was marked, and the review is still open', all('.row').length === 2 && all('.f').length === 1, text('.list'));
 await click('Mark all as done');
+await click('Mark as done', '.note');
 await until(() => text('.list').includes('Nothing left to check'), 'everything to be done');
 await new Promise((r) => setTimeout(r, 200));
 check('still there', all('.f').length === 1, text('.one'));
@@ -712,6 +722,20 @@ check('stays closed', !ui.over, ui.over);
         "security": {"title": "Safety", "instructions": "Look for leaks."}, "correctness": {"enabled": False},
     }, instructions["agents"]
     assert instructions["globalInstructions"] == "This is a shop.", instructions
+
+    # A keychain that cannot be read is not the same as not being signed in.
+    environment["AI_REVIEWER_KEYCHAIN"], usual = "-unreadable", environment.get("AI_REVIEWER_KEYCHAIN")
+    run("a locked keychain", """
+goTo('providers');
+await click('App', '.dlg nav');
+check('the focus stays on what was clicked', document.activeElement.textContent === 'App', document.activeElement.textContent);
+await click('Providers', '.dlg nav');
+await bridge.postMessage({ do: 'checkProviders' });
+await until(() => data.providers.every((p) => p.checked), 'the providers');
+const row = $('.dlg [data-key="openrouter"]').innerText;
+check('says so', row.includes('keychain is locked') && row.includes('Open Keychain Access') && !row.includes('Connect'), row);
+""")
+    environment["AI_REVIEWER_KEYCHAIN"] = usual
 
     # Settings, providers, and moving everything to another provider when one stops working.
     before = saved()

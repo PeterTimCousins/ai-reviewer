@@ -112,6 +112,7 @@ func waitForReviews(
     let deadline = started.addingTimeInterval(timeout)
     var announced: [String: ReviewHistoryStatus] = [:]
     var found = false
+    var lastSeen: [ReviewHistoryItem] = []
     var watcherSeenStopped = false
 
     func result(_ outcome: ReviewWaitOutcome, _ items: [ReviewHistoryItem], watching: Bool) -> ReviewWaitResult {
@@ -130,12 +131,16 @@ func waitForReviews(
         do {
             let found = try findReviewItems(config: config, queries: queries)
             items = command == nil ? found : found.map(\.lastTry)
+        } catch AIReviewerError.reviewNotFound where found && command != nil {
+            // Its worktree can go while it waits its turn. It was accepted, so it still gets a result, under the same key.
+            items = lastSeen
         } catch AIReviewerError.reviewNotFound(let query) where found {
             throw AIReviewerError.commandFailed(
                 "\(query) is no longer in a watched worktree, so it will not be reviewed. Was it amended or rebased away? Wait for the new commit instead."
             )
         }
         found = true
+        lastSeen = items
 
         let waiting = items.filter { !reviewIsOver($0.status) || (command != nil && $0.requestID != command?.id) }
         if !waiting.isEmpty, let error = command?.rejection {

@@ -16,6 +16,8 @@ struct ProviderHealth: Sendable {
     var latestVersion: String?
     var signedIn = false
     var signInSummary = ""
+    /// The keychain did not let its key be read, which is not the same as there being none.
+    var keychainIsLocked = false
 
     var installed: Bool {
         !usesCommandLineTool || executablePath != nil
@@ -149,11 +151,12 @@ func versionIsOlder(_ installed: String, than latest: String) -> Bool {
 
 /// Runs a short command and returns what it printed, or nil if it could not run or took too long.
 /// `environment` is added to the current one. The output is only ever held in memory, and a key in `environment` is taken
-/// out of it.
+/// out of it. With `asking`, that is what it gets to read, and it can go once it has printed the answer.
 func captureCommandOutput(
     _ executable: String,
     _ arguments: [String],
     environment: [String: String] = [:],
+    asking question: (text: String, answer: String)? = nil,
     timeout: Int = 15
 ) -> String? {
     let pipe = Pipe()
@@ -164,7 +167,8 @@ func captureCommandOutput(
     let keys = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CURSOR_API_KEY", "OPENROUTER_API_KEY"]
     process.environment = ProcessInfo.processInfo.environment.filter { !keys.contains($0.key) }
         .merging(environment) { _, added in added }
-    process.standardInput = FileHandle.nullDevice
+    let input = question.map { _ in Pipe() }
+    process.standardInput = input ?? FileHandle.nullDevice
     process.standardOutput = pipe
     process.standardError = FileHandle.nullDevice
 
@@ -180,9 +184,17 @@ func captureCommandOutput(
     // Read while it runs, because a full pipe would hold it up.
     let everything = DispatchSemaphore(value: 0)
     try? pipe.fileHandleForWriting.close()
+    if let question, let input {
+        // It may be gone already, which must not end this app as well.
+        _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+        try? input.fileHandleForWriting.write(contentsOf: Data(question.text.utf8))
+    }
     Thread.detachNewThread {
         while case let data = pipe.fileHandleForReading.availableData, !data.isEmpty {
             printed.append(data)
+            if let question, String(decoding: printed.snapshot(), as: UTF8.self).contains(question.answer) {
+                try? input?.fileHandleForWriting.close()
+            }
         }
         everything.signal()
     }
@@ -311,7 +323,14 @@ func inspectProvider(_ provider: AIProvider, config: AppConfig) -> ProviderHealt
             health.signInSummary = "Not signed in"
         }
     }
-    health.hasSavedKey = windowProviderKeys(provider).contains { ((try? storedSecret($0)) ?? nil) != nil }
+    do {
+        health.hasSavedKey = try windowProviderKeys(provider).contains { try storedSecret($0) != nil }
+    } catch {
+        health.keychainIsLocked = true
+        if !health.signedIn {
+            health.signInSummary = "Your Mac’s keychain is locked, so a saved key cannot be read"
+        }
+    }
     return health
 }
 
@@ -332,16 +351,57 @@ func signInStamp(_ provider: AIProvider, config: AppConfig) -> String {
     }
 }
 
-/// Codex's sign-in with a ChatGPT plan, without the API key its file can also hold. Nil when there is no plan.
+/// Codex's sign-in with a ChatGPT plan, without the API key its file can also hold, and without what renews it: that works
+/// only once, so a copy that used it would leave the original signed out. Nil when there is no plan.
 func codexPlanSignIn(home: String) -> Data? {
     let url = URL(fileURLWithPath: expandedPath(home)).appendingPathComponent("auth.json")
     guard let data = try? Data(contentsOf: url),
           var saved = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-          let token = (saved["tokens"] as? [String: Any])?["access_token"] as? String, !token.isEmpty else {
+          var tokens = saved["tokens"] as? [String: Any],
+          let token = tokens["access_token"] as? String, !token.isEmpty else {
         return nil
     }
+    tokens["refresh_token"] = ""
+    saved["tokens"] = tokens
     saved["OPENAI_API_KEY"] = NSNull()
     return try? JSONSerialization.data(withJSONObject: saved)
+}
+
+/// Codex renews its sign-in every ten days or so. A run has a copy that cannot, so when the sign-in would end during the
+/// run, Codex itself renews the original first. If that fails the run goes ahead, and Codex says what is wrong.
+func renewCodexSignIn(ifItEndsWithin seconds: Int, home: String, executable: String) {
+    // Agents start together, and one renewal is enough for all of them.
+    codexRenewal.lock()
+    defer {
+        codexRenewal.unlock()
+    }
+    guard let ends = codexPlanSignIn(home: home).flatMap(signInEnd), ends.timeIntervalSinceNow < Double(seconds),
+          codexRenewalTried.timeIntervalSinceNow < -60 else {
+        return
+    }
+    codexRenewalTried = Date()
+    _ = captureCommandOutput(executable, ["app-server"], environment: ["CODEX_HOME": expandedPath(home)], asking: (text: """
+    {"id":1,"method":"initialize","params":{"clientInfo":{"name":"ai-reviewer","version":"1"}}}
+    {"method":"initialized"}
+    {"id":2,"method":"account/read","params":{"refreshToken":true}}
+
+    """, answer: "\"id\":2"), timeout: 30)
+}
+
+private let codexRenewal = NSLock()
+nonisolated(unsafe) private var codexRenewalTried = Date.distantPast
+
+/// The moment the access token in a sign-in ends, which it says itself.
+private func signInEnd(_ signIn: Data) -> Date? {
+    let saved = (try? JSONSerialization.jsonObject(with: signIn)) as? [String: Any]
+    let parts = ((saved?["tokens"] as? [String: Any])?["access_token"] as? String ?? "").split(separator: ".")
+    guard parts.count == 3 else {
+        return nil
+    }
+    var claims = parts[1].replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+    claims += String(repeating: "=", count: (4 - claims.count % 4) % 4)
+    let read = Data(base64Encoded: claims).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+    return (read?["exp"] as? Double).map(Date.init(timeIntervalSince1970:))
 }
 
 let codexSignedOutMessage = "Codex is not authenticated with a ChatGPT plan. Run `codex login` before starting AI Reviewer."

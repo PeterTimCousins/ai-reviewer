@@ -704,7 +704,7 @@ Codex subprocesses run from local bundles with:
 - scratch `HOME`
 - scratch `TMPDIR`
 - per-run `CODEX_HOME` containing copied auth/config material, not the user's
-  full Codex home
+  full Codex home; the refresh token stays behind, because it works only once
 - minimal `PATH`
 - `codex --ask-for-approval never exec`
 - `-c approval_policy="never"` (required by Codex 0.174+, which ignores the global flag for `exec`)

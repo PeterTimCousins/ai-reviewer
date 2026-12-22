@@ -89,7 +89,7 @@ struct AgentExecution: Codable, Sendable, Equatable {
 }
 
 struct PreparedReview: Sendable {
-    let config: AppConfig
+    var config: AppConfig
     let profile: ReviewProfile
     let settings: [String: AgentExecution]
 }

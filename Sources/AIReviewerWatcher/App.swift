@@ -131,7 +131,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return
         }
         Task {
-            await lookAtProviders()
+            // Otherwise little can have changed since a moment ago.
+            if !cameBack.isEmpty || Date().timeIntervalSince(healthCheckedAt ?? .distantPast) > 60 {
+                await lookAtProviders()
+            }
             // Coming back is not proof. The sign-in has to be another one, and until it is, the next time counts too.
             for (provider, before) in inTerminal where health[provider]?.ready == true {
                 guard let config = try? currentConfig(),
@@ -827,7 +830,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             let request = queued.removeFirst()
             active.insert(request.ledgerKey)
             let sameProject = stateURL(config: config) == stateURL(config: request.config)
-            run(request, config: configForWorktree(sameProject ? config : request.config, path: request.worktreePath))
+            run(request, config: sameProject ? config : request.config)
         }
         updateMenuBar()
     }
@@ -836,7 +839,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             var problem: String?
             do {
-                _ = try reviewCommit(config: request.prepared?.config ?? config, commit: request.sha, manual: request)
+                _ = try reviewAsAsked(request, project: config)
             } catch {
                 problem = "\(error)"
                 // A lock race or a vanished checkout can fail before the ledger is writable.
@@ -1193,6 +1196,7 @@ func runWindowSnapshot(outputPath: String) {
             Object.assign(shown, { again: 'failed', reason: 'Claude has reached its limit.', error: 'Usage limit reached' }); act('open:' + shown.key)
             """),
         ("review-small", NSSize(width: 860, height: 640), "act('open:' + (data.reviews.find((r) => r.must + r.look > 1) ?? data.reviews.find((r) => r.serious)).key)"),
+        ("mark-all", NSSize(width: 1290, height: 820), "act('open:'); act('tab:check'); act('askAllDone')"),
         ("agents", NSSize(width: 1290, height: 820), "goTo('agents')"),
         ("agent", NSSize(width: 1290, height: 820), "goTo('agents'); act('edit:' + data.agents.list.at(-1).id)"),
         ("model", NSSize(width: 1290, height: 820), "goTo('agents'); document.querySelector('[data-a=\"pop:standard\"]').click()"),
@@ -1201,7 +1205,7 @@ func runWindowSnapshot(outputPath: String) {
         ("status", NSSize(width: 1290, height: 820), "goTo('status')"),
         ("problem", NSSize(width: 1290, height: 820), """
             goTo('reviews'); show({ status: { ...data.status, problem: {
-              title: 'Claude has reached its limit, so new commits are not being reviewed.', stops: true, provider: 'claude',
+              short: 'Claude has reached its limit', title: 'Claude has reached its limit, so new commits are not being reviewed.', stops: true, provider: 'claude',
               detail: 'It resets on 23 December at 04:00.',
               actions: [{ label: 'Use Codex instead', action: 'replaceProvider', value: 'claude:codex' }] } } })
             """),

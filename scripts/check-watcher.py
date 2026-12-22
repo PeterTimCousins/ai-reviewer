@@ -2,6 +2,7 @@
 
 Every scenario gets a home of its own, so they run side by side. No network, no real engine, no real settings.
 """
+import base64
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -173,9 +174,12 @@ def unusable_answer(home):
     s.start()
     assert "neither findings nor NO_ISSUES" in s.failed(sha)["error"]
     assert s.activity()["health"] == "attention", s.activity()
-    # Not even when it ends with the words for a clean commit.
+    # Not even when it ends with the words for a clean commit. Nor does it look finished before it is asked again.
     s.mode("unsure", "three")
-    assert "could not read the diff" in s.failed(s.commit("b"))["error"], s.state()
+    sha = s.commit("b")
+    finished = lambda: list((s.home / "cache/bundles").glob(f"*{sha}/agent-3-*.md"))
+    s.until("the second try", lambda: finished() or s.of("failed", sha))
+    assert not finished() and "could not read the diff" in s.failed(sha)["error"], (finished(), s.state())
 
 
 def failed_again(home):
@@ -670,6 +674,26 @@ def provider_that_repeats_a_key(home):
     assert any("(key removed)" in file.read_text() for file in (s.home / "cache").rglob("*.md")), "the finding is still there"
 
 
+def asked_for_in_a_worktree_that_went(home):
+    """The review still happens, on the models it was asked for with, and is found where it was asked for."""
+    s = Setup(home, watchAllWorktrees=True)
+    s.commit("a")
+    side = s.home / ".codex/worktrees/side/repo"
+    side.parent.mkdir(parents=True)
+    s.git("worktree", "add", "-q", "-b", "side", str(side))
+    sha = s.commit("b", cwd=side)
+    s.git("worktree", "remove", "--force", str(side))
+    s.state_path.write_text(json.dumps({"schemaVersion": 1, "reviewed": {}, "skipped": {}, "failed": {f"side:{sha}": {
+        "sha": sha, "shortSha": sha[:9], "worktreeID": "side", "worktreePath": str(side), "failedAt": "2026-01-01T00:00:00Z", "error": "engine broke",
+    }}}))
+    result = subprocess.run(
+        [binary, "review-again", str(s.config_path), sha, str(side)], capture_output=True, text=True, env=s.environment,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    (key, record), = s.state()["reviewed"].items()
+    assert record["sha"] == sha and key == f"side:{sha}" and Path(record["copiedReportPath"]).exists(), s.state()
+
+
 def sign_in_renewed_while_running(home):
     """A plan sign-in is renewed by the provider itself, so the new one is kept out of what is left behind too."""
     s = Setup(home, aiProvider="codex")
@@ -689,6 +713,35 @@ def sign_in_renewed_while_running(home):
     assert logs and all("now (key removed), no longer (key removed)" in file.read_text() for file in logs), [file.read_text() for file in logs]
     left = [file for file in s.home.rglob("*") if file.is_file() and file.parent != s.home and b"-token" in file.read_bytes() and file != codex]
     assert not left and "-token" not in error, (left, error)
+
+
+def sign_in_that_ends_soon(home):
+    """Codex renews its own sign-in, once, before agents get a copy. What renews it works once, so no copy ever holds it."""
+    def token(name, seconds):
+        return ".".join(base64.urlsafe_b64encode(part.encode()).decode().rstrip("=") for part in ("{}", json.dumps({"exp": time.time() + seconds, "n": name}), "x"))
+
+    s = Setup(home, aiProvider="codex", maxParallelReviews=4)
+    account, asked = s.home / "auth.json", s.home / "asked"
+    account.write_text(json.dumps({"tokens": {"access_token": token("old", 900), "refresh_token": "works-once"}}))
+    access = token("new", 864000)
+    renewed = json.dumps({"tokens": {"access_token": access, "refresh_token": "works-once-too"}})
+    codex = s.home / ".local/bin/codex"
+    codex.write_text(
+        "#!/bin/bash\nif [ \"$1\" = app-server ]; then\n"
+        "  while read -r line; do case \"$line\" in *'\"refreshToken\":true'*)\n"
+        f"    echo asked >> '{asked}'; sleep 0.5; echo '{renewed}' > \"$CODEX_HOME/auth.json\"; echo '{{\"id\":2,\"result\":{{}}}}';; esac; done\n  exit 0\nfi\n"
+        "cat > /dev/null\n"
+        f"if grep -q works-once \"$CODEX_HOME/auth.json\" || ! grep -qF '{access}' \"$CODEX_HOME/auth.json\"; then\n"
+        "  echo 'ERROR: not the renewed sign-in alone' >&2; exit 1\nfi\n"
+        "while [ $# -gt 0 ]; do [ \"$1\" = --output-last-message ] && echo NO_ISSUES > \"$2\"; shift; done\n"
+    )
+    codex.chmod(0o755)
+    sha = s.commit("a")
+    s.start()
+    s.until("the review", lambda: s.state().get("reviewed") or s.state().get("failed"))
+    s.stop()
+    assert [r["sha"] for r in s.state()["reviewed"].values()] == [sha], s.state()
+    assert asked.read_text() == "asked\n" and account.read_text().strip() == renewed, asked.read_text()
 
 
 def key_printed_before_a_hang(home):
@@ -823,7 +876,7 @@ def unreadable_ledger(home):
 scenarios = [
     waiting_commit_whose_branch_moves, waiting_commit_after_a_restart, result_that_cannot_be_saved, outage_with_docs_commits, what_the_model_says,
     commit_nobody_reads, cursor_sign_in, asked_for_and_failed, cursor_takes_its_time, first_start_with_worktrees, fresh_start_with_damaged_project,
-    sign_in_renewed_while_running, failed_again, key_printed_before_a_hang, provider_that_repeats_a_key, interrupted_command, helper_that_will_not_stop, renamed_branch, damaged_worktree, repaired_worktree, unreadable_ledger,
+    asked_for_in_a_worktree_that_went, sign_in_renewed_while_running, sign_in_that_ends_soon, failed_again, key_printed_before_a_hang, provider_that_repeats_a_key, interrupted_command, helper_that_will_not_stop, renamed_branch, damaged_worktree, repaired_worktree, unreadable_ledger,
     incomplete_review, unusable_answer, engine_quits_early, engine_hangs, usage_limit, moved_to_another_engine, agents_on_two_engines, shared_commit,
     stopped_midway, removed_worktree, commits_during_a_review, quiet_when_idle,
 ]

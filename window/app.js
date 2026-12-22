@@ -7,7 +7,7 @@ const bridge = window.webkit?.messageHandlers?.reviewer
 const data = { reviews: null, agents: { list: [], removed: [], titles: {}, owners: {}, shared: '', standard: null }, providers: [], status: null, settings: {}, checked: null }
 const fresh = () => ({
   page: 'reviews', open: null, tab: 'all', search: '', agent: null, expanded: new Set(),
-  over: null, settings: 'providers', draft: null, connect: null, pop: null, toast: null, busy: new Set(),
+  over: null, settings: 'providers', draft: null, connect: null, pop: null, toast: null, sure: false, busy: new Set(),
 })
 const ui = fresh()
 const details = new Map()
@@ -207,7 +207,9 @@ function reviewsPage() {
 function listNote(rows) {
   if (ui.search || !rows.length) return ''
   const failed = rows.filter((r) => r.state === 'failed' || r.state === 'missed').length
-  if (ui.tab === 'check') return `<div class="note" data-key="note"><span>${count(rows.length, 'review')} with something to check</span><span class="grow"></span><button class="link" data-a="allDone">Mark all as done</button></div>`
+  // Cancel is where the link was, so clicking twice changes nothing.
+  if (ui.tab === 'check' && ui.sure) return `<div class="note" data-key="note"><span>Mark ${count(rows.reduce((sum, r) => sum + open(r), 0), 'finding')} in ${count(rows.length, 'review')} as done?</span><span class="grow"></span><button class="link" data-a="allDone">Mark as done</button><button class="link" data-a="notDone">Cancel</button></div>`
+  if (ui.tab === 'check') return `<div class="note" data-key="note"><span>${count(rows.length, 'review')} with something to check</span><span class="grow"></span><button class="link" data-a="askAllDone">Mark all as done</button></div>`
   if (ui.tab === 'missed' && failed) return `<div class="note" data-key="note"><span>${count(failed, 'commit')} could still be reviewed</span><span class="grow"></span>${data.status?.unfinished ? '<button class="link" data-a="ignoreFailed" title="Stop warning about them. They stay in this list.">Ignore</button>' : ''}<button class="link" data-a="reviewFailed">Review ${failed === 1 ? 'it' : 'them'} now</button></div>`
   return ''
 }
@@ -437,6 +439,7 @@ function providerRow(p) {
   let button = ''
   if (p.checked && !connecting) {
     if (!p.installed) button = p.canInstall ? `<button class="btn" data-a="terminal:install:${p.id}">Install</button>` : ''
+    else if (!p.ready && p.locked) button = '<button class="btn" data-a="fix:openKeychain:">Open Keychain Access</button>'
     else if (!p.ready) button = `<button class="btn ${p.inUse ? 'main' : ''}" data-a="signIn:${p.id}">${p.id === 'openrouter' ? 'Connect' : 'Sign in'}</button>`
     else if (p.newer) button = `<button class="btn" data-a="terminal:update:${p.id}">Update</button>`
   }
@@ -522,7 +525,7 @@ function modelPicker(box) {
     ${usable ? shown.models.filter((m) => m.id.toLowerCase().includes(filter)).map((m) => {
       const on = m.id === chosen.model && shown.id === chosen.provider
       return `<button class="mi ${on ? 'on' : ''}" data-key="${esc(m.id)}" aria-pressed="${on}" data-a="model:${shown.id}:${esc(m.id)}"><span class="cut">${esc(m.id)}</span>${on ? icon('check') : ''}</button>`
-    }).join('') : `<div class="none"><p class="quiet">${shown.installed ? `Sign in to ${esc(shown.name)} to use its models.` : `${esc(shown.name)} is not installed on this Mac.`}</p><button class="btn" data-a="set:providers">Open providers</button></div>`}</div>
+    }).join('') : `<div class="none"><p class="quiet">${shown.locked ? 'Your Mac’s keychain is locked. Unlock it to use these models.' : shown.installed ? `Sign in to ${esc(shown.name)} to use its models.` : `${esc(shown.name)} is not installed on this Mac.`}</p><button class="btn" data-a="set:providers">Open providers</button></div>`}</div>
     ${agent ? `<div class="ef"><span>${agent.ownModel ? 'Chosen for this agent only' : 'Same as the other agents'}</span>${agent.ownModel ? '<button class="btn small" data-a="sameModel">Use the same</button>' : ''}</div>` : ''}
     ${efforts.length ? `<div class="ef"><b>Effort</b>${segments(efforts.map((e) => [e, effortName(e)]), chosen.effort, 'effort')}</div>` : ''}`)
 }
@@ -695,6 +698,8 @@ const ACTIONS = {
   clearSearch: () => { emptySearch()?.focus() },
   done: (id) => markDone([id], true),
   undone: (id) => markDone([id], false),
+  askAllDone: () => { ui.sure = true },
+  notDone: () => {},
   allDone: async () => {
     const ids = await ask({ do: 'done', done: true })
     reread()
@@ -742,7 +747,7 @@ const ACTIONS = {
   status: () => cover('status'),
   watch: (on) => ask({ do: 'watch', on: Boolean(on) }),
   chooseProject: async () => { const folder = await ask({ do: 'chooseProject' }); if (folder) say(`Watching ${folder.split('/').pop()}`) },
-  set: (page) => { ui.settings = page; ui.connect = null; cover('settings') },
+  set: (page) => { ui.settings = page; ui.connect = null; if (ui.over !== 'settings') cover('settings') },
   setting: (name) => { data.settings[name] = !data.settings[name]; draw(); return ask({ do: 'setting', name, value: data.settings[name] }) },
   atOnce: (n) => { data.settings.atOnce = Number(n); draw(); return ask({ do: 'setting', name: 'atOnce', value: Number(n) }) },
   signIn: (id) => {
@@ -805,6 +810,7 @@ function connect(id, key) {
 async function act(value) {
   const cut = value.indexOf(':')
   const name = cut < 0 ? value : value.slice(0, cut)
+  ui.sure = false
   try {
     const work = ACTIONS[name]?.(cut < 0 ? '' : value.slice(cut + 1))
     draw()
@@ -870,6 +876,7 @@ addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
     if (ui.pop) closePopover()
     else if (ui.over) uncover()
+    else if (ui.sure) act('notDone')
     else if (document.activeElement?.id === 'search' && ui.search) act('clearSearch')
     else if (ui.open) act('open:')
     else return

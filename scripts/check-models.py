@@ -47,6 +47,19 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-models-") as temporary:
         run("set", model, "--effort", "ultra", succeeds=False)
         assert config_path.read_bytes() == before
 
+    # A slip in the options changes nothing, least of all the model that every agent shares.
+    before = config_path.read_bytes()
+    for slip in (["--agent"], ["--agent", "--effort", "low"], ["--agent", "nobody"], ["--agnet", "security"], ["security"], ["--effort"]):
+        run("set", "gpt-6-luna", *slip, succeeds=False)
+        assert config_path.read_bytes() == before, slip
+    agents = json.loads((root / "profiles/default-review.json").read_text())["agents"]
+    run("set", "gpt-6-luna", "--agent", agents[0]["id"])
+    status = json.loads(subprocess.run(
+        [binary, "status", "--config", str(config_path), "--json"], capture_output=True, text=True, env=environment, check=True,
+    ).stdout)
+    assert status["configuredAgents"] == len(agents), status["configuredAgents"]
+    config_path.write_bytes(before)
+
     # The cached catalogue must remain authoritative, including effort defaults.
     (home / "models_cache.json").write_text(json.dumps({"models": [{
         "slug": "gpt-6.1-sol", "visibility": "list", "supported_in_api": True,

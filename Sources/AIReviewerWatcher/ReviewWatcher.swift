@@ -95,7 +95,8 @@ func reviewCommit(
     let reportsDirectory = copiedReportsURL(config: config)
     let resolvedCommit = try runGit(repoPath: repoPath, arguments: ["rev-parse", "--verify", "\(commit)^{commit}"])
     let shortCommit = try runGit(repoPath: repoPath, arguments: ["rev-parse", "--short", resolvedCommit])
-    let ledgerKey = reviewLedgerKey(config: config, commit: resolvedCommit)
+    // Whoever asked for it looks for the result where they asked, also when that worktree is gone by now.
+    let ledgerKey = manual?.ledgerKey ?? reviewLedgerKey(config: config, commit: resolvedCommit)
     let commitLock = FileLock(url: reviewCommitLockURL(commit: resolvedCommit))
     // Looking at what is running touches this lock for an instant, so one refusal does not mean it is taken.
     var attemptsLeft = 5
@@ -140,7 +141,7 @@ func reviewCommit(
         try recordSkip("commit message bypass marker")
         return nil
     }
-    if replaced, branchHolds(resolvedCommit, repoPath: repoPath) == false {
+    if manual == nil, replaced, branchHolds(resolvedCommit, repoPath: repoPath) == false {
         try recordSkip(abandonedCommitReason)
         return nil
     }
@@ -152,7 +153,8 @@ func reviewCommit(
 
     do {
         return try ReviewExecutionCoordinator.shared.withSlot(limit: config.commitReviewConcurrency) {
-            let prepared = try manual?.prepared ?? ReviewOverrides().prepare(config)
+            var prepared = try manual?.prepared ?? ReviewOverrides().prepare(config)
+            prepared.config = configForWorktree(prepared.config, path: repoPath)
             provider = prepared.config.resolvedAIProvider
             // Preparing the commit clears its folder, which can hold the only copy of the report from before.
             if let earlier = known.reviewedByCommit[resolvedCommit],
@@ -201,9 +203,9 @@ func reviewCommit(
         // The reviewer is quitting. With nothing recorded, the next start picks this commit up again.
         throw AIReviewerError.interrupted
     } catch {
-        if manual == nil, !replaced, let base, worktreeIsGone() {
+        if !replaced, let base, worktreeIsGone() {
             commitLock.unlock()
-            return try reviewCommit(config: base, commit: resolvedCommit, base: base)
+            return try reviewCommit(config: base, commit: resolvedCommit, manual: manual, base: base)
         }
         let message = "\(error)"
         if case AIReviewerError.engineFailed(let engine?, _) = error {
@@ -224,16 +226,27 @@ func reviewCommit(
     }
 }
 
-/// `review-again <config> <commit>`: what the app does when somebody asks for a review, for the checks to run without it.
-func runReviewAgain(configPath: String, commit: String) -> Never {
+/// Reviews a commit because somebody asked. `project` is the repository's own config, for when the worktree it was asked
+/// for in is gone by the time its turn comes.
+func reviewAsAsked(_ request: ManualReviewRequest, project: AppConfig) throws -> URL? {
+    try reviewCommit(
+        config: configForWorktree(request.prepared?.config ?? project, path: request.worktreePath),
+        commit: request.sha, manual: request, base: project
+    )
+}
+
+/// `review-again <config> <commit> [worktree]`: what the app does then, for the checks to run without it.
+func runReviewAgain(configPath: String, commit: String, worktree: String?) -> Never {
     do {
         let config = try loadConfig(path: configPath)
         guard let item = try findReviewItems(config: config, queries: [commit]).first else {
             throw AIReviewerError.reviewNotFound(commit)
         }
-        _ = try reviewCommit(config: configForWorktree(config, path: item.worktreePath), commit: item.sha, manual: ManualReviewRequest(
-            sha: item.sha, shortSha: item.shortSha, worktreePath: item.worktreePath, ledgerKey: item.ledgerKey, config: config
-        ))
+        _ = try reviewAsAsked(ManualReviewRequest(
+            sha: item.sha, shortSha: item.shortSha, worktreePath: worktree ?? item.worktreePath,
+            ledgerKey: worktree.map { reviewLedgerKey(config: configForWorktree(config, path: $0), commit: item.sha) } ?? item.ledgerKey,
+            config: config
+        ), project: config)
         exit(0)
     } catch {
         fputs("\(error)\n", stderr)
