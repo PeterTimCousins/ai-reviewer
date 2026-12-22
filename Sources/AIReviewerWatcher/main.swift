@@ -1144,6 +1144,21 @@ struct ReviewHistoryItem: Sendable, Equatable {
     var reviewedAt: String?
     /// Where its report may be, best first. Which of them is there can change while the window is open.
     var reportPaths: [String] = []
+    /// Set when it was reviewed again since and that gave no new report.
+    var laterRun: LaterRun?
+
+    /// What came of the last try, for whoever asked for it. The review from before is not an answer to them.
+    var lastTry: ReviewHistoryItem {
+        guard let run = laterRun else {
+            return self
+        }
+        return ReviewHistoryItem(
+            sha: sha, shortSha: shortSha, worktreeID: worktreeID, worktreePath: worktreePath, worktreeBranch: worktreeBranch,
+            ledgerKey: ledgerKey, date: date, subject: subject, status: run.status, detail: run.detail,
+            reviewPath: run.localReviewPath, localReviewPath: run.localReviewPath, bundlePath: run.bundlePath,
+            logPath: logPathForReviewPath(run.localReviewPath), requestID: run.requestID, execution: run.execution
+        )
+    }
 }
 
 struct ReviewHistoryLine {
@@ -2694,6 +2709,7 @@ func activeCLIReviewLockDetails(config: AppConfig, commits: Set<String>) -> [Str
 func cliReviewHistory(config: AppConfig, activeCommitQueries: [String] = []) throws -> [ReviewHistoryItem] {
     let state = try loadState(config: config)
     let recentItems = try loadReviewHistory(config: config, runningCommits: [], queuedCommits: [], state: state)
+    let byCommit = ReviewLedgerIndexes(state: state)
     let defaultWorktreeID = reportWorktreeID(config: config)
     let ledgerShas = Set(
         state.reviewed.values.map(\.sha) +
@@ -2754,11 +2770,13 @@ func cliReviewHistory(config: AppConfig, activeCommitQueries: [String] = []) thr
             bundlePath: runningDetail == nil ? bundlePath : nil,
             logPath: runningDetail == nil ? logPath : nil,
             requestID: state.reviewed[ledgerKey]?.requestID ?? state.failed[ledgerKey]?.requestID ?? state.skipped?[ledgerKey]?.requestID,
-            execution: runningDetail == nil ? (state.reviewed[ledgerKey]?.execution ?? state.failed[ledgerKey]?.execution) : nil
+            execution: runningDetail == nil ? (state.reviewed[ledgerKey]?.execution ?? state.failed[ledgerKey]?.execution) : nil,
+            laterRun: runningDetail == nil ? byCommit.laterRun(of: sha) : nil
         )
     }
 
-    for (ledgerKey, skipped) in state.skipped ?? [:] {
+    // A commit that has a report is listed with that, and with what came of trying again.
+    for (ledgerKey, skipped) in state.skipped ?? [:] where byCommit.reviewedByCommit[skipped.sha] == nil {
         itemsByLedgerKey[ledgerKey] = makeItem(
             ledgerKey: ledgerKey,
             sha: skipped.sha,
@@ -2776,7 +2794,7 @@ func cliReviewHistory(config: AppConfig, activeCommitQueries: [String] = []) thr
         )
     }
 
-    for (ledgerKey, failure) in state.failed {
+    for (ledgerKey, failure) in state.failed where byCommit.reviewedByCommit[failure.sha] == nil {
         itemsByLedgerKey[ledgerKey] = makeItem(
             ledgerKey: ledgerKey,
             sha: failure.sha,
@@ -2929,6 +2947,7 @@ func reviewItemJSONObject(config: AppConfig, item: ReviewHistoryItem) -> [String
         "detail": item.detail,
         "execution": item.execution?.mapValues(\.json) as Any? ?? NSNull(),
         "failure": reviewFailureJSONObject(item: item),
+        "laterRun": laterRunJSONObject(item: item),
         "detailsIncluded": true,
         "artifactReady": item.status == .completed && artifact.text != nil,
         "artifactChecked": true,
@@ -2954,6 +2973,17 @@ func reviewFailureJSONObject(item: ReviewHistoryItem) -> Any {
     ]
 }
 
+/// For a completed review that was done again without a new report: what came of that.
+func laterRunJSONObject(item: ReviewHistoryItem) -> Any {
+    item.laterRun.map { run in
+        [
+            "status": run.status.rawValue.lowercased(),
+            "detail": run.detail,
+            "failure": reviewFailureJSONObject(item: item.lastTry)
+        ] as [String: Any]
+    } ?? NSNull()
+}
+
 func reviewListItemJSONObject(item: ReviewHistoryItem) -> [String: Any] {
     let artifactSource: String?
     if let reviewPath = item.reviewPath {
@@ -2975,6 +3005,7 @@ func reviewListItemJSONObject(item: ReviewHistoryItem) -> [String: Any] {
         "status": item.status.rawValue.lowercased(),
         "detail": item.detail,
         "failure": reviewFailureJSONObject(item: item),
+        "laterRun": laterRunJSONObject(item: item),
         "detailsIncluded": false,
         "artifactReady": item.status == .completed && item.reviewPath != nil,
         "artifactChecked": false,
@@ -3129,6 +3160,9 @@ func runReviewsCLI(config: AppConfig, arguments: [String]) throws {
             print("Date: \(metadata.date)")
             print("Subject: \(metadata.subject)")
             print("Detail: \(item.detail)")
+            if let run = item.laterRun {
+                print("Reviewed again: \(run.status.rawValue.lowercased()), so this is the review from before. \(run.detail)")
+            }
             if item.status == .failed {
                 let diagnosis = diagnoseReviewerError(item.detail, sha: item.sha)
                 print("Failure: \(diagnosis.kind) (\(diagnosis.severity.rawValue)). \(diagnosis.advice)")
@@ -3540,7 +3574,19 @@ func activeRunMarkerURL(runURL: URL) -> URL {
 
 func createActiveRunMarker(runURL: URL) throws {
     try FileManager.default.createDirectory(at: runURL, withIntermediateDirectories: true)
-    try Data(isoNow().utf8).write(to: activeRunMarkerURL(runURL: runURL), options: .atomic)
+    try Data("\(isoNow())\n\(getpid())".utf8).write(to: activeRunMarkerURL(runURL: runURL), options: .atomic)
+}
+
+/// A run folder holds a copy of a sign-in and what the provider printed, so one that a crash left behind goes at once.
+func removeAbandonedRuns(under root: URL) {
+    for entry in cacheDirectoryEntries(at: root) {
+        guard let marker = readTextFileIfPresent(path: activeRunMarkerURL(runURL: entry.url).path),
+              let owner = marker.split(separator: "\n").dropFirst().first.flatMap({ pid_t($0) }),
+              kill(owner, 0) != 0, errno == ESRCH else {
+            continue
+        }
+        try? removeCacheItemDirectly(at: entry.url, under: root)
+    }
 }
 
 func cacheDirectoryEntries(at root: URL) -> [(url: URL, date: Date)] {
@@ -3610,6 +3656,7 @@ func trimCacheDirectory(
 
 func cleanupReviewCache(config: AppConfig) throws {
     let activeRunMarkerMaxAgeSeconds = TimeInterval(config.codexRunTimeoutSeconds + 300)
+    removeAbandonedRuns(under: aiRunsURL(config: config))
     for runsURL in [aiRunsURL(config: config), legacyCodexRunsURL(config: config)] {
         try trimCacheDirectory(
             runsURL,
@@ -4066,7 +4113,7 @@ func runCodex(config: AppConfig, bundleURL: URL) throws -> URL {
         model = config.codexModel
     }
 
-    try keepingSecrets(suppliedSecrets(config: config), outOf: [logURL, outputURL]) {
+    try keepingSecrets(suppliedSecrets(config: config), in: runURL, log: logURL, output: outputURL) { logURL, outputURL in
         try runReviewExecution(
             config: config,
             bundleURL: bundleURL,
@@ -5921,7 +5968,8 @@ func loadReviewHistory(
                     logPath: logPathForReviewPath(reviewed.localReviewPath),
                     execution: reviewed.execution,
                     reviewedAt: reviewed.reviewedAt,
-                    reportPaths: reportPaths(reviewed)
+                    reportPaths: reportPaths(reviewed),
+                    laterRun: byCommit.laterRun(of: sha)
                 )
             }
 
@@ -6177,6 +6225,8 @@ if CommandLine.arguments.count == 1 {
         configPath: CommandLine.arguments[2], scriptPath: CommandLine.arguments[3], dark: CommandLine.arguments.dropFirst(4).first == "dark",
         size: size.count == 2 ? NSSize(width: size[0], height: size[1]) : nil
     )
+} else if CommandLine.arguments.count == 4 && CommandLine.arguments[1] == "review-again" {
+    runReviewAgain(configPath: CommandLine.arguments[2], commit: CommandLine.arguments[3])
 } else if CommandLine.arguments.count == 2 && ["--help", "-h", "help"].contains(CommandLine.arguments[1]) {
     print(usage())
 } else {

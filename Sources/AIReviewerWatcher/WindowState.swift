@@ -30,6 +30,8 @@ struct WindowReview: Encodable, Equatable {
     var reason: String?
     var error: String?
     var retryAt: String?
+    /// It was reviewed again since, and that gave no new report. `reason` and `error` say why.
+    var again: String?
     var hasReport = false
     /// Changes whenever what is inside the review does.
     var version = ""
@@ -379,6 +381,13 @@ final class WindowStateBuilder: @unchecked Sendable {
                 let findings = report(of: item)
                 review.hasReport = findings != nil
                 review.agents = (item.execution ?? [:]).keys.sorted()
+                if let run = item.laterRun {
+                    review.again = run.status.rawValue.lowercased()
+                    review.reason = run.status == .skipped ? plainSkip(run.detail) : plainProblem(
+                        diagnoseReviewerError(run.detail, sha: item.sha).kind, engine: run.engine, message: run.detail
+                    )
+                    review.error = run.status == .failed ? String(run.detail.prefix(4_000)) : nil
+                }
                 let asked = done.asksAbout(reviewed: item.reviewedAt ?? item.date)
                 review.settled = true
                 for finding in findings ?? [] {

@@ -15,6 +15,23 @@ struct ReviewLedgerIndexes: Sendable {
     /// say nothing about one; old records that do not name theirs count for all of them.
     private var lastSuccesses: [AIProvider?: String] = [:]
 
+    /// What came of reviewing a commit again, when that gave no new report. The review from before still stands.
+    func laterRun(of commit: String) -> LaterRun? {
+        guard let reviewed = reviewedByCommit[commit] else {
+            return nil
+        }
+        if let failure = failedByCommit[commit], failure.failedAt >= reviewed.reviewedAt {
+            return LaterRun(
+                status: .failed, detail: failure.error, requestID: failure.requestID, bundlePath: failure.bundlePath,
+                localReviewPath: failure.localReviewPath, execution: failure.execution, engine: failure.engine
+            )
+        }
+        if let skip = skippedByCommit[commit], skip.skippedAt >= reviewed.reviewedAt {
+            return LaterRun(status: .skipped, detail: skip.reason, requestID: skip.requestID)
+        }
+        return nil
+    }
+
     func lastSuccess(of provider: AIProvider) -> String? {
         [lastSuccesses[provider], lastSuccesses[nil]].compactMap { $0 }.max()
     }
@@ -43,6 +60,17 @@ struct ReviewLedgerIndexes: Sendable {
             }
         }
     }
+}
+
+/// A try that ended without a report, for a commit that has one already.
+struct LaterRun: Sendable, Equatable {
+    let status: ReviewHistoryStatus
+    let detail: String
+    var requestID: UUID?
+    var bundlePath: String?
+    var localReviewPath: String?
+    var execution: [String: AgentExecution]?
+    var engine: AIProvider?
 }
 
 struct FileStamp: Equatable {
@@ -174,12 +202,15 @@ func recordSeenHead(_ state: inout ReviewState, config: AppConfig, head: String)
     state.worktreeHeads?[worktreeStateKey(config: config)] = head
 }
 
-/// Forgets what every worktree recorded about a commit, ready for its new result.
-func removeReviewLedgerEntries(_ state: inout ReviewState, commit: String) {
+/// Forgets what every worktree recorded about a commit, ready for its new result. Only a new report takes the place of
+/// one that is there.
+func removeReviewLedgerEntries(_ state: inout ReviewState, commit: String, keepingReviews: Bool) {
     func others(_ key: String) -> Bool {
         key != commit && !laneRecordKeyMatchesCommit(key, commit: commit)
     }
-    state.reviewed = state.reviewed.filter { others($0.key) }
+    if !keepingReviews {
+        state.reviewed = state.reviewed.filter { others($0.key) }
+    }
     state.failed = state.failed.filter { others($0.key) }
     state.skipped = state.skipped?.filter { others($0.key) }
     state.owed?.removeAll { $0 == commit }

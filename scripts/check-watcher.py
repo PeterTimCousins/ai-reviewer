@@ -31,6 +31,8 @@ case "$mode" in
   stubborn) (trap '' TERM; exec -a "@MARK@" /bin/bash -c 'while :; do sleep 1; done') & cat > /dev/null; wait ;;
   slow*) cat > /dev/null; sleep "${mode#slow}"; result false NO_ISSUES ;;
   limit) cat > /dev/null; result true "You've hit your session limit, resets 5pm" ;;
+  unsure) cat > /dev/null; result false 'I could not read the diff.\nNO_ISSUES' ;;
+  blurts) echo "using $CLAUDE_CODE_OAUTH_TOKEN"; echo "with $CLAUDE_CODE_OAUTH_TOKEN" >&2; touch "$control/blurted"; (exec -a "@MARK@" sleep 300) & cat > /dev/null; wait ;;
   garbage) cat > /dev/null; result false "I could not open the diff." ;;
   tells) cat > /dev/null; echo "cannot sign in with $CLAUDE_CODE_OAUTH_TOKEN" >&2; exit 3 ;;
   repeats) cat > /dev/null; echo "using $CLAUDE_CODE_OAUTH_TOKEN" >&2; result false "[85] file.txt:1 the token is $CLAUDE_CODE_OAUTH_TOKEN" ;;
@@ -152,9 +154,13 @@ def incomplete_review(home):
     failure = s.failed(sha)
     assert "1 of 3 specialists did not finish (two)" in failure["error"], failure
     assert not s.of("reviewed", sha) and s.calls() == {"one": 1, "two": 2, "three": 1}, s.calls()
+    # An answer that an older version kept does not count when it would not be accepted now.
+    kept = [file for file in (s.home / "cache/finished-agents").rglob("*.md") if file.read_text().strip() == "NO_ISSUES"]
+    assert len(kept) == 1, kept
+    kept[0].write_text("I could not read the diff.\nNO_ISSUES")
     s.mode("ok", "two")
     s.reviewed(sha)
-    assert s.calls() == {"one": 1, "two": 3, "three": 1}, s.calls()
+    assert s.calls() == {"one": 1, "two": 3, "three": 2}, s.calls()
     report = Path(s.of("reviewed", sha)[0]["copiedReportPath"]).read_text()
     assert "VERDICT: " in report and "file.txt:1" in report and "PASS" not in report, report
     assert s.activity()["health"] == "ok", s.activity()
@@ -167,6 +173,59 @@ def unusable_answer(home):
     s.start()
     assert "neither findings nor NO_ISSUES" in s.failed(sha)["error"]
     assert s.activity()["health"] == "attention", s.activity()
+    # Not even when it ends with the words for a clean commit.
+    s.mode("unsure", "three")
+    assert "could not read the diff" in s.failed(s.commit("b"))["error"], s.state()
+
+
+def failed_again(home):
+    """Reviewing a commit again only takes the place of the review that is there when it gives a new one."""
+    s = Setup(home, retryFailedAfterSeconds=1)
+    s.mode("finding", "one")
+    sha = s.commit("a")
+    s.start()
+    s.reviewed(sha)
+    s.stop()
+
+    def again(expected_exit=0):
+        result = subprocess.run([binary, "review-again", str(s.config_path), sha], capture_output=True, text=True, env=s.environment)
+        assert result.returncode == expected_exit, (result.returncode, result.stdout, result.stderr)
+        shown = subprocess.run([binary, "reviews", "show", sha, "--json"], capture_output=True, text=True, env=s.environment)
+        return json.loads(shown.stdout)
+
+    # The report beside the project may be gone by then. The other copy is in the folder that a new try clears.
+    before, = s.of("reviewed", sha)
+    Path(before["copiedReportPath"]).unlink()
+    s.mode("fail", "one")
+    shown = again(expected_exit=1)
+    after, = s.of("reviewed", sha)
+    assert after["reviewedAt"] == before["reviewedAt"] and "file.txt:1" in Path(after["copiedReportPath"]).read_text(), after
+    assert shown["status"] == "completed" and len(shown["findings"]) == 1 and shown["artifactReady"], shown
+    assert shown["laterRun"]["status"] == "failed" and "engine broke" in shown["laterRun"]["detail"], shown
+    assert s.activity()["health"] == "ok" and "is kept" in s.activity()["errors"][0]["advice"], s.activity()
+
+    # It has a review, so nothing tries again by itself.
+    calls = s.calls()
+    s.start()
+    s.failed(s.commit("b"))
+    time.sleep(2)
+    s.stop()
+    assert s.calls(sha) == calls and len(s.of("failed", sha)) == 1, (calls, s.calls(sha))
+
+    # Every agent was turned off since: skipped now, and what was found is still there.
+    profile = (s.home / "profile.json").read_text()
+    off = json.loads(profile)
+    for agent in off["agents"]:
+        agent["enabled"] = False
+    (s.home / "profile.json").write_text(json.dumps(off))
+    shown = again()
+    assert shown["laterRun"]["status"] == "skipped" and len(shown["findings"]) == 1 and not s.of("failed", sha), (shown, s.state())
+
+    (s.home / "profile.json").write_text(profile)
+    s.mode("ok", "one")
+    shown = again()
+    assert shown["laterRun"] is None and shown["findings"] == [] and shown["verdict"] == "PASS", shown
+    assert len(s.of("reviewed", sha)) == 1 and not s.of("failed", sha) and not s.of("skipped", sha), s.state()
 
 
 def engine_quits_early(home):
@@ -611,6 +670,30 @@ def provider_that_repeats_a_key(home):
     assert any("(key removed)" in file.read_text() for file in (s.home / "cache").rglob("*.md")), "the finding is still there"
 
 
+def key_printed_before_a_hang(home):
+    """Not even while the provider is still busy, not for a short key, and not after everything was killed."""
+    s = Setup(home)
+    key = s.environment["CLAUDE_CODE_OAUTH_TOKEN"] = "sk-7Qx"
+    s.mode("blurts")
+    sha = s.commit("a")
+    s.start()
+    s.until("the key to be printed", (s.control / "blurted").exists)
+    time.sleep(0.5)
+
+    def holding():
+        return [file for file in s.home.rglob("*") if file.is_file() and key.encode() in file.read_bytes()]
+
+    runs = s.home / "cache/ai-runs"
+    assert holding() and all(runs in file.parents for file in holding()), holding()
+    assert s.activity()["reviewing"][0]["agentsStarted"] == 3, s.activity()["reviewing"]
+    s.stop(signal.SIGKILL)
+    subprocess.run(["pkill", "-9", "-f", s.mark])
+    s.mode("ok")
+    s.start()
+    s.reviewed(sha)
+    s.until("what the crash left to be gone", lambda: not holding(), 10)
+
+
 def interrupted_command(home):
     for number, how in enumerate((signal.SIGINT, signal.SIGTERM)):
         s = Setup(f"{home}/{number}")
@@ -719,7 +802,7 @@ def unreadable_ledger(home):
 scenarios = [
     waiting_commit_whose_branch_moves, waiting_commit_after_a_restart, result_that_cannot_be_saved, outage_with_docs_commits, what_the_model_says,
     commit_nobody_reads, cursor_sign_in, asked_for_and_failed, cursor_takes_its_time, first_start_with_worktrees, fresh_start_with_damaged_project,
-    provider_that_repeats_a_key, interrupted_command, helper_that_will_not_stop, renamed_branch, damaged_worktree, repaired_worktree, unreadable_ledger,
+    failed_again, key_printed_before_a_hang, provider_that_repeats_a_key, interrupted_command, helper_that_will_not_stop, renamed_branch, damaged_worktree, repaired_worktree, unreadable_ledger,
     incomplete_review, unusable_answer, engine_quits_early, engine_hangs, usage_limit, moved_to_another_engine, agents_on_two_engines, shared_commit,
     stopped_midway, removed_worktree, commits_during_a_review, quiet_when_idle,
 ]

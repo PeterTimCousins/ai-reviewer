@@ -233,6 +233,8 @@ private struct ActivityLedgerEntry {
     var reportPaths: [String] = []
     var note = ""
     var failure: ReviewFailureRecord?
+    /// A review from before still stands, so this one is not missing and is not tried again by itself.
+    var hasReview = false
     /// The engines it ran on. Empty when none was needed, nil when the record is too old to say.
     var engines: Set<AIProvider>?
 }
@@ -286,6 +288,7 @@ private final class ActivityCache: @unchecked Sendable {
                     note: record.reason
                 ))
             }
+            let reviewed = Set(state.reviewed.values.map(\.sha))
             for record in state.failed.values {
                 let entry = ActivityLedgerEntry(
                     kind: .failed,
@@ -294,6 +297,7 @@ private final class ActivityCache: @unchecked Sendable {
                     place: place(record.worktreeID, record.worktreeBranch),
                     note: record.error,
                     failure: record,
+                    hasReview: reviewed.contains(record.sha),
                     engines: record.engine.map { [$0] } ?? record.execution.map { Set($0.values.map(\.provider)) }
                 )
                 entries.append(entry)
@@ -611,7 +615,9 @@ func buildActivitySnapshot(config: AppConfig, targets listed: Result<[WorktreeTa
         }
         let subject = ActivityCache.shared.subject(of: failure.sha, repoPath: repoPath) ?? "commit \(failure.sha.prefix(9))"
         var retryAt: Date?
-        if let record = failure.failure {
+        if failure.hasReview {
+            diagnosis.advice += " The review from before is kept."
+        } else if let record = failure.failure {
             switch retryDecision(record, retryAfterSeconds: config.failedReviewRetrySeconds, inUse: inUse, now: now) {
             case .at(let due) where due <= now:
                 retryAt = due
@@ -633,7 +639,7 @@ func buildActivitySnapshot(config: AppConfig, targets listed: Result<[WorktreeTa
             advice: diagnosis.advice,
             sha: failure.sha,
             place: failure.place.isEmpty ? nil : failure.place,
-            engine: failedOn, retryAt: retryAt
+            engine: failedOn, retryAt: retryAt, resolved: failure.hasReview && diagnosis.severity != .blocking
         ))
     }
 

@@ -374,6 +374,27 @@ await until(() => data.reviews[0].must === 0, 'it to be done');
     (home / "state.json").write_text(whole)
     done.write_text(json.dumps({"since": stamp(timedelta(minutes=2)), "done": []}))
 
+    # Reviewed again without a new report: what was found stays, and the window says what became of the new try.
+    kept = json.loads(whole)
+    kept["failed"][f"main:{shas['Newest commit']}"] = {
+        "sha": shas["Newest commit"], "shortSha": shas["Newest commit"][:9], "worktreeID": "main", "worktreeBranch": "main",
+        "failedAt": stamp(timedelta(seconds=5)), "engine": "claude", "attempts": 1, "error": "claude exited with status 1\nIt stumbled",
+    }
+    (home / "state.json").write_text(json.dumps(kept))
+    run("reviewed again without a report", """
+check('still to fix', result(data.reviews[0]) === '1 to fix, 1 to check', result(data.reviews[0]));
+check('not among the unfinished', data.status.unfinished === 0 && all('.tab')[3].innerText === 'Not reviewed2', [data.status.unfinished, all('.tab')[3].innerText]);
+await act('open:' + data.reviews[0].key);
+await until(() => all('.f').length === 2, 'the findings');
+check('says so', text('.tried').includes('Reviewing it again did not finish') && text('.tried').includes('This is the review from before'), text('.tried'));
+const ends = (s) => { const box = $(s).getBoundingClientRect(); return [box.left, box.right].map(Math.round).join() };
+check('lines up', ends('.tried') === ends('.f'), [ends('.tried'), ends('.f')]);
+check('no promise', !text('.tried').includes('by itself'), text('.tried'));
+await click('Show what was reported', '.tried');
+check('the error itself', text('.tried pre').includes('It stumbled'), text('.tried'));
+""", appearances=("light", "dark"))
+    (home / "state.json").write_text(whole)
+
     # Narrowed down to one agent, then reviewed again: what the others found is never hidden behind "Nothing found".
     run("an agent that finds nothing the next time", """
 await act('open:' + data.reviews[0].key);
@@ -639,6 +660,29 @@ await click('Save', '.side footer');
 await until(() => data.agents.shared === 'This is a shop.', 'the shared text');
 """)
     instructions = saved()["instructionSet"]
+    # Looking at the providers from a new agent's model comes back to what was typed.
+    run("providers from an unsaved agent", """
+goTo('agents');
+act('new:');
+await type('#name', 'Half written');
+await type('#looksFor', 'Look for something.');
+await act('draftModel:1');
+show({ providers: data.providers.map((p) => p.id === 'cursor' ? { ...p, checked: true, ready: false } : p) });
+await click('[data-a="pop:draft"]');
+await click('[aria-label="Cursor"]', '.pop');
+await click('Open providers', '.pop');
+check('providers', ui.over === 'settings' && ui.settings === 'providers', [ui.over, ui.settings]);
+await act('set:project');
+document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+await until(() => $('#name'), 'the agent to be back');
+check('what was typed', $('#name').value === 'Half written' && $('#looksFor').value === 'Look for something.' && ui.draft.choice, [$('#name').value, ui.draft]);
+await act('shut');
+check('closed', !ui.over && !ui.draft, ui.over);
+await act('set:providers');
+await act('shut');
+check('stays closed', !ui.over, ui.over);
+""")
+    assert saved()["instructionSet"] == instructions, "nothing was saved"
     assert instructions["agents"].pop("our-tests")["removed"] is True
     assert instructions["agents"] == {
         "security": {"title": "Safety", "instructions": "Look for leaks."}, "correctness": {"enabled": False},
@@ -971,10 +1015,12 @@ draw();
 check('empty list', text('.blank').includes('Reviews could not start.'), text('.blank'));
 goTo('status');
 check('not paused', !text('.side').includes('Paused') && !text('.watch').includes('Paused') && text('.side').includes('Not yet'), text('.side').slice(0, 300));
-ui.search = 'nothing like this';
+await act('shut');
+await type('#search', 'nothing like this');
+check('typed', all('.row').length === 0);
 await act('fix:showFailed:');
-draw();
 check('shown', ui.tab === 'missed' && !ui.search && all('.row').length > 0, [ui.tab, ui.search, all('.row').length]);
+check('the field is empty too', $('#search').value === '', $('#search').value);
 """)
     # A key is not a plan, whatever the words end in.
     run("what an agent is paid with", """

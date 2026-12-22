@@ -114,11 +114,12 @@ func reviewCommit(
         return nil
     }
 
-    // A commit has one result, whichever worktree it was found in, so a new one replaces them all.
-    func record(_ update: (inout ReviewState) -> Void) throws {
+    // A commit has one result, whichever worktree it was found in, so a new report replaces them all. A try that ends
+    // without one leaves the last report and what it found where they are.
+    func record(isReviewed: Bool = false, _ update: (inout ReviewState) -> Void) throws {
         try mutateState(config: config) { state in
             recordSeenHead(&state, config: config, head: resolvedCommit)
-            removeReviewLedgerEntries(&state, commit: resolvedCommit)
+            removeReviewLedgerEntries(&state, commit: resolvedCommit, keepingReviews: !isReviewed)
             update(&state)
         }
     }
@@ -153,6 +154,19 @@ func reviewCommit(
         return try ReviewExecutionCoordinator.shared.withSlot(limit: config.commitReviewConcurrency) {
             let prepared = try manual?.prepared ?? ReviewOverrides().prepare(config)
             provider = prepared.config.resolvedAIProvider
+            // Preparing the commit clears its folder, which can hold the only copy of the report from before.
+            if let earlier = known.reviewedByCommit[resolvedCommit],
+               readTextFileIfPresent(path: earlier.copiedReportPath).map(isWholeReport) != true,
+               readTextFileIfPresent(path: earlier.localReviewPath).map(isWholeReport) == true {
+                let copy = try copyReportBack(
+                    URL(fileURLWithPath: earlier.localReviewPath), to: reportsDirectory, name: "\(worktreeID)-\(shortCommit)"
+                )
+                try mutateState(config: config) { state in
+                    for (key, record) in state.reviewed where record.sha == resolvedCommit {
+                        state.reviewed[key]?.copiedReportPath = copy.path
+                    }
+                }
+            }
             let materialized = try materializeCommit(config: config, profile: prepared.profile, commit: resolvedCommit)
             bundleURL = materialized
             let localReview = try runReviewProfile(
@@ -162,7 +176,7 @@ func reviewCommit(
             reviewURL = localReview
 
             let report = try copyReportBack(localReview, to: reportsDirectory, name: "\(worktreeID)-\(shortCommit)")
-            try record { state in
+            try record(isReviewed: true) { state in
                 state.lastBundlePath = materialized.path
                 state.lastReviewPath = localReview.path
                 state.reviewed[ledgerKey] = ReviewRecord(
@@ -207,6 +221,23 @@ func reviewCommit(
             )
         }
         throw error
+    }
+}
+
+/// `review-again <config> <commit>`: what the app does when somebody asks for a review, for the checks to run without it.
+func runReviewAgain(configPath: String, commit: String) -> Never {
+    do {
+        let config = try loadConfig(path: configPath)
+        guard let item = try findReviewItems(config: config, queries: [commit]).first else {
+            throw AIReviewerError.reviewNotFound(commit)
+        }
+        _ = try reviewCommit(config: configForWorktree(config, path: item.worktreePath), commit: item.sha, manual: ManualReviewRequest(
+            sha: item.sha, shortSha: item.shortSha, worktreePath: item.worktreePath, ledgerKey: item.ledgerKey, config: config
+        ))
+        exit(0)
+    } catch {
+        fputs("\(error)\n", stderr)
+        exit(1)
     }
 }
 

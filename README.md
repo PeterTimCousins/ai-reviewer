@@ -278,6 +278,10 @@ ai-reviewer reviews show HEAD --json
   execution. A null field means the provider chooses a default or the option
   does not apply. Older records without this information return `null` for
   `execution`. The settings survive bundle eviction.
+- Only a new report takes the place of the one a commit has. When reviewing it
+  again fails or is skipped, the earlier review stays, and `laterRun` holds the
+  `status`, `detail` and `failure` of the new try. It is `null` otherwise. The
+  request itself still ends as failed for whoever waits for it.
 
 When a commit appears in several worktrees, use the `ledgerKey` from
 `reviews list --json` to select one explicitly. Otherwise the command follows

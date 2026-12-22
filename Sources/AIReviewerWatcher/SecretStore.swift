@@ -281,33 +281,44 @@ func suppliedSecrets(config: AppConfig) -> [String] {
     case .antigravity:
         secrets = []
     }
-    // Nothing that short is a key, and removing it would only garble the text.
-    return secrets.flatMap { $0.components(separatedBy: "\n") }.filter { $0.count >= 12 }.sorted { $0.count > $1.count }
+    return secrets.flatMap { $0.components(separatedBy: "\n") }.filter { !$0.isEmpty }.sorted { $0.count > $1.count }
 }
 
 func removing(_ secrets: [String], from text: String) -> String {
     secrets.reduce(text) { $0.replacingOccurrences(of: $1, with: "(key removed)") }
 }
 
-/// Runs a provider so that no key it was given stays in the files it wrote or in the error it ended with.
-func keepingSecrets(_ secrets: [String], outOf files: [URL], _ run: () throws -> Void) throws {
-    func clean() throws {
-        for file in files {
-            guard !secrets.isEmpty, let data = try? Data(contentsOf: file) else {
-                continue
-            }
-            let text = String(decoding: data, as: UTF8.self)
-            if secrets.contains(where: text.contains) {
-                try writeData(Data(removing(secrets, from: text).utf8), to: file)
+/// Runs a provider so that no key it was given can be read in the files it leaves, or in the error it ends with. It writes
+/// inside `folder`, which is removed after the run and holds its sign-in anyway. What is kept is a copy without the keys.
+func keepingSecrets(
+    _ secrets: [String], in folder: URL, log: URL, output: URL, _ run: (_ log: URL, _ output: URL) throws -> Void
+) throws {
+    let written = folder.appendingPathComponent("written", isDirectory: true)
+    try? FileManager.default.removeItem(at: written)
+    try FileManager.default.createDirectory(at: written, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    let pairs = [log, output].map { (kept: $0, written: written.appendingPathComponent($0.lastPathComponent)) }
+    // An agent with a log is shown as reading.
+    try writeData(Data(), to: log)
+
+    func publish() throws {
+        for (kept, written) in pairs {
+            if let data = try? Data(contentsOf: written) {
+                try writeData(Data(removing(secrets, from: String(decoding: data, as: UTF8.self)).utf8), to: kept)
             }
         }
     }
     do {
-        try run()
+        try run(pairs[0].written, pairs[1].written)
     } catch {
-        try clean()
+        try? publish()
+        if case AIReviewerError.interrupted = error {
+            throw error
+        }
         let message = "\(error)"
-        throw secrets.contains(where: message.contains) ? AIReviewerError.commandFailed(removing(secrets, from: message)) : error
+        let cleaned = pairs.reduce(removing(secrets, from: message)) {
+            $0.replacingOccurrences(of: $1.written.path, with: $1.kept.path)
+        }
+        throw cleaned == message ? error : AIReviewerError.commandFailed(cleaned)
     }
-    try clean()
+    try publish()
 }

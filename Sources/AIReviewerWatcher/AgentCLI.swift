@@ -128,7 +128,8 @@ func waitForReviews(
         let signature = reviewStateSignature(config: config)
         let items: [ReviewHistoryItem]
         do {
-            items = try findReviewItems(config: config, queries: queries)
+            let found = try findReviewItems(config: config, queries: queries)
+            items = command == nil ? found : found.map(\.lastTry)
         } catch AIReviewerError.reviewNotFound(let query) where found {
             throw AIReviewerError.commandFailed(
                 "\(query) is no longer in a watched worktree, so it will not be reviewed. Was it amended or rebased away? Wait for the new commit instead."
@@ -338,6 +339,9 @@ func reviewWaitText(_ result: ReviewWaitResult, config: AppConfig) -> String {
                 lines.append("  report: \(path)")
             }
             lines.append(contentsOf: (artifact?.findings ?? []).map { "  \($0)" })
+            if let run = item.laterRun {
+                lines.append("  reviewed again: \(run.status.rawValue.lowercased()), so this is the review from before")
+            }
         case .failed:
             let diagnosis = diagnoseReviewerError(item.detail, sha: item.sha)
             let message = item.detail.components(separatedBy: "\n").first { !$0.trimmingCharacters(in: .whitespaces).isEmpty } ?? item.detail

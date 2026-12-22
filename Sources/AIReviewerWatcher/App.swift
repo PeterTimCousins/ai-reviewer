@@ -1188,6 +1188,10 @@ func runWindowSnapshot(outputPath: String) {
     let scenes: [(name: String, size: NSSize, script: String)] = [
         ("reviews", NSSize(width: 1290, height: 820), "goTo('reviews')"),
         ("review", NSSize(width: 1290, height: 820), "act('open:' + (data.reviews.find((r) => r.must + r.look > 1) ?? data.reviews.find((r) => r.serious)).key)"),
+        ("reviewed-again", NSSize(width: 1290, height: 820), """
+            const shown = data.reviews.find((r) => r.must + r.look > 1) ?? data.reviews.find((r) => r.serious);
+            Object.assign(shown, { again: 'failed', reason: 'Claude has reached its limit.', error: 'Usage limit reached' }); act('open:' + shown.key)
+            """),
         ("review-small", NSSize(width: 860, height: 640), "act('open:' + (data.reviews.find((r) => r.must + r.look > 1) ?? data.reviews.find((r) => r.serious)).key)"),
         ("agents", NSSize(width: 1290, height: 820), "goTo('agents')"),
         ("agent", NSSize(width: 1290, height: 820), "goTo('agents'); act('edit:' + data.agents.list.at(-1).id)"),

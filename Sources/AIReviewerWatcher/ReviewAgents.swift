@@ -29,8 +29,10 @@ struct FinishedAgents: Sendable {
         return directory.appendingPathComponent(hash.finalize().map { String(format: "%02x", $0) }.joined() + ".md")
     }
 
+    /// An answer that an older version accepted has to pass today's check too.
     func output(profile: ReviewProfile, agent: ReviewAgentProfile, selection: AgentExecution) -> String? {
         readTextFileIfPresent(path: url(profile: profile, agent: agent, selection: selection).path)
+            .flatMap { agentOutputIsUsable($0) ? $0 : nil }
     }
 
     func keep(_ output: String, profile: ReviewProfile, agent: ReviewAgentProfile, selection: AgentExecution) {
@@ -204,7 +206,7 @@ private func runProfileAgent(
     func attempt() throws -> String {
         try? FileManager.default.removeItem(at: outputURL)
         let logURL = bundleURL.appendingPathComponent("agent-\(name).log")
-        try keepingSecrets(suppliedSecrets(config: config), outOf: [logURL, outputURL]) {
+        try keepingSecrets(suppliedSecrets(config: config), in: agentURL, log: logURL, output: outputURL) { logURL, outputURL in
             try runReviewExecution(
                 config: config, bundleURL: bundleURL, prompt: prompt,
                 model: selection.model, reasoningEffort: selection.effort, outputURL: outputURL, logURL: logURL,
@@ -235,13 +237,11 @@ private func runProfileAgent(
 
 let unusableAnswerNote = "returned neither findings nor NO_ISSUES"
 
-/// A specialist has answered when it reports findings or says there are none. Anything else, such as "I could
-/// not read the diff", is a failed run and not a pass.
+/// A specialist has answered when it reports findings, or says there are none and nothing else. Anything else, such as
+/// "I could not read the diff" with or without NO_ISSUES after it, is a failed run and not a pass.
 func agentOutputIsUsable(_ output: String) -> Bool {
-    output.components(separatedBy: .newlines).contains { line in
-        parsedFinding(line) != nil
-            || line.range(of: #"^\W*no[ _-]?issues?(\W+found)?\W*$"#, options: [.regularExpression, .caseInsensitive]) != nil
-    }
+    output.components(separatedBy: .newlines).contains { parsedFinding($0) != nil }
+        || output.range(of: #"^\W*no[ _-]?issues?(\W+found)?\W*$"#, options: [.regularExpression, .caseInsensitive]) != nil
 }
 
 private func conciseAgentFailureMessage(_ error: Error) -> String {

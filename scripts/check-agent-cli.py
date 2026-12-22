@@ -191,6 +191,26 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-agent-cli-") as temporary:
     output, _ = rerun.communicate(timeout=60)
     assert rerun.returncode == 0 and json.loads(output)["reviews"][0]["status"] == "completed", (rerun.returncode, output)
 
+    # Whoever asked for a new review hears that it failed, although the review from before is still there.
+    rerun = subprocess.Popen(
+        [binary, "reviews", "rerun", second, "--wait", "--timeout", "60", "--json"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=environment, cwd=repo,
+    )
+    receipts = []
+    while not receipts:
+        time.sleep(0.1)
+        receipts = list(support.glob("queue-*.reply"))
+    write_state(reviewed=[(second, 5, "main")], failed=[(second, 0, "main", "claude exited with status 1")])
+    state = json.loads(state_path.read_text())
+    state["failed"][f"main:{second}"]["requestID"] = receipts[0].stem.removeprefix("queue-")
+    state_path.write_text(json.dumps(state))
+    output, _ = rerun.communicate(timeout=60)
+    report = json.loads(output)
+    assert rerun.returncode == 10 and report["reviews"][0]["status"] == "failed", (rerun.returncode, output)
+    shown = json.loads(run("reviews", "show", second, "--json").stdout)
+    assert shown["status"] == "completed" and shown["findings"] and shown["laterRun"]["failure"]["kind"] == "review-failed", shown
+    assert wait(second)["reviews"][0]["verdict"] == "WARN"
+
     assert not list(support.glob("queue-*.reply"))
     # The effective settings come from the saved result even when the bundle is gone.
     state = json.loads(state_path.read_text())

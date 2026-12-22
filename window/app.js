@@ -123,6 +123,7 @@ function reread() {
 
 function reset() {
   Object.assign(ui, fresh())
+  below = null
   details.clear()
 }
 
@@ -268,6 +269,10 @@ function reviewPane(review, rows) {
   </header><div class="scroll" data-key="scroll">${reviewBody(review, all, findings)}</div></section>`
 }
 
+const reported = (review) => !review.error ? '' : `<button class="link more" data-a="x:error" aria-expanded="${ui.expanded.has('error')}">${ui.expanded.has('error') ? 'Hide what was reported' : 'Show what was reported'}</button>${ui.expanded.has('error') ? `<pre>${esc(review.error)}</pre>` : ''}`
+/** Reviewing it again gave nothing new, so what is shown is from before. */
+const triedAgain = (review, findings) => !review.again ? '' : `<div class="tried" data-key="tried"><p><b>${review.again === 'skipped' ? 'It was not reviewed again' : 'Reviewing it again did not finish'}</b> ${esc(review.reason)}${findings ? ' This is the review from before.' : ''}</p>${review.again === 'skipped' ? '' : `<button class="link" data-a="review" ${ui.busy.has('review') ? 'disabled' : ''}>Try again</button>`}${reported(review)}</div>`
+
 /** Reports name a category; it is shown as the agent that has it. */
 const raisedBy = (finding) => [...new Set(finding.agents.map((category) => data.agents.owners[category] ?? category))]
 
@@ -282,16 +287,16 @@ function reviewBody(review, all, findings) {
     case 'waiting': return stopped() ? blank('Waiting for reviews to start again', esc(data.status.problem.detail)) : blank('Next in line', 'It starts as soon as a review before it finishes.')
     case 'skipped': return blank('Skipped', esc(review.reason), again('Review it now'))
     case 'missed': return blank('This commit has not been reviewed', esc(review.reason), again('Review it now'))
-    case 'failed': return `<div class="blank"><h2>This review did not finish</h2>${why}<p>${review.retryAt ? `It is tried again by itself ${new Date(review.retryAt) <= new Date() ? 'at the next check' : `at ${clock(review.retryAt)}`}.` : 'It is not tried again by itself.'}</p>${again('Try again now')}
-      ${review.error ? `<button class="link more" data-a="x:error" aria-expanded="${ui.expanded.has('error')}">${ui.expanded.has('error') ? 'Hide what was reported' : 'Show what was reported'}</button>${ui.expanded.has('error') ? `<pre>${esc(review.error)}</pre>` : ''}` : ''}</div>`
+    case 'failed': return `<div class="blank"><h2>This review did not finish</h2>${why}<p>${review.retryAt ? `It is tried again by itself ${new Date(review.retryAt) <= new Date() ? 'at the next check' : `at ${clock(review.retryAt)}`}.` : 'It is not tried again by itself.'}</p>${again('Try again now')}${reported(review)}</div>`
   }
   if (all === undefined) return ''
-  if (all === null) return blank('The report cannot be shown', 'It is missing or incomplete. Reviewing the commit again makes a new one.', again('Review again'))
+  const tried = triedAgain(review, all)
+  if (all === null) return tried + blank('The report cannot be shown', 'It is missing or incomplete. Reviewing the commit again makes a new one.', again('Review again'))
   const shown = findings.filter((f) => !ui.agent || raisedBy(f).includes(ui.agent))
   const must = shown.filter(isMust), check = shown.filter((f) => isSerious(f) && !isMust(f)), minor = shown.filter((f) => !isSerious(f))
   const part = (title, list, body, tone) => list.length ? `<h3 class="sec">${tone ? `<i class="st ${tone}">${icon('circle-alert')}</i>` : ''}${title}<span>${list.length}</span></h3>${body}` : ''
-  if (!shown.length) return blank('Nothing found', review.agents.length ? `${count(review.agents.length, 'agent')} read this commit and raised nothing.` : 'The agents read this commit and raised nothing.')
-  return part('Must fix', must, must.map(bigFinding).join(''), 'bad') + part('Worth checking', check, check.map(bigFinding).join(''), 'warn')
+  if (!shown.length) return tried + blank('Nothing found', review.agents.length ? `${count(review.agents.length, 'agent')} read this commit and raised nothing.` : 'The agents read this commit and raised nothing.')
+  return tried + part('Must fix', must, must.map(bigFinding).join(''), 'bad') + part('Worth checking', check, check.map(bigFinding).join(''), 'warn')
     + part('Minor', minor, `<div class="min">${minor.map(smallFinding).join('')}</div>`)
 }
 
@@ -615,7 +620,13 @@ function placePopover() {
 // ---------- What happens on a click
 
 let returnTo = null
+/** An editor that settings were opened from, with what was typed in it. Closing settings goes back to it. */
+let below = null
 function cover(name) {
+  if (name === 'settings' && ui.draft) {
+    below = { over: ui.over, draft: ui.draft }
+    ui.draft = null
+  }
   if (!ui.over) returnTo = document.activeElement?.closest('[data-a]')?.dataset.a ?? null
   ui.over = name
   ui.pop = null
@@ -625,10 +636,22 @@ function cover(name) {
 }
 function uncover() {
   ui.over = ui.draft = ui.connect = ui.pop = null
+  if (below) {
+    const { over, draft } = below
+    below = null
+    Object.assign(ui, { over, draft })
+    return cover(over)
+  }
   ui.expanded.delete('folders')
   draw()
   if (returnTo) root.querySelector(`[data-a="${CSS.escape(returnTo)}"]`)?.focus({ focusVisible: false })
   returnTo = null
+}
+
+/** Closes every panel, also one that settings were opened from. */
+function leave() {
+  below = null
+  if (ui.over) uncover()
 }
 
 function draftOf(agent, title = '') {
@@ -646,6 +669,14 @@ async function markDone(ids, done) {
   try { await ask({ do: 'done', ids, done }) } catch (error) { mark(!done); throw error }
 }
 
+/** What is typed in a field is its own, so drawing it again does not empty it. */
+function emptySearch() {
+  ui.search = ''
+  const box = document.getElementById('search')
+  if (box) box.value = ''
+  return box
+}
+
 const ACTIONS = {
   page: (page) => { ui.page = page; ui.open = null; ui.pop = null },
   tab: (tab) => { ui.tab = tab },
@@ -661,7 +692,7 @@ const ACTIONS = {
   step: (index) => { const next = stepped()[index]; if (next) { ACTIONS.open(next.key); draw(); root.querySelector('.row.on')?.scrollIntoView({ block: 'nearest' }) } },
   agent: (id) => { ui.agent = ui.agent === id ? null : id },
   x: (id) => { ui.expanded.has(id) ? ui.expanded.delete(id) : ui.expanded.add(id) },
-  clearSearch: () => { ui.search = ''; const box = document.getElementById('search'); if (box) { box.value = ''; box.focus() } },
+  clearSearch: () => { emptySearch()?.focus() },
   done: (id) => markDone([id], true),
   undone: (id) => markDone([id], false),
   allDone: async () => {
@@ -750,7 +781,7 @@ const ACTIONS = {
     if (action === 'signIn') return ACTIONS.signIn(what)
     if (action === 'install') return ACTIONS.terminal(`install:${what}`)
     if (action === 'chooseProject') return ACTIONS.chooseProject()
-    if (action === 'showFailed') { if (ui.over) uncover(); ui.search = ''; ui.page = 'reviews'; ui.open = null; ui.tab = 'missed'; return undefined }
+    if (action === 'showFailed') { leave(); emptySearch(); ui.page = 'reviews'; ui.open = null; ui.tab = 'missed'; return undefined }
     const answer = await during('fix', { do: action, value: what })
     if (action === 'replaceProvider') say(`${providerName(what.split(':')[1])} is reviewing now`)
     if (action === 'newSettings') say(`The old settings are in ${answer}`)
@@ -870,7 +901,7 @@ addEventListener('resize', () => { measureScrollbar(); if (ui.pop) { ui.pop = nu
 // ---------- Opened from the menu bar or Terminal
 
 function goTo(page) {
-  if (ui.over) uncover()
+  leave()
   ui.pop = null
   if (page === 'settings' || page === 'providers') act('set:providers')
   else if (page === 'status' || page === 'logs') act('status')
