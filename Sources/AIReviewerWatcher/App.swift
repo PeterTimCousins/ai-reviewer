@@ -463,7 +463,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             }
             let value = text("value")
             try await Task.detached { () throws in
-                try value.isEmpty ? deleteStoredSecret(secret) : storeSecret(value, as: secret)
+                guard !value.isEmpty else {
+                    return try deleteStoredSecret(secret)
+                }
+                try storeSecret(value, as: secret)
+                // Claude can have a plan token or a key. The one that was just chosen is the one to use.
+                for other in windowProviderKeys(provider) where other != secret {
+                    try deleteStoredSecret(other)
+                }
             }.value
             await keyChanged(provider, saved: !value.isEmpty)
             return nil
@@ -841,13 +848,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         refresh()
     }
 
-    /// Everything that failed, and everything nothing has looked at yet.
+    /// Everything that failed, and everything that is not going to be looked at by itself.
     private func queueFailedAndPending() async throws {
         let config = try currentConfig()
         let (reviewing, waiting) = (running, Set(queued.map(\.ledgerKey)))
+        let (coming, watching) = (Set(update.waiting), isWatching)
+        let baseline = try loadState(config: config).ignoreCommitsBefore.flatMap(reviewDate) ?? .distantPast
         let items = try await builder.perform { _ in
             Result { try loadReviewHistory(config: config, runningCommits: reviewing, queuedCommits: waiting) }
-        }.get().filter { $0.status == .failed || $0.status == .pending }
+        }.get().filter {
+            $0.status == .failed || $0.status == .pending && !$0.isComing(waiting: coming, isWatching: watching, baseline: baseline)
+        }
         for item in items {
             try? enqueue(item, config: config)
         }

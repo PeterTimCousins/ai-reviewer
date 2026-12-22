@@ -5932,9 +5932,9 @@ func loadReviewHistory(
         }
     }
 
-    return rows.filter { row in
-        preferredRowsByCommit[row.sha]?.ledgerKey == row.ledgerKey
-    }
+    // Each commit once. Worktrees can share an ID, so that says nothing about which row it is.
+    var emitted = Set<String>()
+    return rows.compactMap { emitted.insert($0.sha).inserted ? preferredRowsByCommit[$0.sha] : nil }
 }
 
 func reviewHistoryCacheSignature(

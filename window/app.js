@@ -416,7 +416,7 @@ function statusPanel() {
     <div>${fact('Project', esc(s.project))}${fact('Last checked for commits', lastChecked(), 'data-checked')}${fact('Last review finished', s.lastReview ? when(s.lastReview) : 'None yet')}${fact('Reviews today', s.today)}</div>
     ${!s.problem && s.unfinished ? `<div><p>Other commits are still being reviewed.</p><button class="btn below" data-a="fix:showFailed:">Show ${s.unfinished === 1 ? 'it' : 'them'}</button></div>` : ''}
     ${!s.problem && s.lastProblem ? `<div><h3>Last problem</h3><p>${esc(s.lastProblem.text)}</p><p class="quiet">${when(s.lastProblem.at)}.${s.lastProblem.over ? ' Reviews have worked since.' : ''}</p></div>` : ''}
-    <div><h3>${count(s.worktrees.length, 'worktree')} watched</h3>${s.worktrees.map((w) => `<div class="wt" data-key="${esc(w.name)}">${icon('git-branch')}<span class="cut" title="${esc(w.name)}">${esc(w.name)}</span><span>${w.last ? `Reviewed ${shortWhen(w.last)}` : ''}</span></div>`).join('')}</div>`,
+    <div><h3>${count(s.worktrees.length, 'worktree')} watched</h3>${s.worktrees.map((w) => `<div class="wt" data-key="${esc(w.id)}">${icon('git-branch')}<span class="cut" title="${esc(w.name)}">${esc(w.name)}</span><span>${w.last ? `Reviewed ${shortWhen(w.last)}` : ''}</span></div>`).join('')}</div>`,
   s.needsProject ? '' : `<button class="btn" data-a="watch:${s.watching ? '' : 'on'}">${icon(s.watching ? 'pause' : 'play')}${s.watching ? 'Pause reviews' : 'Start watching again'}</button>`)
 }
 
@@ -446,7 +446,7 @@ function connectForm(p) {
     ? `<li><span>Get a token from Claude. Terminal opens and asks you to sign in with your plan.</span><button class="btn" data-a="terminal:signIn:claude">Open Terminal</button></li><li><span>Paste the token it shows you here.</span></li>`
     : key === 'openRouterAPIKey' ? `<li><span>Create a key on the OpenRouter website.</span><button class="btn" data-a="openKeyPage">Open the page</button></li><li><span>Paste it here.</span></li>` : ''
   return `<div class="connect" data-key="${key}">${steps ? `<ol>${steps}</ol>` : ''}<div class="line"><input id="key" class="in-t" type="password" autocomplete="off" spellcheck="false" placeholder="${KEYS[key]}" aria-label="${KEYS[key]}">
-    <button class="btn" data-a="cancelKey">Cancel</button><button class="btn main" data-a="saveKey" ${ui.busy.has('key') ? 'disabled' : ''}>Save</button></div><p class="quiet">Kept in your Mac’s keychain, never in a file.</p></div>`
+    <button class="btn" data-a="cancelKey">Cancel</button><button class="btn main" data-a="saveKey" ${ui.busy.has('key') ? 'disabled' : ''}>Save</button></div><p class="quiet">Kept in your Mac’s keychain, never in a file.${key.startsWith('claude') && p.hasSavedKey ? ` It replaces the Claude ${key === 'claudeAPIKey' ? 'token' : 'token or key'} that is saved now.` : ''}</p></div>`
 }
 
 function settingsPanel() {
@@ -565,6 +565,7 @@ function patchChildren(old, next) {
   for (const wanted of [...next.childNodes]) {
     const key = wanted.dataset?.key
     const match = key ? keyed.get(key) : current && same(current, wanted) ? current : null
+    if (key) keyed.delete(key)
     if (match && same(match, wanted)) {
       if (match === current) current = current.nextSibling
       else old.insertBefore(match, current)

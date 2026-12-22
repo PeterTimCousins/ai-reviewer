@@ -485,6 +485,22 @@ def cursor_sign_in(home):
     s.reviewed(second)
 
 
+def first_start_with_worktrees(home):
+    """The first start begins at the newest commit of any worktree, not at that of an old main checkout."""
+    s = Setup(home, watchAllWorktrees=True)
+    s.commit("base")
+    side = s.home / "side"
+    s.git("worktree", "add", "-q", "-b", "side", str(side))
+    time.sleep(1.1)
+    old = s.commit("b", cwd=side)
+    time.sleep(1.1)
+    newest = s.commit("c", cwd=side)
+    s.start()
+    s.reviewed(newest)
+    time.sleep(1.5)
+    assert not s.of("reviewed", old) and not s.calls(old), s.state()
+
+
 def asked_for_and_failed(home):
     """A commit that is only reviewed because somebody asked is tried again like any other."""
     s = Setup(home, retryFailedAfterSeconds=2)
@@ -585,7 +601,7 @@ def damaged_worktree(home):
 
 scenarios = [
     waiting_commit_whose_branch_moves, waiting_commit_after_a_restart, result_that_cannot_be_saved, outage_with_docs_commits, what_the_model_says,
-    commit_nobody_reads, cursor_sign_in, asked_for_and_failed,
+    commit_nobody_reads, cursor_sign_in, asked_for_and_failed, first_start_with_worktrees,
     interrupted_command, helper_that_will_not_stop, renamed_branch, damaged_worktree,
     incomplete_review, unusable_answer, engine_quits_early, engine_hangs, usage_limit, moved_to_another_engine, agents_on_two_engines, shared_commit,
     stopped_midway, removed_worktree, commits_during_a_review, quiet_when_idle,

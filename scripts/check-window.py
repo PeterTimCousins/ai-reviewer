@@ -697,6 +697,10 @@ check('the same as the others', !agent().ownModel, agent());
     stopped = saved()
     stopped["aiProvider"] = "claude"
     path.write_text(json.dumps(stopped))
+    claude = home / ".local/bin/claude"
+    claude.parent.mkdir(parents=True, exist_ok=True)
+    claude.write_text("#!/bin/bash\necho 2.0.0\n")
+    claude.chmod(0o755)
     run("signing in", """
 await until(() => data.status.problem?.provider === 'claude' && data.providers.every((p) => p.checked), 'the problem');
 check('nothing saved yet', !data.providers.find((p) => p.id === 'claude').hasSavedKey);
@@ -714,10 +718,22 @@ await act('useKey:claude:claudeOAuthToken');
 await type('#key', 'throwaway-token');
 await click('Save', '.connect');
 await until(() => !data.status.problem, 'the problem to go');
+// A key takes the place of the token, and the other way round.
+const claude = () => data.providers.find((p) => p.id === 'claude');
+await until(() => claude().hasSavedKey, 'the token to be noticed');
+const token = claude().sentence;
+await act('useKey:claude:claudeAPIKey');
+check('says so', text('.connect').includes('It replaces the Claude token'), text('.connect'));
+await type('#key', 'throwaway-key');
+await click('Save', '.connect');
+await until(() => claude().sentence !== token, 'the key to be used');
+await bridge.postMessage({ do: 'saveKey', provider: 'claude', name: 'claudeOAuthToken', value: 'throwaway-token' });
+await until(() => claude().sentence === token, 'the token to be used');
 await click('[data-a="pop:provider-claude"]');
 await click('Remove what is saved');
 await until(() => !data.providers.find((p) => p.id === 'claude').hasSavedKey, 'it to be removed');
 """)
+    claude.unlink()
     path.write_text(json.dumps(before))
 
     # Of three providers, the one that was asked for is the one that takes over.
@@ -732,6 +748,27 @@ check('its usual model', data.agents.list.find((a) => a.id === 'security').model
 check('the others', data.agents.standard.provider === 'claude', data.agents.standard);
 """)
     assert saved()["aiProvider"] == "claude" and saved()["instructionSet"]["agents"]["security"]["provider"] == "codex"
+
+    # Worktrees that share a name, or a branch called like the first one, are still all there and every commit once.
+    more = saved()
+    more["watchAllWorktrees"] = True
+    path.write_text(json.dumps(more))
+    git("checkout", "-q", "-b", "feature")
+    git("worktree", "add", "-q", str(home / "linked"), "main")
+    for number in (1, 2):
+        git("worktree", "add", "-q", "--detach", str(home / f"w{number}/same"))
+    run("worktrees with the same name", """
+check('every commit once', new Set(data.reviews.map((r) => r.short)).size === data.reviews.length && data.reviews.length === 6, data.reviews.map((r) => [r.key, r.subject]));
+goTo('status');
+await until(() => all('.wt').length === 4, 'the worktrees');
+data.checked = 1; draw(); draw();
+check('still four', all('.wt').length === 4, all('.wt').map((w) => w.innerText));
+""")
+    for name in ("linked", "w1/same", "w2/same"):
+        git("worktree", "remove", "--force", str(home / name))
+    git("checkout", "-q", "main")
+    git("branch", "-D", "feature")
+    path.write_text(before if isinstance(before, str) else json.dumps(before))
 
     # Another project starts with a ledger of its own, and the first one is as it was on the way back.
     path.write_text(before if isinstance(before, str) else json.dumps(before))

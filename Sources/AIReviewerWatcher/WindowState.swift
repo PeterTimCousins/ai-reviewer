@@ -128,6 +128,8 @@ struct WindowProblem: Encodable, Equatable {
 
 struct WindowStatus: Encodable, Equatable {
     struct Worktree: Encodable, Equatable {
+        /// Where it is. Two can have the same name.
+        var id: String
         var name: String
         var last: String?
     }
@@ -167,6 +169,13 @@ func windowProviderKeys(_ provider: AIProvider) -> [ProviderSecret] {
 }
 
 /// An error as a sentence for someone who has never read this code.
+extension ReviewHistoryItem {
+    /// Whether the watcher gets to this commit by itself. One made since the last check is not on its list yet.
+    func isComing(waiting: Set<String>, isWatching: Bool, baseline: Date) -> Bool {
+        waiting.contains(sha) || isWatching && (reviewDate(date).map { $0 >= baseline } ?? false)
+    }
+}
+
 /// Why a commit was skipped, in words. The ledger has some reasons in short.
 func plainSkip(_ reason: String) -> String {
     switch reason {
@@ -324,10 +333,8 @@ final class WindowStateBuilder: @unchecked Sendable {
             case .queued:
                 review.state = .waiting
             case .pending:
-                // A commit made since the last check is not on the watcher's list yet, but it will be.
-                let isWanted = input.waiting.contains(item.sha)
-                    || input.isWatching && (reviewDate(item.date).map { $0 >= baseline } ?? false)
-                review.state = isWanted ? .waiting : .missed
+                let isComing = item.isComing(waiting: input.waiting, isWatching: input.isWatching, baseline: baseline)
+                review.state = isComing ? .waiting : .missed
                 review.reason = input.isWatching
                     ? "It was already there when AI Reviewer started watching this branch."
                     : "Reviews are paused, so it has not been looked at."
@@ -546,7 +553,8 @@ final class WindowStateBuilder: @unchecked Sendable {
         status.worktrees = targets.map { target in
             let branch = target.branch.flatMap { $0.isEmpty ? nil : $0 }
             return WindowStatus.Worktree(
-                name: branch ?? URL(fileURLWithPath: target.path).lastPathComponent,
+                id: target.path,
+                name: branch ?? codexWorktreeID(from: target.path) ?? URL(fileURLWithPath: target.path).lastPathComponent,
                 last: past.byPath[standardizedWorktreePath(target.path)] ?? branch.flatMap { past.byBranch[$0] }
             )
         }.sorted { ($1.last ?? "", $0.name) < ($0.last ?? "", $1.name) }

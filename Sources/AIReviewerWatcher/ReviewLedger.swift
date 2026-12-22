@@ -426,14 +426,16 @@ extension AppConfig {
     }
 }
 
-/// On the very first run every old commit has no result. Review the current one, not the whole history.
+/// On the very first run every old commit has no result. Review the newest one, not the whole history.
 func setBaselineOnFirstRun(config: AppConfig, targets: [WorktreeTarget]) throws {
     let state = try loadState(config: config)
     guard state.reviewed.isEmpty, state.failed.isEmpty, (state.skipped ?? [:]).isEmpty,
           state.ignoreCommitsBefore == nil, !config.shouldReviewCurrentHeadOnStartup,
-          let head = targets.first,
-          let committed = try? runGit(repoPath: head.path, arguments: ["log", "-1", "--format=%cI", head.head]) else {
+          let first = targets.first,
+          let dates = try? runGit(repoPath: first.path, arguments: ["log", "--no-walk", "--format=%cI"] + targets.map(\.head)),
+          let newest = dates.split(separator: "\n").map(String.init).max(by: { isoDate($0) ?? .distantPast < isoDate($1) ?? .distantPast })
+    else {
         return
     }
-    try mutateState(config: config) { $0.ignoreCommitsBefore = committed }
+    try mutateState(config: config) { $0.ignoreCommitsBefore = newest }
 }
