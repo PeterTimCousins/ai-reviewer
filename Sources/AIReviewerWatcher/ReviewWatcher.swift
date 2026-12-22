@@ -77,7 +77,11 @@ func reviewCommit(
         !FileManager.default.fileExists(atPath: repoURL(config: requested).path)
     }
     let replaced = base != nil && worktreeIsGone()
-    let config = replaced ? base ?? requested : requested
+    var config = replaced ? base ?? requested : requested
+    if hasDamagedHead(worktreePath: repoURL(config: config).path), let targets = try? configuredWorktreeTargets(config: config) {
+        // The commit is the same in every worktree, so one that Git can read will do.
+        config = configForWorktree(config, path: readableRepoPath(config: config, targets: targets))
+    }
     try validatePaths(config: config)
     defer {
         scheduleReviewCacheCleanup(config: config)

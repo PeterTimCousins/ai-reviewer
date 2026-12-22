@@ -203,12 +203,14 @@ private func runProfileAgent(
 
     func attempt() throws -> String {
         try? FileManager.default.removeItem(at: outputURL)
-        try runReviewExecution(
-            config: config, bundleURL: bundleURL, prompt: prompt,
-            model: selection.model, reasoningEffort: selection.effort,
-            outputURL: outputURL, logURL: bundleURL.appendingPathComponent("agent-\(name).log"),
-            homeURL: agentURL.appendingPathComponent("home"), tmpURL: agentURL.appendingPathComponent("tmp")
-        )
+        let logURL = bundleURL.appendingPathComponent("agent-\(name).log")
+        try keepingSecrets(suppliedSecrets(config: config), outOf: [logURL, outputURL]) {
+            try runReviewExecution(
+                config: config, bundleURL: bundleURL, prompt: prompt,
+                model: selection.model, reasoningEffort: selection.effort, outputURL: outputURL, logURL: logURL,
+                homeURL: agentURL.appendingPathComponent("home"), tmpURL: agentURL.appendingPathComponent("tmp")
+            )
+        }
         let output = String(decoding: try Data(contentsOf: outputURL), as: UTF8.self)
         guard agentOutputIsUsable(output) else {
             let start = output.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200)

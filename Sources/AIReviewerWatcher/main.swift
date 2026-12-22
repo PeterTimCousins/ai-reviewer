@@ -951,10 +951,13 @@ func removingIncompatibleModels(from instructionSet: InstructionSet) -> Instruct
 }
 
 struct InstructionSetAgentConfig: Codable, Sendable {
+    /// Chosen to run on the same engine as the others, although the profile gives it one.
+    static let sharedProvider = "shared"
+
     var model: String?
     var instructions: String?
     var providerModels: [String: String]?
-    /// The engine this agent runs on, when it has a model of its own.
+    /// The engine this agent runs on, when it has a model of its own, or `sharedProvider`.
     var provider: String?
     var title: String?
     var alwaysRun: Bool?
@@ -1713,7 +1716,12 @@ func mergedReviewProfile(
                 mergedProfile.agents[index].runIfPathContains = nil
                 mergedProfile.agents[index].runIfDiffContains = nil
             }
-            mergedProfile.agents[index].provider = override.provider ?? agent.provider
+            if override.provider == InstructionSetAgentConfig.sharedProvider {
+                mergedProfile.agents[index].provider = nil
+                mergedProfile.agents[index].model = compatibleModel(agent.model, for: provider)
+            } else {
+                mergedProfile.agents[index].provider = override.provider ?? agent.provider
+            }
             mergedProfile.agents[index].enabled = override.enabled ?? agent.enabled
         }
         let provider = mergedProfile.agents[index].ownProvider ?? provider
@@ -4058,17 +4066,19 @@ func runCodex(config: AppConfig, bundleURL: URL) throws -> URL {
         model = config.codexModel
     }
 
-    try runReviewExecution(
-        config: config,
-        bundleURL: bundleURL,
-        prompt: prompt,
-        model: model,
-        reasoningEffort: provider == .codex ? resolvedCodexReasoningEffort(config: config, model: model, requested: nil) : nil,
-        outputURL: outputURL,
-        logURL: logURL,
-        homeURL: homeURL,
-        tmpURL: tmpURL
-    )
+    try keepingSecrets(suppliedSecrets(config: config), outOf: [logURL, outputURL]) {
+        try runReviewExecution(
+            config: config,
+            bundleURL: bundleURL,
+            prompt: prompt,
+            model: model,
+            reasoningEffort: provider == .codex ? resolvedCodexReasoningEffort(config: config, model: model, requested: nil) : nil,
+            outputURL: outputURL,
+            logURL: logURL,
+            homeURL: homeURL,
+            tmpURL: tmpURL
+        )
+    }
 
     print("review: \(outputURL.path)")
     print("reviewLog: \(logURL.path)")

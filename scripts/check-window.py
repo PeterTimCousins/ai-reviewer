@@ -775,6 +775,28 @@ await until(() => !data.providers.find((p) => p.id === 'claude').hasSavedKey, 'i
     claude.unlink()
     path.write_text(json.dumps(before))
 
+    # The profile can put an agent on a provider of its own. What is chosen here still decides.
+    owned = saved()
+    profile = json.loads((root / "profiles/default-review.json").read_text())
+    profile["agents"][1].update(provider="cursor")
+    (home / "owned.json").write_text(json.dumps(profile))
+    owned.update(aiProvider="claude", reviewProfilePath=str(home / "owned.json"))
+    for name, action in (("the same as the others", "await bridge.postMessage({ do: 'setModel', agent: 'security', choice: null });"),
+                         ("away from its provider", "await act('fix:replaceProvider:cursor:claude');")):
+        path.write_text(json.dumps(owned))
+        run(name, f"""
+const agent = () => data.agents.list.find((a) => a.id === 'security');
+check('from the profile', agent().model.provider === 'cursor' && agent().ownModel, agent());
+{action}
+await until(() => agent().model.provider === 'claude', 'it to move');
+check('like the others', !agent().ownModel && agent().model.model === data.agents.standard.model, [agent().model, data.agents.standard]);
+await bridge.postMessage({{ do: 'setModel', agent: null, choice: {{ provider: 'codex', model: 'gpt-6.3-astra' }} }});
+await until(() => agent().model.provider === 'codex', 'it to follow them');
+await bridge.postMessage({{ do: 'setModel', agent: 'security', choice: {{ provider: 'cursor' }} }});
+await until(() => agent().model.provider === 'cursor', 'it to go back');
+""")
+    path.write_text(json.dumps(before))
+
     # Of three providers, the one that was asked for is the one that takes over.
     three = saved()
     three["aiProvider"] = "claude"
@@ -914,6 +936,46 @@ await bridge.postMessage({{ do: 'saveAgent', id: '', title: '{taken}', instructi
 check('a name of its own', data.agents.list.some((a) => a.id === '{taken}-2') && !data.agents.list.some((a) => a.id === '{taken}'), data.agents.list.map((a) => a.id));
 """)
     path.write_text(settings)
+    run("an agent named like the category of a removed one", f"""
+const owner = data.agents.owners['{taken}'];
+await bridge.postMessage({{ do: 'removeAgent', id: owner }});
+await bridge.postMessage({{ do: 'saveAgent', id: '', title: '{taken}', instructions: 'Look closely.' }});
+await bridge.postMessage({{ do: 'restoreAgent', id: owner }});
+check('a name of its own', data.agents.list.some((a) => a.id === '{taken}-2') && !data.agents.list.some((a) => a.id === '{taken}'), data.agents.list.map((a) => a.id));
+data.agents.list.forEach((a) => {{ data.agents.titles[a.id] = 'Same' }});
+check('whose it is', raisedBy({{ agents: ['{taken}'] }}).join() === owner, raisedBy({{ agents: ['{taken}'] }}));
+""")
+    path.write_text(settings)
+    # The arrows carry on from a review that has just left the list.
+    run("the arrows", """
+const real = data.reviews[0], make = (n) => ({ ...real, key: 'main:' + n, subject: 'Number ' + n, state: 'done', must: 0, look: 1, settled: false });
+const show3 = (dealt) => { data.reviews = [1, 2, 3].map((n) => n === dealt ? { ...make(n), look: 0, settled: true } : make(n)); draw() };
+show({ status: { ...data.status, problem: null } });
+ui.tab = 'check';
+for (const [at, up, down] of [[1, null, 2], [2, 1, 3], [3, 2, null]]) {
+  show3(); ui.open = 'main:' + at; show3(at);
+  const [newer, older] = all('.one [data-a^="step:"]');
+  check('out of the list', all('.row').length === 2, all('.row').length);
+  check('buttons at ' + at, newer.disabled === !up && older.disabled === !down, [at, newer.disabled, older.disabled]);
+  if (down) { ACTIONS.step(older.dataset.a.slice(5)); check('down from ' + at, ui.open === 'main:' + down, ui.open) }
+  if (up) { ui.open = 'main:' + at; show3(at); ACTIONS.step(all('.one [data-a^="step:"]')[0].dataset.a.slice(5)); check('up from ' + at, ui.open === 'main:' + up, ui.open) }
+}
+""")
+    # One story everywhere when something stops reviews, and an earlier search does not hide what failed.
+    run("could not start", """
+show({ status: { ...data.status, watching: false, problem: { title: 'Reviews could not start.', short: 'Reviews could not start', detail: 'Another copy', stops: true, actions: [] } } });
+ui.tab = 'now';
+ui.search = '';
+data.reviews = data.reviews.filter((r) => !['running', 'waiting'].includes(r.state));
+draw();
+check('empty list', text('.blank').includes('Reviews could not start.'), text('.blank'));
+goTo('status');
+check('not paused', !text('.side').includes('Paused') && !text('.watch').includes('Paused') && text('.side').includes('Not yet'), text('.side').slice(0, 300));
+ui.search = 'nothing like this';
+await act('fix:showFailed:');
+draw();
+check('shown', ui.tab === 'missed' && !ui.search && all('.row').length > 0, [ui.tab, ui.search, all('.row').length]);
+""")
     # A key is not a plan, whatever the words end in.
     run("what an agent is paid with", """
 const paid = (sentence) => { show({ providers: data.providers.map((p) => p.id === 'claude' ? { ...p, sentence } : p) }); return onPlan('claude') };

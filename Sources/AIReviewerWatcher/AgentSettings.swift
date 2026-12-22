@@ -63,7 +63,7 @@ extension AppConfig {
             var selection = instructions.engineModels?[engine] ?? InstructionSetEngineModelSelection()
             selection.defaultModel = choice.model
             selection.defaultReasoningEffort = choice.effort
-            let own = Set((instructions.agents ?? [:]).filter { $0.value.provider != nil }.keys)
+            let own = Set((instructions.agents ?? [:]).filter { $0.value.provider.flatMap(AIProvider.init(rawValue:)) != nil }.keys)
             selection.agents = selection.agents?.filter { own.contains($0.key) }
             selection.agentReasoningEfforts = selection.agentReasoningEfforts?.filter { own.contains($0.key) }
             instructions.engineModels = instructions.engineModels ?? [:]
@@ -83,8 +83,9 @@ extension AppConfig {
             instructionSet?.engineModels?[before]?.agents?[id] = nil
             instructionSet?.engineModels?[before]?.agentReasoningEfforts?[id] = nil
         }
+        let shared = followingTheOthers(id)
         editAgent(id) { agent in
-            agent.provider = choice?.provider.rawValue
+            agent.provider = choice?.provider.rawValue ?? shared
             agent.model = nil
             agent.providerModels?[engine] = nil
         }
@@ -103,6 +104,11 @@ extension AppConfig {
         }
     }
 
+    /// What to save for an agent that runs on the same engine as the others: nothing, unless the profile says otherwise.
+    private func followingTheOthers(_ id: String) -> String? {
+        profileAgents(config: self).first { $0.id == id }?.ownProvider == nil ? nil : InstructionSetAgentConfig.sharedProvider
+    }
+
     /// The models the profile gives to agents. They no longer count once anything is chosen for that provider here,
     /// so the first choice takes them along. Otherwise changing one agent would change the others too.
     private func modelsFromProfile(for provider: AIProvider) -> [String: String] {
@@ -118,7 +124,8 @@ extension AppConfig {
         var id = sanitizedReportFilenameComponent(title.lowercased()).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
         id = id.isEmpty ? "agent" : String(id.prefix(40))
         // Reports name the category, so one that another agent has would give this agent its findings.
-        let others = (instructionSet?.addedAgents ?? []) + ((try? loadReviewProfile(path: reviewProfilePath, config: self))?.agents ?? [])
+        // Removed ones count too: they can come back.
+        let others = (instructionSet?.addedAgents ?? []) + profileAgents(config: self)
         let taken = Set(others.flatMap { [$0.id, $0.category] }).union((instructionSet?.agents ?? [:]).keys)
         let base = id
         var number = 2
@@ -185,7 +192,8 @@ extension AppConfig {
         // old one are kept for when everything moves back.
         let own = resolvedAIProvider == new ? nil : new.rawValue
         for agent in moving {
-            editAgent(agent.id) { $0.provider = own }
+            let shared = followingTheOthers(agent.id)
+            editAgent(agent.id) { $0.provider = own ?? shared }
         }
     }
 

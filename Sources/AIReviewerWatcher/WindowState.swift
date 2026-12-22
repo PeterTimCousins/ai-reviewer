@@ -84,6 +84,8 @@ struct WindowAgents: Encodable, Equatable {
     var removed: [Name] = []
     /// Titles by agent and by the category a report uses, for reviews made by agents that are gone now.
     var titles: [String: String] = [:]
+    /// The agent behind each category that reports name.
+    var owners: [String: String] = [:]
     var shared = ""
     var standard: WindowModel?
 }
@@ -474,6 +476,7 @@ final class WindowStateBuilder: @unchecked Sendable {
         for agent in original + addedAgents + profile.agents {
             result.titles[agent.category] = agent.title
             result.titles[agent.id] = agent.title
+            result.owners[agent.category] = result.owners[agent.category] ?? agent.id
         }
         result.removed = (original + addedAgents).filter { config.instructionSet?.agents?[$0.id]?.removed == true }
             .map { WindowAgents.Name(id: $0.id, title: config.instructionSet?.agents?[$0.id]?.title ?? $0.title) }

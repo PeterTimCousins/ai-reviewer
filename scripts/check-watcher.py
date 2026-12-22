@@ -32,6 +32,8 @@ case "$mode" in
   slow*) cat > /dev/null; sleep "${mode#slow}"; result false NO_ISSUES ;;
   limit) cat > /dev/null; result true "You've hit your session limit, resets 5pm" ;;
   garbage) cat > /dev/null; result false "I could not open the diff." ;;
+  tells) cat > /dev/null; echo "cannot sign in with $CLAUDE_CODE_OAUTH_TOKEN" >&2; exit 3 ;;
+  repeats) cat > /dev/null; echo "using $CLAUDE_CODE_OAUTH_TOKEN" >&2; result false "[85] file.txt:1 the token is $CLAUDE_CODE_OAUTH_TOKEN" ;;
   finding) cat > /dev/null; result false "[85] file.txt:1 the text is wrong" ;;
   *) cat > /dev/null; result false NO_ISSUES ;;
 esac
@@ -593,6 +595,22 @@ def what_the_model_says(home):
     assert s.activity()["health"] == "blocked", s.activity()
 
 
+def provider_that_repeats_a_key(home):
+    """Whatever a provider prints, the key it was given is not kept or shown anywhere."""
+    s = Setup(home)
+    key = s.environment["CLAUDE_CODE_OAUTH_TOKEN"] = "pretend-token-0123456789"
+    s.mode("tells")
+    first = s.commit("a")
+    s.start()
+    assert "cannot sign in with (key removed)" in s.failed(first)["error"], s.state()
+    s.mode("repeats")
+    s.reviewed(s.commit("b"))
+    s.stop()
+    kept = [file for file in s.home.rglob("*") if file.is_file() and key.encode() in file.read_bytes()]
+    assert not kept, kept
+    assert any("(key removed)" in file.read_text() for file in (s.home / "cache").rglob("*.md")), "the finding is still there"
+
+
 def interrupted_command(home):
     for number, how in enumerate((signal.SIGINT, signal.SIGTERM)):
         s = Setup(f"{home}/{number}")
@@ -701,7 +719,7 @@ def unreadable_ledger(home):
 scenarios = [
     waiting_commit_whose_branch_moves, waiting_commit_after_a_restart, result_that_cannot_be_saved, outage_with_docs_commits, what_the_model_says,
     commit_nobody_reads, cursor_sign_in, asked_for_and_failed, cursor_takes_its_time, first_start_with_worktrees, fresh_start_with_damaged_project,
-    interrupted_command, helper_that_will_not_stop, renamed_branch, damaged_worktree, repaired_worktree, unreadable_ledger,
+    provider_that_repeats_a_key, interrupted_command, helper_that_will_not_stop, renamed_branch, damaged_worktree, repaired_worktree, unreadable_ledger,
     incomplete_review, unusable_answer, engine_quits_early, engine_hangs, usage_limit, moved_to_another_engine, agents_on_two_engines, shared_commit,
     stopped_midway, removed_worktree, commits_during_a_review, quiet_when_idle,
 ]

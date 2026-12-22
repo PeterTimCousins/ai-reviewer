@@ -248,3 +248,66 @@ func readSecretFromStandardInput(named name: String) -> String {
     }
     return readLine() ?? ""
 }
+
+// MARK: Keeping keys out of what providers write
+
+/// What the provider in use is given to sign in with. It could turn up in anything that provider writes.
+func suppliedSecrets(config: AppConfig) -> [String] {
+    func strings(in value: Any?) -> [String] {
+        switch value {
+        case let text as String: return [text]
+        case let object as [String: Any]: return object.values.flatMap(strings)
+        default: return []
+        }
+    }
+    func tokens(_ data: Data?) -> [String] {
+        let saved = data.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] } ?? [:]
+        return strings(in: saved["tokens"] ?? ["accessToken", "refreshToken"].compactMap { saved[$0] as? String }.joined(separator: "\n"))
+    }
+    let secrets: [String]
+    switch config.resolvedAIProvider {
+    case .claude:
+        switch resolvedClaudeCredential(config: config) {
+        case .oauthToken(let secret), .apiKey(let secret): secrets = [secret]
+        case nil: secrets = []
+        }
+    case .openrouter:
+        secrets = [resolvedOpenRouterAPIKey(config: config)].compactMap { $0 }
+    case .cursor:
+        secrets = [resolvedCursorAPIKey(config: config)].compactMap { $0 }
+            + tokens(try? Data(contentsOf: URL(fileURLWithPath: expandedPath(config.resolvedCursorHome + "/auth.json"))))
+    case .codex:
+        secrets = tokens(codexPlanSignIn(home: config.codexHome))
+    case .antigravity:
+        secrets = []
+    }
+    // Nothing that short is a key, and removing it would only garble the text.
+    return secrets.flatMap { $0.components(separatedBy: "\n") }.filter { $0.count >= 12 }.sorted { $0.count > $1.count }
+}
+
+func removing(_ secrets: [String], from text: String) -> String {
+    secrets.reduce(text) { $0.replacingOccurrences(of: $1, with: "(key removed)") }
+}
+
+/// Runs a provider so that no key it was given stays in the files it wrote or in the error it ended with.
+func keepingSecrets(_ secrets: [String], outOf files: [URL], _ run: () throws -> Void) throws {
+    func clean() throws {
+        for file in files {
+            guard !secrets.isEmpty, let data = try? Data(contentsOf: file) else {
+                continue
+            }
+            let text = String(decoding: data, as: UTF8.self)
+            if secrets.contains(where: text.contains) {
+                try writeData(Data(removing(secrets, from: text).utf8), to: file)
+            }
+        }
+    }
+    do {
+        try run()
+    } catch {
+        try clean()
+        let message = "\(error)"
+        throw secrets.contains(where: message.contains) ? AIReviewerError.commandFailed(removing(secrets, from: message)) : error
+    }
+    try clean()
+}

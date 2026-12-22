@@ -4,7 +4,7 @@
 // All text that came from a commit, a report or a model goes through `esc` or `rich`.
 
 const bridge = window.webkit?.messageHandlers?.reviewer
-const data = { reviews: null, agents: { list: [], removed: [], titles: {}, shared: '', standard: null }, providers: [], status: null, settings: {}, checked: null }
+const data = { reviews: null, agents: { list: [], removed: [], titles: {}, owners: {}, shared: '', standard: null }, providers: [], status: null, settings: {}, checked: null }
 const fresh = () => ({
   page: 'reviews', open: null, tab: 'all', search: '', agent: null, expanded: new Set(),
   over: null, settings: 'providers', draft: null, connect: null, pop: null, toast: null, busy: new Set(),
@@ -40,8 +40,8 @@ const dayName = (at) => {
 const when = (at) => `${dayName(at)} at ${clock(at)}`
 const shortWhen = (at) => dayName(at) === 'Today' ? clock(at) : new Date(at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
 const lastChecked = () => {
-  if (!data.status?.watching) return 'Paused'
-  if (!data.checked) return 'Starting'
+  if (!data.status?.watching && !stopped()) return 'Paused'
+  if (!data.checked) return data.status.watching ? 'Starting' : 'Not yet'
   const seconds = Math.max(0, Math.round((Date.now() - data.checked) / 1000))
   if (seconds < 3) return 'Just now'
   if (seconds < 90) return `${seconds} seconds ago`
@@ -175,10 +175,13 @@ const sorted = () => {
   const rank = (r) => ({ running: 0, waiting: 1 })[r.state] ?? 2
   return [...(data.reviews ?? [])].sort((a, b) => rank(a) - rank(b))
 }
-const shownReviews = () => {
+const isShown = (r) => {
   const search = ui.search.trim().toLowerCase()
-  return sorted().filter(TABS[ui.tab][1]).filter((r) => !search || `${r.subject} ${r.branch} ${r.short}`.toLowerCase().includes(search))
+  return TABS[ui.tab][1](r) && (!search || `${r.subject} ${r.branch} ${r.short}`.toLowerCase().includes(search))
 }
+const shownReviews = () => sorted().filter(isShown)
+/** What the arrows go through: the list, and the open review where it was when it is no longer in there. */
+const stepped = () => sorted().filter((r) => r.key === ui.open || isShown(r))
 
 const counted = (n) => n ? `<span>${n}</span>` : ''
 
@@ -197,7 +200,7 @@ function reviewsPage() {
       <div class="tabs" role="tablist">${Object.entries(TABS).map(([id, [name, test]]) => `<button class="tab ${ui.tab === id ? 'on' : ''}" role="tab" aria-selected="${ui.tab === id}" data-a="tab:${id}">${name}${counted((data.reviews ?? []).filter(test).length)}</button>`).join('')}</div>
       ${listNote(rows)}
       <div class="scroll" data-list>${data.reviews === null ? blank('Reading the reviews', '') : rows.length ? reviewRows(rows) : emptyList()}</div>
-    </div>${chosen ? reviewPane(chosen, rows) : ''}</div>`
+    </div>${chosen ? reviewPane(chosen, stepped()) : ''}</div>`
 }
 
 function listNote(rows) {
@@ -225,7 +228,7 @@ const blank = (title, text, button = '') => `<div class="blank"><h2>${title}</h2
 const emptyList = () => {
   if (ui.search) return blank(`Nothing matches “${esc(ui.search)}”`, '', '<button class="btn" data-a="clearSearch">Clear the search</button>')
   if (ui.tab === 'check') return blank('Nothing left to check', '')
-  if (ui.tab === 'now') return blank('Nothing is being reviewed', data.status?.watching ? 'The next commit starts by itself.' : 'Reviews are paused.')
+  if (ui.tab === 'now') return blank('Nothing is being reviewed', stopped() ? esc(data.status.problem.title) : data.status?.watching ? 'The next commit starts by itself.' : 'Reviews are paused.')
   if (ui.tab === 'missed') return blank('Every commit has been reviewed', '')
   return blank('No commits yet', 'New ones appear here as soon as they are made.')
 }
@@ -266,11 +269,7 @@ function reviewPane(review, rows) {
 }
 
 /** Reports name a category; it is shown as the agent that has it. */
-const raisedBy = (finding) => [...new Set(finding.agents.map((category) => {
-  if (data.agents.list.some((a) => a.id === category)) return category
-  const title = data.agents.titles[category]
-  return Object.keys(data.agents.titles).find((id) => data.agents.titles[id] === title && id !== category && data.agents.list.some((a) => a.id === id)) ?? category
-}))]
+const raisedBy = (finding) => [...new Set(finding.agents.map((category) => data.agents.owners[category] ?? category))]
 
 function reviewBody(review, all, findings) {
   const why = `<p class="why">${esc(review.reason)}</p>`
@@ -659,7 +658,7 @@ const ACTIONS = {
     if (review?.state === 'done' && details.get(key)?.version !== review.version) loadFindings(review)
     if (!key && was) requestAnimationFrame(() => root.querySelector(`.row[data-key="${CSS.escape(was)}"]`)?.focus({ focusVisible: false }))
   },
-  step: (index) => { const next = shownReviews()[index]; if (next) { ACTIONS.open(next.key); draw(); root.querySelector('.row.on')?.scrollIntoView({ block: 'nearest' }) } },
+  step: (index) => { const next = stepped()[index]; if (next) { ACTIONS.open(next.key); draw(); root.querySelector('.row.on')?.scrollIntoView({ block: 'nearest' }) } },
   agent: (id) => { ui.agent = ui.agent === id ? null : id },
   x: (id) => { ui.expanded.has(id) ? ui.expanded.delete(id) : ui.expanded.add(id) },
   clearSearch: () => { ui.search = ''; const box = document.getElementById('search'); if (box) { box.value = ''; box.focus() } },
@@ -751,7 +750,7 @@ const ACTIONS = {
     if (action === 'signIn') return ACTIONS.signIn(what)
     if (action === 'install') return ACTIONS.terminal(`install:${what}`)
     if (action === 'chooseProject') return ACTIONS.chooseProject()
-    if (action === 'showFailed') { if (ui.over) uncover(); ui.page = 'reviews'; ui.open = null; ui.tab = 'missed'; return undefined }
+    if (action === 'showFailed') { if (ui.over) uncover(); ui.search = ''; ui.page = 'reviews'; ui.open = null; ui.tab = 'missed'; return undefined }
     const answer = await during('fix', { do: action, value: what })
     if (action === 'replaceProvider') say(`${providerName(what.split(':')[1])} is reviewing now`)
     if (action === 'newSettings') say(`The old settings are in ${answer}`)
