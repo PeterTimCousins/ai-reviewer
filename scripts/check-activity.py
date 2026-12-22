@@ -141,6 +141,23 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-activity-") as temporary:
     write_state(reviewed=[(shas[0], 500)], failed=[(shas[1], 30, answer)])
     [error] = activity(expected_exit=10)["errors"]
     assert error["kind"] == "review-failed" and "tries it again" in error["advice"], error
+    # Neither is the name of a branch, a folder or an agent.
+    incomplete = "1 of 9 specialists did not finish ({0}), so the review is incomplete.\n{0}: {1}"
+    log = "log: /cache/{0}-abc123/agent-1-bug.log"
+    for expected, answer in (
+        ("review-failed", "codex exited with status 1\n" + log.format("lane-ebay-rate-limit")),
+        ("review-failed", "claude exited with status 1 without a result\n" + log.format("fix-quota-report") + "\nIt stumbled"),
+        ("review-failed", "unauthorized-access returned neither findings nor NO_ISSUES: I looked at it"),
+        ("review-failed", incomplete.format("quota", "quota returned nothing.")),
+        ("timeout", incomplete.format("rate-limits", "claude timed out after 1800 seconds")),
+        ("timeout", "git timed out after 30s: git -C /worktrees/overloaded status"),
+        # What the engine itself says after them still counts.
+        ("usage-limit", "codex exited with status 1\n" + log.format("main") + "\nERROR: You've hit your usage limit."),
+        ("sign-in", incomplete.format("bug", "Claude Code is not authenticated for sandboxed reviews.")),
+    ):
+        write_state(reviewed=[(shas[0], 500)], failed=[(shas[1], 1, answer)])
+        [error] = activity(expected_exit=20 if expected in ("usage-limit", "sign-in") else 10)["errors"]
+        assert error["kind"] == expected, (expected, error)
     write_log((60, "Watcher poll failed", license), (50, "Watching 1 worktree", license))
 
     # Clearing hides what was recorded so far and nothing after it.

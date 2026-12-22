@@ -364,7 +364,7 @@ final class WindowStateBuilder: @unchecked Sendable {
                 review.state = isComing ? .waiting : .missed
                 review.reason = input.isWatching || reviewDate(item.date).map { $0 < baseline } ?? false
                     ? "It was already there when AI Reviewer started watching this branch."
-                    : "Reviews are paused, so it has not been looked at."
+                    : "Reviews \(input.startProblem == nil ? "are paused" : "could not start"), so it has not been looked at."
             case .skipped:
                 review.state = .skipped
                 review.reason = plainSkip(item.detail)

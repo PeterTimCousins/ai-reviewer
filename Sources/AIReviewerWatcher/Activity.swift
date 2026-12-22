@@ -105,9 +105,25 @@ func engineErrorLines(_ log: String) -> [String] {
         .suffix(5)
 }
 
+/// An error without what a specialist wrote about the code, and without the names in it. A branch called
+/// `rate-limit` or an agent called "quota" says nothing about the engine.
+private func engineWords(_ message: String) -> String {
+    guard !message.contains(unusableAnswerNote) else {
+        return ""
+    }
+    let names = [
+        #"^\d+ of \d+ specialists did not finish \(.*\), so the review is incomplete\.\n[^:\n]+: "#,
+        #"(?m)^log: .*$"#,
+        #"(?m)^.* returned nothing\.$"#,
+        #"(?m)(?<=^git timed out after \d{1,9}s): .*$"#
+    ]
+    return names.reduce(message.components(separatedBy: transcriptNote)[0]) {
+        $0.replacingOccurrences(of: $1, with: "", options: .regularExpression)
+    }
+}
+
 func diagnoseReviewerError(_ message: String, sha: String?) -> ActivityDiagnosis {
-    // What a specialist wrote is about the code under review, not about the engine.
-    let text = message.components(separatedBy: unusableAnswerNote)[0].components(separatedBy: transcriptNote)[0].lowercased()
+    let text = engineWords(message).lowercased()
     func has(_ needles: String...) -> Bool {
         needles.contains { text.contains($0) }
     }

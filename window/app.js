@@ -357,7 +357,7 @@ function agentsPage() {
 }
 
 const toggle = (action, on, label) => `<button class="sw ${on ? 'on' : ''}" role="switch" aria-checked="${on}" aria-label="${esc(label)}" data-a="${esc(action)}"></button>`
-const segments = (options, chosen, action) => `<div class="seg">${options.map(([value, name]) => `<button class="${String(value) === String(chosen) ? 'on' : ''}" aria-pressed="${String(value) === String(chosen)}" data-a="${action}:${value}">${name}</button>`).join('')}</div>`
+const segments = (options, chosen, action) => `<div class="seg">${options.map(([value, name]) => `<button class="${String(value) === String(chosen) ? 'on' : ''}" aria-pressed="${String(value) === String(chosen)}" data-a="${action}:${esc(value)}">${esc(name)}</button>`).join('')}</div>`
 
 const STARTERS = {
   Tests: 'Check that new behaviour has a test that would fail without it. Report tests that pass whatever the code does, and changed rules that no test covers.',
