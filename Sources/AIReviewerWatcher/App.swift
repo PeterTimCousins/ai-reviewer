@@ -492,7 +492,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             }
             return nil
         case "chooseProject":
-            guard let folder = try chooseFolder(prompt: "Choose", inProject: false) else {
+            guard let folder = isTrial ? text("folder") : try chooseFolder(prompt: "Choose", inProject: false) else {
                 return nil
             }
             try await setProject(folder)
@@ -555,7 +555,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             .trimmingCharacters(in: .whitespacesAndNewlines), !root.isEmpty else {
             throw AIReviewerError.invalidConfig("That folder is not a Git project.")
         }
-        try await change { $0.repoPath = root }
+        try await change { try $0.moveToRepository(root) }
         if !isWatching {
             beginWatching()
         }

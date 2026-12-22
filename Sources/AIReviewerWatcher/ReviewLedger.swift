@@ -1,4 +1,5 @@
 import Darwin
+import CryptoKit
 import Foundation
 
 // The ledger (state.json) holds every review ever recorded, so reading it is not free. One decoded copy is
@@ -44,7 +45,7 @@ struct ReviewLedgerIndexes: Sendable {
     }
 }
 
-private struct FileStamp: Equatable {
+struct FileStamp: Equatable {
     var inode: UInt64
     var size: Int64
     var seconds: Int
@@ -393,6 +394,32 @@ func asksToSkipReview(_ message: String) -> Bool {
 func branchHolds(_ commit: String, repoPath: String) -> Bool? {
     let refs = try? runGit(repoPath: repoPath, arguments: ["for-each-ref", "--count=1", "--contains", commit, "--format=%(refname)"])
     return refs.map { !$0.isEmpty }
+}
+
+extension AppConfig {
+    /// Moves to another repository, with a ledger of its own: what was reviewed in one says nothing about the other.
+    /// The first repository keeps the usual ledger, and one that was chosen by hand stays.
+    mutating func moveToRepository(_ root: String) throws {
+        func repository(_ path: String) -> String {
+            gitDirURL(forWorktreePath: path).map { commonGitDirURL(for: $0).path } ?? standardizedWorktreePath(path)
+        }
+        let (before, after) = (repoPath.isEmpty ? nil : repository(repoPath), repository(root))
+        repoPath = root
+        let own = appSupportURL().appendingPathComponent("ledger-").path
+        guard before != after, statePath?.isEmpty ?? true || statePath?.hasPrefix(own) == true else {
+            return
+        }
+        var usual = self
+        usual.statePath = nil
+        var first = try loadState(config: usual).repository
+        if first == nil, let before {
+            try mutateState(config: usual) { $0.repository = before }
+            first = before
+        }
+        let id = SHA256.hash(data: Data(after.utf8)).prefix(6).map { String(format: "%02x", $0) }.joined()
+        statePath = first == nil || first == after ? nil : "\(own)\(id).json"
+        try setBaselineOnFirstRun(config: self, targets: configuredWorktreeTargets(config: self))
+    }
 }
 
 /// On the very first run every old commit has no result. Review the current one, not the whole history.

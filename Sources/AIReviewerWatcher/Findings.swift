@@ -88,6 +88,12 @@ func reportFindings(_ report: String) -> [ReviewFindingLine] {
     return mergingRepeatedFindings(raised).map { ReviewFindingLine($0.line) }
 }
 
+/// Whether a report has what it should: findings, or the verdict that there is nothing. An empty file, or one that lost
+/// its findings, says nothing about the commit.
+func isWholeReport(_ text: String) -> Bool {
+    text.components(separatedBy: .newlines).contains { $0.hasPrefix("[") || $0.hasPrefix("VERDICT: PASS") }
+}
+
 /// Reports already read, by path, until the file is changed or gone.
 final class ReportCache: @unchecked Sendable {
     static let shared = ReportCache()
@@ -98,14 +104,16 @@ final class ReportCache: @unchecked Sendable {
         guard let path else {
             return nil
         }
-        let stamp = fileStamp(URL(fileURLWithPath: path))
+        guard let stamp = FileStamp(URL(fileURLWithPath: path, isDirectory: false))?.text else {
+            return nil
+        }
         lock.lock()
         let known = reports[path]
         lock.unlock()
         if let known, known.stamp == stamp {
             return known.findings
         }
-        guard let text = readTextFileIfPresent(path: path) else {
+        guard let text = readTextFileIfPresent(path: path), isWholeReport(text) else {
             return nil
         }
         let findings = reportFindings(text)

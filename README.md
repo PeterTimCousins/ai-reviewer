@@ -614,7 +614,8 @@ worktree and reviews, oldest first, the ones that have no result yet. That
 includes commits made while the reviewer was not running. Checking carries on
 while reviews run. Merge commits and commits whose message contains
 `[skip-review]` or `[no-review]` are recorded as skipped, as are commits over the
-diff limit and commits that no agent looks at. On the very first run only the current HEAD onwards is reviewed;
+diff limit and commits that no agent looks at. Asking for a review of one commit
+reviews it whatever its message says. On the very first run only the current HEAD onwards is reviewed;
 `reviewCurrentHeadOnStartup` starts with the whole `sweepDepth` instead.
 
 A commit has one result, whichever worktree it is found in. If its worktree is

@@ -1045,6 +1045,8 @@ struct ReviewState: Codable, Sendable {
     var ignoreCommitsBefore: String?
     /// Commits that were found and have no result yet.
     var owed: [String]?
+    /// Which repository this is about. Only written once there is more than one.
+    var repository: String?
 
     init(
         schemaVersion: Int,
@@ -1081,6 +1083,7 @@ struct ReviewState: Codable, Sendable {
         failed = try container.decodeIfPresent([String: ReviewFailureRecord].self, forKey: .failed) ?? [:]
         ignoreCommitsBefore = try container.decodeIfPresent(String.self, forKey: .ignoreCommitsBefore)
         owed = try container.decodeIfPresent([String].self, forKey: .owed)
+        repository = try container.decodeIfPresent(String.self, forKey: .repository)
     }
 
     static func empty() -> ReviewState {
@@ -1136,6 +1139,8 @@ struct ReviewHistoryItem: Sendable, Equatable {
     var requestID: UUID?
     var execution: [String: AgentExecution]?
     var reviewedAt: String?
+    /// Where its report may be, best first. Which of them is there can change while the window is open.
+    var reportPaths: [String] = []
 }
 
 struct ReviewHistoryLine {
@@ -1144,6 +1149,12 @@ struct ReviewHistoryLine {
     let worktreeBranch: String?
     let committed: Int
     let line: String
+
+    static let format = "%ct%x1f%H%x1f%h%x1f%cI%x1f%s"
+
+    var sha: String {
+        String(line.prefix { $0 != "\u{1f}" })
+    }
 }
 
 struct ManualReviewRequest: Sendable {
@@ -2837,7 +2848,7 @@ func reviewArtifactInfo(for item: ReviewHistoryItem) -> ReviewArtifactInfo {
     }
     var selectedArtifact: (text: String, path: String, source: String)?
     for candidate in candidates {
-        if let text = readTextFileIfPresent(path: candidate.path) {
+        if let text = readTextFileIfPresent(path: candidate.path), isWholeReport(text) {
             selectedArtifact = (text, candidate.path, candidate.source)
             break
         }
@@ -5662,27 +5673,65 @@ func logPathForReviewPath(_ path: String?) -> String? {
     return nil
 }
 
+func reportPaths(_ record: ReviewRecord) -> [String] {
+    let inBundle = record.bundlePath.isEmpty
+        ? nil : resolveBundleReviewURL(bundleURL: URL(fileURLWithPath: record.bundlePath, isDirectory: true))?.path
+    let paths = [record.copiedReportPath, record.localReviewPath, inBundle ?? ""]
+    return paths.enumerated().filter { !$1.isEmpty && paths.firstIndex(of: $1) == $0 }.map(\.element)
+}
+
 func preferredReviewPath(_ record: ReviewRecord) -> String? {
-    if FileManager.default.fileExists(atPath: record.copiedReportPath) {
-        return record.copiedReportPath
+    reportPaths(record).first { FileManager.default.fileExists(atPath: $0) } ?? record.copiedReportPath
+}
+
+/// The commits in the window: the newest ones, and further back or on a branch that no worktree is on any more, those
+/// that are still to be reviewed or were reviewed since the oldest of the newest.
+func listedHistoryLines(
+    _ lines: [ReviewHistoryLine], config: AppConfig, state: ReviewState, active: Set<String>
+) -> [ReviewHistoryLine] {
+    var newest = Set<String>()
+    var oldest = Date.distantPast
+    for line in lines where newest.count < config.reviewSweepDepth && newest.insert(line.sha).inserted {
+        oldest = Date(timeIntervalSince1970: TimeInterval(line.committed))
     }
-    if FileManager.default.fileExists(atPath: record.localReviewPath) {
-        return record.localReviewPath
+    let since = ISO8601DateFormatter().string(from: oldest)
+    let inUse = config.enginesInUse()
+    var wanted = active.union(state.owed ?? [])
+    for record in state.reviewed.values where record.reviewedAt > since {
+        wanted.insert(record.sha)
     }
-    if !record.bundlePath.isEmpty {
-        let bundleURL = URL(fileURLWithPath: record.bundlePath, isDirectory: true)
-        if let resolved = resolveBundleReviewURL(bundleURL: bundleURL) {
-            return resolved.path
+    for record in state.failed.values where record.failedAt > since
+        || retryDecision(record, retryAfterSeconds: config.failedReviewRetrySeconds, inUse: inUse) != .never {
+        wanted.insert(record.sha)
+    }
+    wanted.subtract(newest)
+    var listed = lines.filter { newest.contains($0.sha) || wanted.contains($0.sha) }
+    wanted.subtract(listed.map(\.sha))
+    guard !wanted.isEmpty, let output = try? runGit(
+        repoPath: repoURL(config: config).path,
+        arguments: ["log", "--branches", "--source", "--max-count=2000", "--format=%S%x1f\(ReviewHistoryLine.format)"]
+    ) else {
+        return listed
+    }
+    for line in output.split(separator: "\n") {
+        let parts = line.split(separator: "\u{1f}", maxSplits: 2, omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 3, let committed = Int(parts[1]), wanted.contains(String(parts[2].prefix { $0 != "\u{1f}" })) else {
+            continue
         }
+        let branch = parts[0].hasPrefix("refs/heads/") ? String(parts[0].dropFirst("refs/heads/".count)) : parts[0]
+        listed.append(ReviewHistoryLine(
+            worktreeID: reportWorktreeID(config: config), worktreePath: standardizedWorktreePath(repoURL(config: config).path),
+            worktreeBranch: branch, committed: committed, line: parts[2]
+        ))
     }
-    return record.copiedReportPath
+    return listed.sorted { $0.committed > $1.committed }
 }
 
 func reviewHistoryLines(config: AppConfig, targets: [WorktreeTarget]) throws -> [ReviewHistoryLine] {
     let arguments = [
         "log",
         "--max-count=\(config.reviewSweepDepth)",
-        "--format=%ct%x1f%H%x1f%h%x1f%cI%x1f%s"
+        "--format=\(ReviewHistoryLine.format)"
     ]
     var rows: [ReviewHistoryLine] = []
     let primaryPath = primaryWorktreePath(config: config)
@@ -5728,7 +5777,11 @@ func loadReviewHistory(
 ) throws -> [ReviewHistoryItem] {
     let state = try loadedState ?? loadState(config: config)
     let byCommit = try ledgerIndexes(config: config)
-    let historyLines = try reviewHistoryLines(config: config, targets: targets ?? configuredWorktreeTargets(config: config))
+    let historyLines = listedHistoryLines(
+        try reviewHistoryLines(config: config, targets: targets ?? configuredWorktreeTargets(config: config)),
+        config: config, state: state,
+        active: Set(runningCommits.union(queuedCommits).compactMap { $0.split(separator: ":").last.map(String.init) })
+    )
     let primaryPath = primaryWorktreePath(config: config)
     let historyCommits = historyLines.compactMap { line -> String? in
         line.line.split(separator: "\u{1f}", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init)
@@ -5804,7 +5857,8 @@ func loadReviewHistory(
                     bundlePath: reviewed.bundlePath,
                     logPath: logPathForReviewPath(reviewed.localReviewPath),
                     execution: reviewed.execution,
-                    reviewedAt: reviewed.reviewedAt
+                    reviewedAt: reviewed.reviewedAt,
+                    reportPaths: reportPaths(reviewed)
                 )
             }
 
@@ -5876,11 +5930,9 @@ func loadReviewHistory(
         }
     }
 
-    let uniqueRows = rows.filter { row in
+    return rows.filter { row in
         preferredRowsByCommit[row.sha]?.ledgerKey == row.ledgerKey
     }
-
-    return Array(uniqueRows.prefix(config.reviewSweepDepth))
 }
 
 func reviewHistoryCacheSignature(

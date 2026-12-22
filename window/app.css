@@ -92,9 +92,9 @@ svg.i { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-widt
 .note { display: flex; gap: 12px; padding: 9px 16px; border-bottom: 1px solid var(--line); flex: none }
 .scroll { overflow: auto; flex: 1; min-height: 0; padding-bottom: 8px; display: flex; flex-direction: column }
 .scroll > * { flex: none }
-.one .scroll { scrollbar-gutter: stable }
+.one .scroll, .list .scroll { scrollbar-gutter: stable }
 .day { padding: 16px 16px 6px; position: sticky; top: 0; background: var(--card); z-index: 1 }
-.row { display: grid; grid-template-columns: 20px minmax(0, 1fr) 150px 200px 44px; align-items: center; gap: 14px; width: calc(100% - 12px); margin: 0 6px; padding: 0 10px; height: 46px; border-radius: 8px; scroll-margin-top: 48px }
+.row { display: grid; grid-template-columns: 20px minmax(0, 1fr) 150px 200px 44px; align-items: center; gap: 14px; margin: 0 max(0px, 6px - var(--bar, 0px)) 0 6px; padding: 0 10px; height: 46px; border-radius: 8px; scroll-margin-top: 48px }
 .row:hover { background: var(--soft) }
 .row.on { background: var(--pick) }
 .row:focus-visible { outline-offset: -2px }

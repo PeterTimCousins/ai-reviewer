@@ -251,9 +251,68 @@ check('search', !ui.open && all('.row').length === 1 && all('.row')[0].offsetPar
 const gone = data.reviews.find((r) => r.subject === 'Clean commit');
 check('in the list', result(gone) === 'Report missing' && !$(`[data-key="${gone.key}"] .good`), result(gone));
 await act('open:' + gone.key);
-await until(() => text('.one').includes('The report is no longer on this Mac') && button('Review again', '.one'), 'how to get it back');
+await until(() => text('.one').includes('The report cannot be shown') && button('Review again', '.one'), 'how to get it back');
 """)
-    (home / "aside.md").rename(report)
+    # Neither is one that is empty, or has the verdict and not the findings.
+    for damaged in ("", "VERDICT: FAIL\n"):
+        report.write_text(damaged)
+        run("damaged report", """
+const damaged = data.reviews.find((r) => r.subject === 'Clean commit');
+check('not clean', result(damaged) === 'Report missing', result(damaged));
+""")
+    # With a second copy, that one is shown until the first is back.
+    copy = home / "second.md"
+    copy.write_text(reports["Old commit"])
+    whole = (home / "state.json").read_text()
+    state["reviewed"][f"main:{shas['Clean commit']}"]["localReviewPath"] = str(copy)
+    (home / "state.json").write_text(json.dumps(state))
+
+    def put_back():
+        for _ in range(300):
+            if "first" in done.read_text():
+                break
+            time.sleep(0.05)
+        (home / "aside.md").replace(report)
+
+    returning = threading.Thread(target=put_back, daemon=True)
+    returning.start()
+    run("the other copy", """
+const clean = () => data.reviews.find((r) => r.subject === 'Clean commit');
+await act('open:' + clean().key);
+await until(() => text('.one').includes('An old problem'), 'the second copy');
+await bridge.postMessage({ do: 'done', ids: ['first'], done: true });
+for (let n = 0; n < 40 && text('.one').includes('An old problem'); n++) { await new Promise((r) => setTimeout(r, 50)); await bridge.postMessage({ do: 'done', ids: [], done: true }) }
+check('the first copy again', text('.one').includes('Nothing found') && result(clean()) === 'Nothing found', text('.one'));
+""")
+    returning.join(5)
+    (home / "state.json").write_text(whole)
+    done.write_text(json.dumps({"since": stamp(timedelta(minutes=2)), "done": []}))
+
+    # What is still to be reviewed is in the list when no worktree is on its branch any more, and so is what became of it.
+    git("checkout", "-q", "-b", "side")
+    sides = {}
+    for name in ("Waiting aside", "Reviewed aside", "Never watched"):
+        (repo / "file.txt").write_text(name)
+        git("commit", "-q", "-am", name, date=stamp(timedelta(minutes=5)))
+        sides[name] = git("rev-parse", "HEAD")
+    git("checkout", "-q", "main")
+    aside = json.loads(whole)
+    aside["owed"] = [sides["Waiting aside"]]
+    aside["reviewed"][f"main:{sides['Reviewed aside']}"] = dict(
+        reviewed("Newest commit"), sha=sides["Reviewed aside"], shortSha=sides["Reviewed aside"][:9])
+    (home / "state.json").write_text(json.dumps(aside))
+    run("on a branch without a worktree", """
+const found = Object.fromEntries(data.reviews.map((r) => [r.subject, r]));
+check('listed', found['Waiting aside'] && found['Reviewed aside']?.must === 1 && !found['Never watched'] && data.reviews.length === 8, data.reviews.map((r) => [r.subject, r.state]));
+check('its branch', found['Reviewed aside']?.branch === 'side', found['Reviewed aside']);
+await until(() => all('.row').length === 8, 'the rows');
+""")
+    small = json.loads(path.read_text())
+    path.write_text(json.dumps(dict(small, sweepDepth=2)))
+    run("further back than the newest", "check('kept', data.reviews.some((r) => r.state === 'failed') && data.reviews.some((r) => r.subject === 'Waiting aside'), data.reviews.map((r) => r.subject));")
+    path.write_text(before)
+    git("branch", "-D", "side")
+    (home / "state.json").write_text(whole)
 
     # Narrowed down to one agent, then reviewed again: what the others found is never hidden behind "Nothing found".
     run("an agent that finds nothing the next time", """
@@ -303,7 +362,7 @@ const step = async (n, test, what) => {
   check(what, test(), text('.one').slice(0, 300));
 };
 await step(1, () => text('.f h4') === 'Refunds are never paid.', 'replaced');
-await step(2, () => text('.one').includes('The report is no longer on this Mac') && result(data.reviews[0]) === 'Report missing', 'deleted');
+await step(2, () => text('.one').includes('The report cannot be shown') && result(data.reviews[0]) === 'Report missing', 'deleted');
 await step(3, () => text('.f h4') === 'Refunds are paid twice.', 'put back');
 """)
     changing.join(5)
@@ -629,6 +688,26 @@ check('its usual model', data.agents.list.find((a) => a.id === 'security').model
 check('the others', data.agents.standard.provider === 'claude', data.agents.standard);
 """)
     assert saved()["aiProvider"] == "claude" and saved()["instructionSet"]["agents"]["security"]["provider"] == "codex"
+
+    # Another project starts with a ledger of its own, and the first one is as it was on the way back.
+    path.write_text(before if isinstance(before, str) else json.dumps(before))
+    other = home / "other"
+    subprocess.run(["git", "clone", "-q", str(repo), str(other)], check=True, env=environment)
+    settings = saved()
+    settings["statePath"] = None
+    path.write_text(json.dumps(settings))
+    usual = support / "state.json"
+    usual.write_text((home / "state.json").read_text())
+    run("another project", f"""
+const last = data.status.lastReview, all5 = data.reviews.filter((r) => r.state === 'done').length;
+check('reviews', last && all5 === 4, [last, all5]);
+await bridge.postMessage({{ do: 'chooseProject', folder: '{other}' }});
+await until(() => data.settings.folder.endsWith('other') && !data.status.lastReview, 'the other one');
+check('nothing of the first', data.reviews.length === 6 && data.reviews.every((r) => !['done', 'failed', 'skipped'].includes(r.state)), data.reviews.map((r) => r.state));
+await bridge.postMessage({{ do: 'chooseProject', folder: '{repo}' }});
+await until(() => data.status.lastReview === last && data.reviews.filter((r) => r.state === 'done').length === all5, 'the first one again');
+""")
+    assert not saved().get("statePath") and json.loads(next(support.glob("ledger-*.json")).read_text())["ignoreCommitsBefore"]
 
     # A settings file that cannot be read is never written over.
     path.write_text('{"repoPath": 12}')

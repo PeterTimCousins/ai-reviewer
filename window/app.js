@@ -287,7 +287,7 @@ function reviewBody(review, all, findings) {
       ${review.error ? `<button class="link more" data-a="x:error" aria-expanded="${ui.expanded.has('error')}">${ui.expanded.has('error') ? 'Hide what was reported' : 'Show what was reported'}</button>${ui.expanded.has('error') ? `<pre>${esc(review.error)}</pre>` : ''}` : ''}</div>`
   }
   if (all === undefined) return ''
-  if (all === null) return blank('The report is no longer on this Mac', 'Reviewing the commit again makes a new one.', again('Review again'))
+  if (all === null) return blank('The report cannot be shown', 'It is missing or incomplete. Reviewing the commit again makes a new one.', again('Review again'))
   const shown = findings.filter((f) => !ui.agent || raisedBy(f).includes(ui.agent))
   const must = shown.filter(isMust), check = shown.filter((f) => isSerious(f) && !isMust(f)), minor = shown.filter((f) => !isSerious(f))
   const part = (title, list, body, tone) => list.length ? `<h3 class="sec">${tone ? `<i class="st ${tone}">${icon('circle-alert')}</i>` : ''}${title}<span>${list.length}</span></h3>${body}` : ''

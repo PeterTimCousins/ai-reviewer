@@ -167,6 +167,17 @@ func windowProviderKeys(_ provider: AIProvider) -> [ProviderSecret] {
 }
 
 /// An error as a sentence for someone who has never read this code.
+/// Why a commit was skipped, in words. The ledger has some reasons in short.
+func plainSkip(_ reason: String) -> String {
+    switch reason {
+    case "merge commit": return "It is a merge commit."
+    case "commit message bypass marker": return "Its commit message asks for no review."
+    case "empty reviewable diff": return "It changes no files that are reviewed."
+    case _ where reason.contains("above profile limit"): return "It changes more than the size limit for a review allows."
+    default: return reason
+    }
+}
+
 func plainProblem(_ kind: String, engine: AIProvider?, message: String) -> String {
     // Errors from before the engine was kept with them name it in the text.
     let engine = engine ?? AIProvider.allCases.first { message.localizedCaseInsensitiveContains($0.rawValue) }
@@ -283,7 +294,7 @@ final class WindowStateBuilder: @unchecked Sendable {
     }
 
     private func report(of item: ReviewHistoryItem) -> [ReviewFindingLine]? {
-        ReportCache.shared.findings(at: item.reviewPath) ?? ReportCache.shared.findings(at: item.localReviewPath)
+        item.reportPaths.lazy.compactMap { ReportCache.shared.findings(at: $0) }.first
     }
 
     private func reviews(
@@ -322,7 +333,7 @@ final class WindowStateBuilder: @unchecked Sendable {
                     : "Reviews are paused, so it has not been looked at."
             case .skipped:
                 review.state = .skipped
-                review.reason = item.detail
+                review.reason = plainSkip(item.detail)
             case .failed:
                 review.state = .failed
                 let problem = problems[item.sha]
@@ -362,7 +373,7 @@ final class WindowStateBuilder: @unchecked Sendable {
                     }
                 }
             }
-            let report = [item.reviewPath, item.localReviewPath].compactMap { $0 }.map { "\($0) \(fileStamp(URL(fileURLWithPath: $0)))" }
+            let report = item.reportPaths.map { "\($0) \(fileStamp(URL(fileURLWithPath: $0, isDirectory: false)))" }
             review.version = (report + [review.state.rawValue, "\(review.must + review.look + (review.settled ? 0 : 1_000))"]).joined(separator: "|")
             return review
         }
