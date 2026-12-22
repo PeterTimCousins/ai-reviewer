@@ -47,7 +47,11 @@ func resolvedCursorAPIKey(config: AppConfig) -> String? {
     if let configured = configuredSecret(.cursorAPIKey, config: config) {
         return configured
     }
+    return cursorKeyFromEnvironment()
+}
 
+/// Cursor uses it before the account, like a saved key, but only whoever started the app can take it away.
+func cursorKeyFromEnvironment() -> String? {
     let raw = ProcessInfo.processInfo.environment["CURSOR_API_KEY"]?.trimmingCharacters(in: .whitespacesAndNewlines)
     guard let key = raw, !key.isEmpty else {
         return nil

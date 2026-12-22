@@ -688,6 +688,13 @@ final class WindowStateBuilder: @unchecked Sendable {
                 ]
                 break
             }
+            if engine == .cursor, cursorKeyFromEnvironment() != nil {
+                problem.title = "Cursor did not accept CURSOR_API_KEY, so new commits are not being reviewed."
+                problem.detail = "It comes from the environment AI Reviewer was started in, and is used before your account. "
+                    + "Start AI Reviewer without it, or save another key."
+                actions = [WindowAction(label: "Save a key", action: "useKey", value: "cursor:\(ProviderSecret.cursorAPIKey.rawValue)"), change]
+                break
+            }
             problem.detail = "The commits that are waiting are reviewed as soon as you sign in."
             actions = [WindowAction(label: "Sign in", action: "signIn", value: engine.rawValue), change]
         case "engine-missing":

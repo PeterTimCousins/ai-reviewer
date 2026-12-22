@@ -285,9 +285,12 @@ func inspectProvider(_ provider: AIProvider, config: AppConfig) -> ProviderHealt
         health.signInSummary = health.signedIn ? "Signed in with your ChatGPT plan"
             : hasFile ? "Not signed in with a ChatGPT plan" : "Not signed in"
     case .cursor:
-        if resolvedCursorAPIKey(config: config) != nil {
+        if configuredSecret(.cursorAPIKey, config: config) != nil {
             health.signedIn = true
             health.signInSummary = "Connected with a key"
+        } else if cursorKeyFromEnvironment() != nil {
+            health.signedIn = true
+            health.signInSummary = "Using CURSOR_API_KEY from the environment"
         } else if cursorAuthMaterialExists(at: config.resolvedCursorHome) {
             health.signedIn = true
             health.signInSummary = "Signed in with your Cursor account"

@@ -482,6 +482,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case "useAccount":
             // The key was used before the account. True when the account can take over, and then what waited goes ahead.
             let provider = try provider()
+            guard provider != .cursor || cursorKeyFromEnvironment() == nil else {
+                throw AIReviewerError.commandFailed(
+                    "Cursor would use CURSOR_API_KEY from the environment instead. Start AI Reviewer without it first."
+                )
+            }
             try await Task.detached { () throws in
                 try windowProviderKeys(provider).forEach(deleteStoredSecret)
             }.value

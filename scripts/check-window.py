@@ -771,6 +771,30 @@ for (const [name, choices] of [['once', ['When certain folders change', 'Same as
 }
 """)
     path.write_text(kept)
+    # The same goes for the model that is ticked, also after a look at another.
+    run("the same model again", """
+const agent = () => data.agents.list.find((a) => a.id === 'tests');
+goTo('agents');
+for (const provider of ['claude', 'codex']) {
+  const models = data.providers.find((p) => p.id === provider).models.map((m) => m.id);
+  await bridge.postMessage({ do: 'setModel', agent: 'tests', choice: { provider, model: models[0] } });
+  await until(() => agent().ownModel && agent().model.model === models[0], 'a model of its own');
+  for (const others of [[], [models[1]]]) {
+    await act('edit:tests');
+    await click('[data-a="pop:draft"]');
+    for (const model of [...others, models[0]]) {
+      // The menu only lists them for a provider that is signed in.
+      await act(`model:${provider}:${model}`);
+      check('chosen', ui.draft.choice.model === model, ui.draft.choice);
+    }
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await act('close');
+    check(provider + ' is no change', !ui.over, [ui.draft?.choice, ui.draft?.before.choice]);
+    if (ui.over) await act('shut');
+  }
+}
+""")
+    path.write_text(kept)
     # Looking at the providers from a new agent's model comes back to what was typed.
     run("providers from an unsaved agent", """
 goTo('agents');
@@ -1003,6 +1027,20 @@ await click('Use your account instead', '.strip');
 await until(() => !data.status.problem, 'the problem to go');
 check('the account is used', !data.providers.find((p) => p.id === 'cursor').hasSavedKey && ui.toast?.text.startsWith('Cursor uses your account now'), ui.toast);
 """)
+    # A key from the environment is one that only whoever starts the app can take away.
+    environment["CURSOR_API_KEY"] = "throwaway-key"
+    run("a key from the environment", """
+await until(() => text('.strip').includes('Cursor did not accept CURSOR_API_KEY'), 'the problem');
+check('what helps', text('.strip').includes('Save a key') && !text('.strip').includes('Sign in') && !text('.strip').includes('account instead'), text('.strip'));
+await until(() => data.providers.find((p) => p.id === 'cursor').sentence === 'Using CURSOR_API_KEY from the environment', 'where it is from');
+await bridge.postMessage({ do: 'saveKey', provider: 'cursor', name: 'cursorAPIKey', value: 'throwaway-key' });
+await until(() => data.providers.find((p) => p.id === 'cursor').hasSavedKey, 'the key to be noticed');
+await act('useAccount:cursor');
+check('says why not', ui.toast?.text.startsWith('Cursor would use CURSOR_API_KEY'), ui.toast);
+await act('checkProviders');
+check('the saved key stays', data.providers.find((p) => p.id === 'cursor').hasSavedKey);
+""")
+    del environment["CURSOR_API_KEY"]
     (home / "state.json").write_text(ledger_text)
     agent.unlink()
     claude.unlink()

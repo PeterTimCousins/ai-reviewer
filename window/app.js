@@ -654,7 +654,9 @@ function uncover() {
   returnTo = null
 }
 
-const written = ({ title, instructions, everyCommit, folders, choice, text }) => JSON.stringify([title, instructions, everyCommit, folders, choice, text])
+/** A model as text, to compare. The parts of one from Swift are in another order than of one made here. */
+const modelText = (choice) => choice && [choice.provider, choice.model, choice.effort ?? null].join()
+const written = ({ title, instructions, everyCommit, folders, choice, text }) => JSON.stringify([title, instructions, everyCommit, folders, modelText(choice), text])
 function openEditor(name, draft) {
   ui.draft = { ...draft, before: draft }
   cover(name)
@@ -748,7 +750,7 @@ const ACTIONS = {
   },
   saveAgent: async () => {
     const d = ui.draft
-    await during('save', { do: 'saveAgent', id: d.id, title: d.title, instructions: d.instructions, changingWhen: runsDifferently(d), folders: d.everyCommit ? null : d.folders, changingModel: JSON.stringify(d.choice) !== JSON.stringify(d.before.choice), choice: d.choice })
+    await during('save', { do: 'saveAgent', id: d.id, title: d.title, instructions: d.instructions, changingWhen: runsDifferently(d), folders: d.everyCommit ? null : d.folders, changingModel: modelText(d.choice) !== modelText(d.before.choice), choice: d.choice })
     uncover()
     say(d.id ? 'Saved. The next review uses it.' : `${d.title.trim()} added. The next review uses it.`)
   },

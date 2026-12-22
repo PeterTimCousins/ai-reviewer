@@ -117,6 +117,18 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-secrets-") as temporary:
         )
         assert result.returncode == 1 and "holds a provider key" in result.stderr and "check-value" not in result.stderr, result
         assert config_path.read_bytes() == before and not (home / "Applications").exists()
+        # Nor may the one it replaces be kept with a key in it, or be replaced while it is the only place with that key.
+        clean = home / "clean.json"
+        clean.write_text(json.dumps(base))
+        config_path.write_text(json.dumps(plaintext))
+        files = sorted(path.name for path in support.iterdir())
+        result = subprocess.run(
+            [str(root / "scripts/install.sh"), "--no-build", "--config", str(clean)], capture_output=True, text=True, env=environment,
+        )
+        assert result.returncode == 1 and "still hold a provider key" in result.stderr and "check-value" not in result.stderr, result
+        assert json.loads(config_path.read_text()) == plaintext and sorted(path.name for path in support.iterdir()) == files
+        assert not (home / "Applications").exists()
+        config_path.write_bytes(before)
     finally:
         security("delete-keychain")
 

@@ -47,6 +47,11 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+holds_key() {
+  tr '\n' ' ' < "$1" \
+    | grep -E '"(cursorAPIKey|openRouterAPIKey|claudeOAuthToken|claudeAPIKey)"[[:space:]]*:[[:space:]]*"[^"]' > /dev/null
+}
+
 "$repo_root/scripts/preflight.sh" --install
 if [[ "$should_build" -eq 1 ]]; then
   AI_REVIEWER_BUILD_CONFIGURATION=release "$repo_root/scripts/build.sh"
@@ -61,10 +66,15 @@ if [[ -n "$config_source" ]]; then
     exit 1
   fi
   # Installing it would leave a copy of the key in a file.
-  if tr '\n' ' ' < "$config_source" \
-    | grep -E '"(cursorAPIKey|openRouterAPIKey|claudeOAuthToken|claudeAPIKey)"[[:space:]]*:[[:space:]]*"[^"]' > /dev/null; then
+  if holds_key "$config_source"; then
     echo "Not installed: $config_source holds a provider key as plain text." >&2
     echo "Take it out, install, then save it in the keychain with: ai-reviewer config set <name of the key>" >&2
+    exit 1
+  fi
+  # So would keeping the one that is there now, and replacing it without a copy would lose the key.
+  if [[ -f "$config_target" ]] && holds_key "$config_target"; then
+    echo "Not installed: the settings in use still hold a provider key as plain text." >&2
+    echo "Move it to the keychain first with: ai-reviewer config show" >&2
     exit 1
   fi
   "$source_app/Contents/MacOS/ai-reviewer-watcher" validate --config "$config_source"
