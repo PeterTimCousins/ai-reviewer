@@ -561,7 +561,15 @@ func claudeReasoningEffortOptions(model: String?) -> CodexReasoningEffortOptions
     guard let model = model?.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty else {
         return CodexReasoningEffortOptions(supported: [], defaultEffort: nil)
     }
-    return CodexReasoningEffortOptions(supported: claudeReasoningEfforts, defaultEffort: "high")
+    var supported = claudeReasoningEfforts
+    if let listed = claudeCatalogModels().first(where: { $0.id == model }) {
+        // A listed model without effort levels, such as Haiku 4.5, does not take an effort at all.
+        supported = (listed.runtime?.effortLevels ?? []).filter { claudeReasoningEfforts.contains($0) }
+    }
+    return CodexReasoningEffortOptions(
+        supported: supported,
+        defaultEffort: supported.contains("high") ? "high" : supported.first
+    )
 }
 
 func providerSupportsReasoningEffort(_ provider: AIProvider) -> Bool {
@@ -685,19 +693,20 @@ func availableModels(for provider: AIProvider, config: AppConfig) -> [String] {
     case .codex:
         return availableCodexModels(config: config)
     case .cursor:
-        return availableCursorModels()
+        return savedModels(for: .cursor) ?? fallbackCursorModels()
     case .openrouter:
         return availableOpenRouterModels()
     case .claude:
-        return availableClaudeModels()
+        let listed = claudeCatalogModels().map(\.id)
+        return listed.isEmpty ? fallbackClaudeModels() : listed
     case .antigravity:
-        return availableAntigravityModels()
+        return savedModels(for: .antigravity) ?? fallbackAntigravityModels()
     }
 }
 
 /// Cursor's first-party models with confirmed CLI IDs. Other `grok-*` and `composer-*` IDs (for example Fast
 /// variants) can still be typed in; `modelIsCompatible` accepts them for Cursor.
-func availableCursorModels() -> [String] {
+func fallbackCursorModels() -> [String] {
     [
         "composer-2.5",
         "grok-4.7",
@@ -705,18 +714,20 @@ func availableCursorModels() -> [String] {
     ]
 }
 
-func availableClaudeModels() -> [String] {
+func fallbackClaudeModels() -> [String] {
     [
-        "claude-opus-5-5",
-        "claude-sonnet-5-5",
+        "claude-opus-5-6",
+        "claude-fable-5-2",
+        "claude-sonnet-5-6",
         "claude-haiku-5-5",
-        "claude-fable-5-2"
+        "claude-opus-5-5",
+        "claude-sonnet-5-5"
     ]
 }
 
 /// Google's own Gemini models from `agy models` on a Google AI plan. Each ID includes its thinking level. Antigravity
 /// also routes to Claude models; those are left out here because Claude Code is its own engine.
-func availableAntigravityModels() -> [String] {
+func fallbackAntigravityModels() -> [String] {
     [
         "gemini-4-neon-xhigh",
         "gemini-4-neon-high",
@@ -1214,6 +1225,8 @@ struct ReviewRecord: Codable {
     var bundlePath: String
     var localReviewPath: String
     var copiedReportPath: String
+    var requestID: UUID?
+    var execution: [String: AgentExecution]?
 }
 
 struct ReviewFailureRecord: Codable {
@@ -1226,6 +1239,8 @@ struct ReviewFailureRecord: Codable {
     var error: String
     var bundlePath: String?
     var localReviewPath: String?
+    var requestID: UUID?
+    var execution: [String: AgentExecution]?
 }
 
 struct ReviewState: Codable {
@@ -1297,6 +1312,7 @@ struct ReviewSkipRecord: Codable {
     var worktreeBranch: String?
     var skippedAt: String
     var reason: String
+    var requestID: UUID?
 }
 
 enum ReviewHistoryStatus: String {
@@ -1323,6 +1339,8 @@ struct ReviewHistoryItem {
     let localReviewPath: String?
     let bundlePath: String?
     let logPath: String?
+    var requestID: UUID?
+    var execution: [String: AgentExecution]?
 }
 
 struct ReviewHistoryLine {
@@ -1337,6 +1355,8 @@ struct ManualReviewRequest {
     let shortSha: String
     let worktreePath: String
     let ledgerKey: String
+    var command: ReviewCommand?
+    var prepared: PreparedReview?
 }
 
 struct PendingReviewTask {
@@ -1464,11 +1484,13 @@ func usage() -> String {
       ai-reviewer-watcher reviews --config <path> list [status] --json --details --limit <count <= 100>
       ai-reviewer-watcher reviews --config <path> show [<commit>] [--json]
       ai-reviewer-watcher reviews --config <path> wait [<commit>...] [--timeout <seconds>] [--json]
-      ai-reviewer-watcher reviews --config <path> rerun <commit> [--wait] [--timeout <seconds>] [--json]
+      ai-reviewer-watcher reviews --config <path> run|rerun <commit> [--wait] [--timeout <seconds>] [--json]
+        [--provider <provider>] [--model <model>] [--effort <effort>]
+        [--agent-model <id>=<model>] [--agent-effort <id>=<effort>]
       ai-reviewer-watcher reviews --config <path> queue-pending
       ai-reviewer-watcher reviews --config <path> reconcile
-      ai-reviewer-watcher config --config <path> show [--show-secrets]
-      ai-reviewer-watcher config --config <path> get <dot.path> [--show-secrets]
+      ai-reviewer-watcher config --config <path> show
+      ai-reviewer-watcher config --config <path> get <dot.path>
       ai-reviewer-watcher config --config <path> set <dot.path> <json-or-string-value>
       ai-reviewer-watcher config --config <path> unset <dot.path>
       ai-reviewer-watcher config --config <path> restore-backup
@@ -1495,14 +1517,22 @@ func loadConfig(path: String) throws -> AppConfig {
         throw AIReviewerError.unreadableConfig(expanded)
     }
 
+    var config: AppConfig
     do {
-        return try JSONDecoder().decode(AppConfig.self, from: data)
+        config = try JSONDecoder().decode(AppConfig.self, from: data)
     } catch {
         throw AIReviewerError.invalidConfig(error.localizedDescription)
     }
+    migratePlaintextSecrets(in: &config, configURL: URL(fileURLWithPath: expanded))
+    return config
 }
 
+/// Keys never reach the app's config file: any that are set here go to the keychain instead.
 func saveConfig(_ config: AppConfig, to url: URL) throws {
+    var config = config
+    if isDefaultConfigURL(url) {
+        try config.moveSecretsToKeychain()
+    }
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
     let data = try encoder.encode(config)
@@ -1510,7 +1540,7 @@ func saveConfig(_ config: AppConfig, to url: URL) throws {
     try writePrivateFile(data, to: url)
 }
 
-/// The config can hold provider tokens and API keys, so it and its backups are readable only by the owner.
+/// The config describes private projects and prompts, so it and its backups are readable only by the owner.
 func writePrivateFile(_ data: Data, to url: URL) throws {
     try data.write(to: url, options: .atomic)
     try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
@@ -1518,16 +1548,8 @@ func writePrivateFile(_ data: Data, to url: URL) throws {
 
 /// Tightens config files written by older builds, which were created world-readable.
 func restrictConfigFilePermissions(configURL: URL) {
-    let directory = configURL.deletingLastPathComponent()
-    let prefix = configURL.lastPathComponent
-    guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else {
-        return
-    }
-    for name in names where name == prefix || name.hasPrefix(prefix + ".") {
-        try? FileManager.default.setAttributes(
-            [.posixPermissions: 0o600],
-            ofItemAtPath: directory.appendingPathComponent(name).path
-        )
+    for url in configFileFamily(configURL) {
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 }
 
@@ -2513,12 +2535,14 @@ func validateProviderRuntime(config: AppConfig) throws {
     case .cursor:
         _ = try resolveCursorAgentExecutable()
         guard resolvedCursorAPIKey(config: config) != nil || cursorAuthMaterialExists(at: config.resolvedCursorHome) else {
+            _ = try storedSecret(.cursorAPIKey)
             throw AIReviewerError.invalidConfig(
                 "Cursor is not authenticated. Run `agent login`, set CURSOR_API_KEY, or save a Cursor API key on the Providers page."
             )
         }
     case .openrouter:
         guard resolvedOpenRouterAPIKey(config: config) != nil else {
+            _ = try storedSecret(.openRouterAPIKey)
             throw AIReviewerError.invalidConfig(
                 "OpenRouter is not authenticated. Set OPENROUTER_API_KEY or save an API key on the Providers page."
             )
@@ -2526,6 +2550,7 @@ func validateProviderRuntime(config: AppConfig) throws {
     case .claude:
         _ = try resolveClaudeExecutable()
         guard resolvedClaudeCredential(config: config) != nil else {
+            _ = try storedSecret(.claudeOAuthToken)
             throw AIReviewerError.invalidConfig(claudeAuthMissingMessage)
         }
     case .antigravity:
@@ -2875,7 +2900,7 @@ func cliReviewHistory(config: AppConfig, activeCommitQueries: [String] = []) thr
     var activeCandidates = Set(recentItems.map(\.sha))
     for query in activeCommitQueries {
         activeCandidates.formUnion(ledgerShas.filter {
-            $0.lowercased() == query || $0.lowercased().hasPrefix(query)
+            $0.lowercased() == query || $0.lowercased().hasPrefix(query) || query.hasSuffix(":" + $0.lowercased())
         })
     }
     let activeLocks = activeCLIReviewLockDetails(config: config, commits: activeCandidates)
@@ -2923,7 +2948,9 @@ func cliReviewHistory(config: AppConfig, activeCommitQueries: [String] = []) thr
             reviewPath: runningDetail == nil ? reviewPath : nil,
             localReviewPath: runningDetail == nil ? localReviewPath : nil,
             bundlePath: runningDetail == nil ? bundlePath : nil,
-            logPath: runningDetail == nil ? logPath : nil
+            logPath: runningDetail == nil ? logPath : nil,
+            requestID: state.reviewed[ledgerKey]?.requestID ?? state.failed[ledgerKey]?.requestID ?? state.skipped?[ledgerKey]?.requestID,
+            execution: runningDetail == nil ? (state.reviewed[ledgerKey]?.execution ?? state.failed[ledgerKey]?.execution) : nil
         )
     }
 
@@ -3096,6 +3123,7 @@ func reviewItemJSONObject(config: AppConfig, item: ReviewHistoryItem) -> [String
         "subject": metadata.subject,
         "status": item.status.rawValue.lowercased(),
         "detail": item.detail,
+        "execution": item.execution?.mapValues(\.json) as Any? ?? NSNull(),
         "failure": reviewFailureJSONObject(item: item),
         "detailsIncluded": true,
         "artifactReady": item.status == .completed && artifact.text != nil,
@@ -3163,9 +3191,11 @@ struct ReviewCLIQueryOptions {
     let offset: Int
     let wait: Bool
     let timeout: Int?
+    let overrides: ReviewOverrides
 }
 
 func parseReviewCLIQueryOptions(_ arguments: [String]) throws -> ReviewCLIQueryOptions {
+    var overrides = ReviewOverrides()
     var positional: [String] = []
     var jsonOutput = false
     var details = false
@@ -3177,6 +3207,12 @@ func parseReviewCLIQueryOptions(_ arguments: [String]) throws -> ReviewCLIQueryO
     while index < arguments.count {
         let argument = arguments[index]
         switch argument {
+        case "--provider", "--model", "--effort", "--agent-model", "--agent-effort":
+            index += 1
+            guard arguments.indices.contains(index), !arguments[index].isEmpty, !arguments[index].hasPrefix("--") else {
+                throw AIReviewerError.invalidReviewOption("\(argument) needs a value")
+            }
+            try overrides.add(argument, arguments[index])
         case "--json":
             jsonOutput = true
         case "--details":
@@ -3215,6 +3251,9 @@ func parseReviewCLIQueryOptions(_ arguments: [String]) throws -> ReviewCLIQueryO
         }
         index += 1
     }
+    if overrides != ReviewOverrides(), positional.first != "run", positional.first != "rerun" {
+        throw AIReviewerError.invalidReviewOption("Review overrides require run or rerun")
+    }
     return ReviewCLIQueryOptions(
         positional: positional,
         jsonOutput: jsonOutput,
@@ -3222,7 +3261,8 @@ func parseReviewCLIQueryOptions(_ arguments: [String]) throws -> ReviewCLIQueryO
         limit: limit,
         offset: offset,
         wait: wait,
-        timeout: timeout
+        timeout: timeout,
+        overrides: overrides
     )
 }
 
@@ -3313,34 +3353,39 @@ func runReviewsCLI(config: AppConfig, arguments: [String]) throws {
         if result.outcome.exitCode != 0 {
             exit(result.outcome.exitCode)
         }
-    case "rerun":
+    case "run", "rerun":
         guard !options.details, options.limit == nil, options.offset == 0, positional.count == 2 else {
             throw AIReviewerError.missingArgument(usage())
         }
         guard options.wait || (!jsonOutput && options.timeout == nil) else {
-            throw AIReviewerError.invalidReviewOption("--json and --timeout need --wait on reviews rerun")
+            throw AIReviewerError.invalidReviewOption("--json and --timeout need --wait on reviews run or rerun")
         }
         let query = try resolveReviewQuery(positional[1])
-        // The app looks the commit up by sha, so a ledger key is reduced to its sha.
-        let commit = query.split(separator: ":").last.map(String.init) ?? query
-        guard options.wait else {
-            try postAppCommand(action: "reviews-rerun", value: commit)
-            print("Queued rerun request for \(positional[1])")
-            return
-        }
         guard let item = try findReviewItems(config: config, queries: [query]).first else {
             throw AIReviewerError.reviewNotFound(query)
         }
-        // The old result stays in the ledger until the rerun starts, so only a newer one counts.
-        let previous = reviewLedgerStamp(config: config, sha: item.sha)
-        try postAppCommand(action: "reviews-rerun", value: item.sha)
-        let result = try waitForReviews(
-            config: config,
-            queries: [item.sha],
-            timeout: TimeInterval(options.timeout ?? defaultReviewWaitTimeout),
-            staleStamps: item.status == .running ? [:] : [item.sha: previous ?? ""],
-            progress: !jsonOutput
-        )
+        guard item.status != .running, item.status != .queued else {
+            throw AIReviewerError.reviewAlreadyRunning(item.sha)
+        }
+        _ = try options.overrides.prepare(configForWorktree(config, path: item.worktreePath))
+        let command = ReviewCommand(id: UUID(), ledgerKey: item.ledgerKey, overrides: options.overrides)
+        // Leave this scope before exit() so failures and timeouts also remove the receipt.
+        let result: ReviewWaitResult
+        do {
+            defer { try? FileManager.default.removeItem(at: command.receipt) }
+            try command.submit()
+            guard options.wait else {
+                print("Queued review request for \(item.ledgerKey)")
+                return
+            }
+            result = try waitForReviews(
+                config: config,
+                queries: [item.ledgerKey],
+                timeout: TimeInterval(options.timeout ?? defaultReviewWaitTimeout),
+                command: command,
+                progress: !jsonOutput
+            )
+        }
         print(jsonOutput ? try jsonText(reviewWaitJSONObject(result, config: config)) : reviewWaitText(result, config: config))
         if result.outcome.exitCode != 0 {
             exit(result.outcome.exitCode)
@@ -3363,19 +3408,38 @@ func runReviewsCLI(config: AppConfig, arguments: [String]) throws {
 }
 
 func runConfigCLI(configPath: String, arguments: [String]) throws {
+    guard !arguments.contains("--show-secrets") else {
+        throw AIReviewerError.invalidConfig("Provider keys are kept in the macOS keychain and are never printed.")
+    }
     var object = try configJSONObject(at: configPath)
-    let showSecrets = arguments.contains("--show-secrets")
+    let secret = arguments.count > 1 ? ProviderSecret(rawValue: arguments[1]) : nil
+    if arguments.first == "show" || arguments.first == "get" {
+        for secret in ProviderSecret.allCases where (try? storedSecret(secret)) ?? nil != nil {
+            object[secret.rawValue] = "(configured)"
+        }
+    }
     switch arguments.first {
     case "show":
-        print(try jsonText(showSecrets ? object : redactedConfigObject(object)))
+        print(try jsonText(redactedConfigObject(object)))
     case "get":
         guard arguments.count >= 2 else {
             throw AIReviewerError.missingArgument(usage())
         }
         let value = try configValue(in: object, path: arguments[1])
-        let output = showSecrets ? value : redactedConfigValue(value, key: arguments[1].split(separator: ".").last.map(String.init))
-        print(try jsonText(output))
+        print(try jsonText(redactedConfigValue(value, key: arguments[1].split(separator: ".").last.map(String.init))))
     case "set":
+        if let secret {
+            guard arguments.count == 2 || arguments.dropFirst(2) == ["-"] else {
+                throw AIReviewerError.invalidConfig(
+                    "Keys are not accepted as arguments, because the shell history would keep them. "
+                        + "Run `config set \(secret.rawValue)` and paste the key when asked, or pipe it in."
+                )
+            }
+            try storeSecret(readSecretFromStandardInput(named: secret.rawValue), as: secret)
+            try postAppCommand(action: "reload-config", launchIfNeeded: false)
+            print("Saved \(secret.rawValue) in the macOS keychain")
+            return
+        }
         guard arguments.count == 3 else {
             throw AIReviewerError.missingArgument(usage())
         }
@@ -3385,6 +3449,14 @@ func runConfigCLI(configPath: String, arguments: [String]) throws {
     case "unset":
         guard arguments.count == 2 else {
             throw AIReviewerError.missingArgument(usage())
+        }
+        if let secret {
+            try deleteStoredSecret(secret)
+            guard object[secret.rawValue] != nil else {
+                try postAppCommand(action: "reload-config", launchIfNeeded: false)
+                print("Removed \(secret.rawValue) from the macOS keychain")
+                return
+            }
         }
         try settingConfigValue(nil, path: arguments[1], in: &object)
         _ = try saveConfigJSONObject(object, to: configPath)
@@ -3396,7 +3468,9 @@ func runConfigCLI(configPath: String, arguments: [String]) throws {
         let configURL = URL(fileURLWithPath: expandedPath(configPath))
         let backupURL = configURL.appendingPathExtension("cli-backup")
         let backupData = try Data(contentsOf: backupURL)
-        let restored = try JSONDecoder().decode(AppConfig.self, from: backupData)
+        var restored = try JSONDecoder().decode(AppConfig.self, from: backupData)
+        // An old backup must not bring back an old key.
+        restored.removeSecrets()
         try validateCLIConfigMutation(restored)
         if let currentData = try? Data(contentsOf: configURL) {
             try writePrivateFile(currentData, to: configURL.appendingPathExtension("cli-restore-point"))
@@ -3469,7 +3543,7 @@ func runModelsCLI(configPath: String, config: AppConfig, arguments: [String]) th
     switch arguments.first {
     case "list":
         let provider = try cliProvider(arguments.count > 1 ? arguments[1] : nil) ?? config.resolvedAIProvider
-        for model in availableModels(for: provider, config: config) {
+        for model in currentModels(for: provider, config: config) {
             if providerSupportsReasoningEffort(provider) {
                 let options = reasoningEffortOptions(provider: provider, config: config, model: model)
                 let efforts = options.supported.isEmpty ? "none" : options.supported.joined(separator: ",")
@@ -3486,7 +3560,7 @@ func runModelsCLI(configPath: String, config: AppConfig, arguments: [String]) th
         let provider = try cliProvider(cliOption("--provider", arguments: arguments)) ?? config.resolvedAIProvider
         let requestedEffort = cliOption("--effort", arguments: arguments)
         let agentID = cliOption("--agent", arguments: arguments)
-        let knownModels = availableModels(for: provider, config: config)
+        let knownModels = currentModels(for: provider, config: config, naming: [model])
         guard knownModels.contains(model) else {
             throw AIReviewerError.invalidConfig("Model '\(model)' is not available for \(provider.rawValue)")
         }
@@ -4345,8 +4419,7 @@ func cursorAuthMaterialExists(at path: String) -> Bool {
 }
 
 func resolvedCursorAPIKey(config: AppConfig) -> String? {
-    if let configured = config.cursorAPIKey?.trimmingCharacters(in: .whitespacesAndNewlines),
-       !configured.isEmpty {
+    if let configured = configuredSecret(.cursorAPIKey, config: config) {
         return configured
     }
 
@@ -4358,8 +4431,7 @@ func resolvedCursorAPIKey(config: AppConfig) -> String? {
 }
 
 func resolvedOpenRouterAPIKey(config: AppConfig) -> String? {
-    if let configured = config.openRouterAPIKey?.trimmingCharacters(in: .whitespacesAndNewlines),
-       !configured.isEmpty {
+    if let configured = configuredSecret(.openRouterAPIKey, config: config) {
         return configured
     }
 
@@ -4782,6 +4854,7 @@ func runCursorExecution(
     environment["LOGNAME"] = NSUserName()
     environment["SHELL"] = environment["SHELL"] ?? "/bin/bash"
     if let cursorAPIKey {
+        // Only through the environment: command-line arguments show up in `ps`.
         environment["CURSOR_API_KEY"] = cursorAPIKey
     }
 
@@ -4796,10 +4869,6 @@ func runCursorExecution(
 
     if let model, !model.isEmpty {
         arguments += ["--model", model]
-    }
-
-    if let cursorAPIKey {
-        arguments += ["--api-key", cursorAPIKey]
     }
 
     arguments += [prompt]
@@ -4881,14 +4950,14 @@ Reviews run with an isolated home directory, so the Keychain login from `claude`
 /// reviews bill the Claude plan by default. ANTHROPIC_API_KEY is deliberately not read from the environment: in
 /// print mode it would silently take priority and bill the API, so an API key must be saved explicitly.
 func resolvedClaudeCredential(config: AppConfig) -> ClaudeCredential? {
-    if let token = config.claudeOAuthToken?.trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty {
+    if let token = configuredSecret(.claudeOAuthToken, config: config) {
         return .oauthToken(token)
     }
     if let token = ProcessInfo.processInfo.environment["CLAUDE_CODE_OAUTH_TOKEN"]?
         .trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty {
         return .oauthToken(token)
     }
-    if let key = config.claudeAPIKey?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
+    if let key = configuredSecret(.claudeAPIKey, config: config) {
         return .apiKey(key)
     }
     return nil
@@ -5725,7 +5794,11 @@ func snapshotPromptText(bundleURL: URL, byteLimit: Int) -> String {
     return sections.isEmpty ? "(none)" : sections.joined(separator: "\n\n")
 }
 
-func runReviewProfile(config: AppConfig, bundleURL: URL, profile: ReviewProfile) throws -> URL {
+func runReviewProfile(
+    config: AppConfig, bundleURL: URL, profile: ReviewProfile,
+    settings: [String: AgentExecution],
+    record: ([String: AgentExecution]) -> Void = { _ in }
+) throws -> URL {
     let outputURL = bundleReviewURL(bundleURL: bundleURL)
     let runRoot = aiRunsURL(config: config)
     let runID = "\(bundleURL.lastPathComponent)-profile-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString)"
@@ -5739,12 +5812,16 @@ func runReviewProfile(config: AppConfig, bundleURL: URL, profile: ReviewProfile)
     let agents = runnableAgents(profile: profile, changedFiles: changedFiles, diffText: diffText)
 
     if changedFiles.isEmpty {
+        record([:])
         let manifest = try loadBundleManifest(bundleURL: bundleURL)
         try writeData(Data(profileReviewText(manifest: manifest, profile: profile, agents: [], findings: []).utf8), to: outputURL)
         return outputURL
     }
 
+    let ids = Set(agents.map(\.id))
+    record(settings.filter { ids.contains($0.key) })
     let outputs = try runProfileAgents(
+        settings: settings,
         config: config,
         bundleURL: bundleURL,
         profile: profile,
@@ -5772,6 +5849,7 @@ func safeFilenameComponent(_ value: String, fallback: String) -> String {
 }
 
 func runProfileAgents(
+    settings: [String: AgentExecution],
     config: AppConfig,
     bundleURL: URL,
     profile: ReviewProfile,
@@ -5810,13 +5888,11 @@ func runProfileAgents(
                     agent: agent,
                     snapshotByteLimit: config.promptSnapshotByteLimit
                 )
-                let model = resolvedReviewModel(config: config, profile: profile, agent: agent)
-                let reasoningEffort = resolvedReviewReasoningEffort(
-                    config: config,
-                    profile: profile,
-                    agent: agent,
-                    model: model
-                )
+                guard let selection = settings[agent.id] else {
+                    throw AIReviewerError.invalidConfig("Missing model settings for \(agent.id)")
+                }
+                let model = selection.model
+                let reasoningEffort = selection.effort
                 let homeURL = agentURL.appendingPathComponent("home")
                 let tmpURL = agentURL.appendingPathComponent("tmp")
                 let launchDelay = cursorLaunchStaggerDelay(index: index, config: config)
@@ -6047,7 +6123,7 @@ func reviewOnce(config: AppConfig) throws -> URL? {
     try reviewPendingCommitsForConfiguredWorktrees(config: config).last
 }
 
-func reviewCommit(config: AppConfig, commit: String) throws -> URL? {
+func reviewCommit(config: AppConfig, commit: String, manual: ManualReviewRequest? = nil) throws -> URL? {
     try validatePaths(config: config)
     defer {
         scheduleReviewCacheCleanup(config: config)
@@ -6065,9 +6141,16 @@ func reviewCommit(config: AppConfig, commit: String) throws -> URL? {
         throw AIReviewerError.reviewAlreadyRunning(shortCommit)
     }
 
+    // Keep the old record addressable during a rerun, even outside the recent Git history.
+    func replaceManualResult(_ state: inout ReviewState) {
+        if manual != nil {
+            removeReviewLedgerEntries(&state, config: config, commit: resolvedCommit)
+        }
+    }
     if try shouldSkipCommit(repoPath: repoPath, commit: resolvedCommit) {
         try mutateState(config: config) { state in
             recordSeenHead(&state, config: config, head: resolvedCommit)
+            replaceManualResult(&state)
             state.skipped = state.skipped ?? [:]
             state.skipped?[ledgerKey] = ReviewSkipRecord(
                 sha: resolvedCommit,
@@ -6076,7 +6159,7 @@ func reviewCommit(config: AppConfig, commit: String) throws -> URL? {
                 worktreePath: worktreePath,
                 worktreeBranch: worktreeBranch,
                 skippedAt: isoNow(),
-                reason: "commit message bypass marker"
+                reason: "commit message bypass marker", requestID: manual?.command?.id
             )
         }
         print("skippedReview: \(shortCommit)")
@@ -6086,7 +6169,7 @@ func reviewCommit(config: AppConfig, commit: String) throws -> URL? {
     var alreadyReviewed: ReviewRecord?
     try mutateState(config: config) { state in
         recordSeenHead(&state, config: config, head: resolvedCommit)
-        if let reviewed = reviewedRecord(in: state, config: config, commit: resolvedCommit) {
+        if manual == nil, let reviewed = reviewedRecord(in: state, config: config, commit: resolvedCommit) {
             alreadyReviewed = reviewed
             state.lastBundlePath = reviewed.bundlePath
             state.lastReviewPath = reviewed.localReviewPath
@@ -6101,22 +6184,27 @@ func reviewCommit(config: AppConfig, commit: String) throws -> URL? {
 
     var bundleURL: URL?
     var reviewURL: URL?
+    var execution: [String: AgentExecution]?
 
     do {
         return try ReviewExecutionCoordinator.shared.withSlot(limit: config.commitReviewConcurrency) {
-            let profile = try loadReviewProfile(config: config)
+            let prepared = try manual?.prepared ?? ReviewOverrides().prepare(config)
+            let profile = prepared.profile
             let materializedBundleURL = try materializeCommit(config: config, profile: profile, commit: resolvedCommit)
             bundleURL = materializedBundleURL
             try mutateState(config: config) { state in
                 state.lastBundlePath = materializedBundleURL.path
             }
 
-            let localReviewURL = try runReviewProfile(config: config, bundleURL: materializedBundleURL, profile: profile)
+            let localReviewURL = try runReviewProfile(
+                config: config, bundleURL: materializedBundleURL, profile: profile, settings: prepared.settings
+            ) { execution = $0 }
             reviewURL = localReviewURL
 
             let copiedReportURL = try copyReportBack(config: config, reviewURL: localReviewURL, shortCommit: shortCommit)
             try mutateState(config: config) { state in
                 state.lastReviewPath = localReviewURL.path
+                replaceManualResult(&state)
                 state.reviewed[ledgerKey] = ReviewRecord(
                     sha: resolvedCommit,
                     shortSha: shortCommit,
@@ -6126,7 +6214,8 @@ func reviewCommit(config: AppConfig, commit: String) throws -> URL? {
                     reviewedAt: isoNow(),
                     bundlePath: materializedBundleURL.path,
                     localReviewPath: localReviewURL.path,
-                    copiedReportPath: copiedReportURL.path
+                    copiedReportPath: copiedReportURL.path,
+                    requestID: manual?.command?.id, execution: execution
                 )
                 state.failed.removeValue(forKey: ledgerKey)
                 state.skipped?.removeValue(forKey: ledgerKey)
@@ -6137,6 +6226,7 @@ func reviewCommit(config: AppConfig, commit: String) throws -> URL? {
         }
     } catch AIReviewerError.permanentReviewSkip(let reason) {
         _ = try? mutateState(config: config) { state in
+            replaceManualResult(&state)
             state.skipped = state.skipped ?? [:]
             state.skipped?[ledgerKey] = ReviewSkipRecord(
                 sha: resolvedCommit,
@@ -6145,7 +6235,7 @@ func reviewCommit(config: AppConfig, commit: String) throws -> URL? {
                 worktreePath: worktreePath,
                 worktreeBranch: worktreeBranch,
                 skippedAt: isoNow(),
-                reason: reason
+                reason: reason, requestID: manual?.command?.id
             )
             state.failed.removeValue(forKey: ledgerKey)
         }
@@ -6153,6 +6243,7 @@ func reviewCommit(config: AppConfig, commit: String) throws -> URL? {
         return nil
     } catch {
         _ = try? mutateState(config: config) { state in
+            replaceManualResult(&state)
             state.failed[ledgerKey] = ReviewFailureRecord(
                 sha: resolvedCommit,
                 shortSha: shortCommit,
@@ -6162,7 +6253,8 @@ func reviewCommit(config: AppConfig, commit: String) throws -> URL? {
                 failedAt: isoNow(),
                 error: "\(error)",
                 bundlePath: bundleURL?.path,
-                localReviewPath: reviewURL?.path
+                localReviewPath: reviewURL?.path,
+                requestID: manual?.command?.id, execution: execution
             )
         }
         throw error
@@ -7109,15 +7201,6 @@ func reviewHistoryItem(_ candidate: ReviewHistoryItem, isPreferredOver existing:
     return candidate.ledgerKey < existing.ledgerKey
 }
 
-func rerunReviewCommit(config: AppConfig, commit: String) throws -> URL? {
-    let repoPath = repoURL(config: config).path
-    let resolvedCommit = try runGit(repoPath: repoPath, arguments: ["rev-parse", commit])
-    try mutateState(config: config) { state in
-        removeReviewLedgerEntries(&state, config: config, commit: resolvedCommit)
-    }
-    return try reviewCommit(config: config, commit: resolvedCommit)
-}
-
 func readTextFileIfPresent(path: String?) -> String? {
     guard let path, !path.isEmpty, FileManager.default.fileExists(atPath: path) else {
         return nil
@@ -7598,6 +7681,8 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private let claudeModelField = NSTextField()
     private let claudeOAuthTokenField = NSSecureTextField()
     private let claudeAPIKeyField = NSSecureTextField()
+    /// What the keychain held when the key fields were last filled in or saved.
+    private var loadedSecrets: [ProviderSecret: String] = [:]
     private let antigravityModelField = NSTextField()
     private let reviewProfileField = NSTextField()
     private let statePathField = NSTextField()
@@ -7647,6 +7732,7 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private var checkProvidersButton: NSButton?
     private var providerHealth: [AIProvider: ProviderHealth] = [:]
     private var providerHealthCheckedAt: Date?
+    private var modelListRefreshing = false
     private var providerLatestCheckedAt: Date?
     private var providerHealthChecking = false
     private var openLogsFolderButton: NSButton?
@@ -7934,6 +8020,11 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                 self.stopWatching()
             case "reviews-queue-pending":
                 self.queueFailedAndPendingReviews()
+            case "reviews-submit":
+                if let value, let command = try? JSONDecoder().decode(ReviewCommand.self, from: Data(value.utf8)),
+                   command.isPending {
+                    self.submitReview(command)
+                }
             case "reviews-rerun":
                 if let value {
                     self.queueReview(commit: value)
@@ -8401,6 +8492,7 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             sectionTitleLabel.stringValue = "Agents"
             summaryField.stringValue = "The engine, models and prompts behind each review"
             replaceContent(with: buildInstructionSetView())
+            refreshModelChoices()
         case .providers:
             sectionTitleLabel.stringValue = "Providers"
             updateProvidersSummary()
@@ -9135,7 +9227,9 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         for choice in fieldChoices {
             field.addItem(withObjectValue: choice)
         }
-        field.isEditable = false
+        // Typing stays possible, so a model that is missing from the list never blocks anyone.
+        field.isEditable = true
+        field.cell?.sendsActionOnEndEditing = true
         field.completes = false
         field.usesDataSource = false
         field.numberOfVisibleItems = max(1, min(10, max(4, normalizedChoices.count)))
@@ -9153,6 +9247,46 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             field.stringValue = first
         } else {
             field.stringValue = ""
+        }
+    }
+
+    /// Asks the selected engine for its current models in the background, then updates the open menus without touching
+    /// what is selected or being typed.
+    private func refreshModelChoices() {
+        let provider = configuredAIProvider
+        guard !snapshotMode, !modelListRefreshing, modelListNeedsRefresh(for: provider) else {
+            return
+        }
+        modelListRefreshing = true
+        var config = (try? loadConfig(path: configURL.path)) ?? buildInstructionSetContextConfig()
+        config.aiProvider = provider.rawValue
+        let refreshConfig = config
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            refreshModelList(for: provider, config: refreshConfig)
+            let models = availableModels(for: provider, config: refreshConfig)
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else {
+                        return
+                    }
+                    self.modelListRefreshing = false
+                    guard self.activeSection == .instructionSet else {
+                        return
+                    }
+                    guard self.configuredAIProvider == provider else {
+                        // The engine was switched while this ran; ask the new one.
+                        self.refreshModelChoices()
+                        return
+                    }
+                    for field in [self.instructionSetDefaultModelField] + Array(self.instructionSetAgentModelFields.values) {
+                        let selected = field.stringValue
+                        let extra = selected.isEmpty || models.contains(selected) ? [] : [selected]
+                        field.removeAllItems()
+                        field.addItems(withObjectValues: extra + models)
+                        field.stringValue = selected
+                    }
+                }
+            }
         }
     }
 
@@ -9764,7 +9898,6 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     private func modelControls(model: NSComboBox, effort: NSComboBox?) -> [NSView] {
-        model.isEditable = false
         model.translatesAutoresizingMaskIntoConstraints = false
         clearFixedWidth(model)
         let minimumWidth = model.widthAnchor.constraint(greaterThanOrEqualToConstant: 220)
@@ -9811,6 +9944,7 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         switch activeSection {
         case .instructionSet:
             replaceContent(with: buildInstructionSetView())
+            refreshModelChoices()
         default:
             replaceContent(with: buildSettingsView())
         }
@@ -10327,6 +10461,33 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
     }
 
+    private func submitReview(_ command: ReviewCommand) {
+        let reply: String
+        do {
+            let config = try activeReviewConfig()
+            guard let item = try findReviewItems(config: config, queries: [command.ledgerKey]).first,
+                  item.ledgerKey == command.ledgerKey else {
+                throw AIReviewerError.reviewNotFound(command.ledgerKey)
+            }
+            guard item.status != .running, item.status != .queued else {
+                throw AIReviewerError.reviewAlreadyRunning(item.sha)
+            }
+            let target = configForWorktree(config, path: item.worktreePath)
+            guard reviewLedgerKey(config: target, commit: item.sha) == item.ledgerKey else {
+                throw AIReviewerError.invalidConfig("Worktree changed for \(item.ledgerKey)")
+            }
+            try validatePaths(config: target)
+            _ = try runGit(repoPath: item.worktreePath, arguments: ["rev-parse", "--verify", "--end-of-options", "\(item.sha)^{commit}"])
+            let prepared = try command.overrides.prepare(target)
+            try enqueueReview(item, config: config, prepared: prepared, command: command)
+            reply = "accepted"
+        } catch {
+            reply = "\(error)"
+            statusField.stringValue = reply
+        }
+        try? writeData(Data(reply.utf8), to: command.receipt)
+    }
+
     private func queueReview(commit: String) {
         do {
             let config = try activeReviewConfig()
@@ -10350,7 +10511,9 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
     }
 
-    private func enqueueReview(_ item: ReviewHistoryItem, config: AppConfig) throws {
+    private func enqueueReview(
+        _ item: ReviewHistoryItem, config: AppConfig, prepared: PreparedReview? = nil, command: ReviewCommand? = nil
+    ) throws {
         if runningCommits.contains(item.ledgerKey) ||
             runningCommits.contains(item.sha) ||
             activeManualCommits.contains(item.ledgerKey) ||
@@ -10363,7 +10526,8 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             sha: item.sha,
             shortSha: item.shortSha,
             worktreePath: item.worktreePath,
-            ledgerKey: item.ledgerKey
+            ledgerKey: item.ledgerKey,
+            command: command, prepared: prepared
         ))
         updateStatusItemIcon()
         if activeSection == .reviews {
@@ -10394,7 +10558,7 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             let succeeded: Bool
             let short = request.shortSha
             do {
-                if let reportURL = try rerunReviewCommit(config: config, commit: request.sha) {
+                if let reportURL = try reviewCommit(config: request.prepared?.config ?? config, commit: request.sha, manual: request) {
                     result = "Review copied to \(reportURL.path)"
                 } else {
                     result = "Review did not produce a report for \(short)"
@@ -10403,6 +10567,11 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             } catch {
                 result = "\(error)"
                 succeeded = false
+                // A lock race or a vanished checkout can fail before the ledger is writable.
+                if let command = request.command, FileManager.default.fileExists(atPath: command.receipt.path),
+                   (try? loadState(config: config).failed[request.ledgerKey]?.requestID) != command.id {
+                    try? writeData(Data(result.utf8), to: command.receipt)
+                }
             }
 
             DispatchQueue.main.async { [weak self] in
@@ -10829,6 +10998,9 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         if FileManager.default.fileExists(atPath: configURL.path),
            let loaded = try? loadConfig(path: configURL.path) {
             loadedConfig = loaded
+            if !loaded.holdsSecrets {
+                removeSecretsFromConfigBackups(configURL: configURL)
+            }
             statusField.stringValue = "Settings loaded from \((configURL.path as NSString).abbreviatingWithTildeInPath)"
         } else {
             loadedConfig = defaultConfig()
@@ -10846,13 +11018,14 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         configuredAIProvider = config.resolvedAIProvider
         cursorHomeField.stringValue = config.resolvedCursorHome
         cursorModelField.stringValue = config.resolvedCursorModel
-        cursorAPIKeyField.stringValue = config.cursorAPIKey ?? ""
         openRouterModelField.stringValue = config.resolvedOpenRouterModel
-        openRouterAPIKeyField.stringValue = config.openRouterAPIKey ?? ""
         claudeModelField.stringValue = config.claudeModel ?? ""
-        claudeOAuthTokenField.stringValue = config.claudeOAuthToken ?? ""
-        claudeAPIKeyField.stringValue = config.claudeAPIKey ?? ""
         antigravityModelField.stringValue = config.antigravityModel ?? ""
+        for secret in ProviderSecret.allCases {
+            let saved = (try? storedSecret(secret)) ?? nil
+            loadedSecrets[secret] = saved
+            secretField(secret).stringValue = config[keyPath: secret.configField] ?? saved ?? ""
+        }
         reviewProfileField.stringValue = config.reviewProfilePath ?? ""
         statePathField.stringValue = config.statePath ?? ""
         pollIntervalField.stringValue = "\(config.pollIntervalSeconds)"
@@ -10891,6 +11064,38 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         window?.makeFirstResponder(nil)
     }
 
+    private func secretField(_ secret: ProviderSecret) -> NSSecureTextField {
+        switch secret {
+        case .cursorAPIKey: return cursorAPIKeyField
+        case .openRouterAPIKey: return openRouterAPIKeyField
+        case .claudeOAuthToken: return claudeOAuthTokenField
+        case .claudeAPIKey: return claudeAPIKeyField
+        }
+    }
+
+    private func typedSecret(_ secret: ProviderSecret) -> String? {
+        let value = secretField(secret).stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        return value.isEmpty ? nil : value
+    }
+
+    /// A key typed since the last save. Unchanged keys stay out of the config and are read from the keychain when
+    /// needed, so an open window cannot put back a key that was changed in Terminal.
+    private func editedSecret(_ secret: ProviderSecret) -> String? {
+        let value = typedSecret(secret)
+        return value == loadedSecrets[secret] ? nil : value
+    }
+
+    private func saveFields(_ config: AppConfig) throws {
+        for secret in ProviderSecret.allCases where typedSecret(secret) == nil && loadedSecrets[secret] != nil {
+            try deleteStoredSecret(secret)
+            loadedSecrets[secret] = nil
+        }
+        try saveConfig(config, to: configURL)
+        for secret in ProviderSecret.allCases {
+            loadedSecrets[secret] = typedSecret(secret)
+        }
+    }
+
     private func configFromFields() throws -> AppConfig {
         commitFieldEditing()
 
@@ -10927,12 +11132,12 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             aiProvider: provider.rawValue,
             cursorHome: cursorHomeField.stringValue.isEmpty ? nil : cursorHomeField.stringValue,
             cursorModel: cursorModelField.stringValue.isEmpty ? nil : cursorModelField.stringValue,
-            cursorAPIKey: cursorAPIKeyField.stringValue.isEmpty ? nil : cursorAPIKeyField.stringValue,
+            cursorAPIKey: editedSecret(.cursorAPIKey),
             openRouterModel: openRouterModelField.stringValue.isEmpty ? nil : openRouterModelField.stringValue,
-            openRouterAPIKey: openRouterAPIKeyField.stringValue.isEmpty ? nil : openRouterAPIKeyField.stringValue,
+            openRouterAPIKey: editedSecret(.openRouterAPIKey),
             claudeModel: claudeModelField.stringValue.isEmpty ? nil : claudeModelField.stringValue,
-            claudeOAuthToken: claudeOAuthTokenField.stringValue.isEmpty ? nil : claudeOAuthTokenField.stringValue,
-            claudeAPIKey: claudeAPIKeyField.stringValue.isEmpty ? nil : claudeAPIKeyField.stringValue,
+            claudeOAuthToken: editedSecret(.claudeOAuthToken),
+            claudeAPIKey: editedSecret(.claudeAPIKey),
             antigravityModel: antigravityModelField.stringValue.isEmpty ? nil : antigravityModelField.stringValue,
             reviewProfilePath: reviewProfileField.stringValue.isEmpty ? nil : reviewProfileField.stringValue,
             instructionSet: instructionSet,
@@ -10958,7 +11163,7 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         do {
             let config = try configFromFields()
-            try saveConfig(config, to: configURL)
+            try saveFields(config)
             applyActivationPolicy(config: config, windowVisible: window?.isVisible == true && window?.isMiniaturized == false)
             let loginItemStatus = syncLoginItem
                 ? try syncLoginItemSetting()
@@ -11052,9 +11257,9 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
     @objc private func reviewHeadFromSettings() {
         runConfiguredOperation("Reviewing HEAD") { config in
-            let profile = try loadReviewProfile(config: config)
-            let bundleURL = try materializeHead(config: config, profile: profile)
-            let reviewURL = try runReviewProfile(config: config, bundleURL: bundleURL, profile: profile)
+            let prepared = try ReviewOverrides().prepare(config)
+            let bundleURL = try materializeHead(config: config, profile: prepared.profile)
+            let reviewURL = try runReviewProfile(config: config, bundleURL: bundleURL, profile: prepared.profile, settings: prepared.settings)
             return "Review written to \(reviewURL.path)"
         }
     }
@@ -11077,7 +11282,7 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         do {
             if saveSettings {
                 let config = try configFromFields()
-                try saveConfig(config, to: configURL)
+                try saveFields(config)
             }
             let config = try activeReviewConfig()
             applyActivationPolicy(config: config, windowVisible: window?.isVisible == true && window?.isMiniaturized == false)
@@ -11214,7 +11419,7 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private func runConfiguredOperation(_ label: String, operation: @escaping @Sendable (AppConfig) throws -> String) {
         do {
             let config = try configFromFields()
-            try saveConfig(config, to: configURL)
+            try saveFields(config)
 
             statusField.stringValue = "\(label)..."
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -11386,9 +11591,9 @@ if CommandLine.arguments.count == 1 {
             let bundleURL = try resolveBundleURL(config: config, bundle: bundle)
             _ = try runCodex(config: config, bundleURL: bundleURL)
         case .reviewHead:
-            let profile = try loadReviewProfile(config: config)
-            let bundleURL = try materializeHead(config: config, profile: profile)
-            _ = try runReviewProfile(config: config, bundleURL: bundleURL, profile: profile)
+            let prepared = try ReviewOverrides().prepare(config)
+            let bundleURL = try materializeHead(config: config, profile: prepared.profile)
+            _ = try runReviewProfile(config: config, bundleURL: bundleURL, profile: prepared.profile, settings: prepared.settings)
         case .reviewOnce:
             _ = try reviewOnce(config: config)
         }

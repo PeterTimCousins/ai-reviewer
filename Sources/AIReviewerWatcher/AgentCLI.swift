@@ -56,17 +56,6 @@ func findReviewItems(config: AppConfig, queries: [String]) throws -> [ReviewHist
     }
 }
 
-/// When the ledger last recorded a result for this commit. A rerun replaces it.
-func reviewLedgerStamp(config: AppConfig, sha: String) -> String? {
-    guard let state = try? loadState(config: config) else {
-        return nil
-    }
-    let stamps = state.reviewed.values.filter { $0.sha == sha }.map(\.reviewedAt)
-        + state.failed.values.filter { $0.sha == sha }.map(\.failedAt)
-        + (state.skipped?.values.filter { $0.sha == sha }.map(\.skippedAt) ?? [])
-    return stamps.max()
-}
-
 private func reviewStateSignature(config: AppConfig) -> String {
     let attributes = try? FileManager.default.attributesOfItem(atPath: stateURL(config: config).path)
     let size = (attributes?[.size] as? NSNumber)?.uint64Value ?? 0
@@ -111,17 +100,16 @@ private func reviewIsOver(_ status: ReviewHistoryStatus) -> Bool {
 }
 
 /// Blocks until every commit has a review result, the reviewer turns out to be unable to give one, or time runs out.
-/// `staleStamps` names results that were there before a rerun was asked for and so do not count.
+/// A manual review must match its request, even if another run finished in the same second.
 func waitForReviews(
     config: AppConfig,
     queries: [String],
     timeout: TimeInterval,
-    staleStamps: [String: String] = [:],
+    command: ReviewCommand? = nil,
     progress: Bool = true
 ) throws -> ReviewWaitResult {
     let started = Date()
     let deadline = started.addingTimeInterval(timeout)
-    var stale = staleStamps
     var announced: [String: ReviewHistoryStatus] = [:]
     var found = false
     var watcherSeenStopped = false
@@ -148,20 +136,15 @@ func waitForReviews(
         }
         found = true
 
-        for item in items {
-            guard let before = stale[item.sha] else {
-                continue
-            }
-            if !reviewIsOver(item.status) || (reviewLedgerStamp(config: config, sha: item.sha) ?? "") != before {
-                stale[item.sha] = nil
-            }
+        let waiting = items.filter { !reviewIsOver($0.status) || (command != nil && $0.requestID != command?.id) }
+        if !waiting.isEmpty, let error = command?.rejection {
+            throw AIReviewerError.commandFailed(error)
         }
-        let waiting = items.filter { !reviewIsOver($0.status) || stale[$0.sha] != nil }
 
         if progress {
             for item in waiting where announced[item.sha] != item.status {
                 announced[item.sha] = item.status
-                let state = stale[item.sha] != nil ? "rerun requested" : item.status.rawValue.lowercased()
+                let state = command != nil && item.status != .running ? "review requested" : item.status.rawValue.lowercased()
                 fputs("waiting for \(item.shortSha) in \(item.worktreeID): \(state)\n", stderr)
             }
         }
@@ -185,7 +168,7 @@ func waitForReviews(
 
         // A commit nobody has started on only gets reviewed while something is watching.
         // A rerun is run by the app itself, so it does not need the watcher.
-        let needsWatcher = waiting.contains { $0.status != .running && stale[$0.sha] == nil }
+        let needsWatcher = command == nil && waiting.contains { $0.status != .running }
         if needsWatcher && !watching {
             // One more look, in case the app is only restarting.
             if watcherSeenStopped {
@@ -209,7 +192,7 @@ func waitForReviews(
         let nextLook = min(deadline, Date().addingTimeInterval(20))
         while Date() < nextLook {
             Thread.sleep(forTimeInterval: min(2, max(0.1, nextLook.timeIntervalSinceNow)))
-            if reviewStateSignature(config: config) != signature {
+            if reviewStateSignature(config: config) != signature || command?.rejection != nil {
                 break
             }
         }

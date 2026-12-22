@@ -1,5 +1,6 @@
 """Exercise model selection and effort validation without calling a provider."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -9,7 +10,10 @@ binary = str(Path(sys.argv[1]).resolve())
 root = Path(__file__).resolve().parent.parent
 
 with tempfile.TemporaryDirectory(prefix="ai-reviewer-models-") as temporary:
-    home = Path(temporary)
+    # A private home, so the lists saved by the CLIs on this Mac cannot change the result.
+    home = Path(temporary).resolve()
+    environment = dict(os.environ, CFFIXED_USER_HOME=str(home), HOME=str(home), AI_REVIEWER_DISABLE_APP_COMMANDS="1")
+    environment.pop("CURSOR_API_KEY", None)
     config = json.loads((root / "config/local.example.json").read_text())
     config["repoPath"] = str(root)
     config["codexHome"] = str(home)
@@ -19,7 +23,7 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-models-") as temporary:
     def run(*arguments, succeeds=True):
         result = subprocess.run(
             [binary, "models", "--config", str(config_path), *arguments],
-            capture_output=True, text=True,
+            capture_output=True, text=True, env=environment,
         )
         assert (result.returncode == 0) == succeeds, result.stdout + result.stderr
         return result.stdout + result.stderr
@@ -57,7 +61,8 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-models-") as temporary:
 
     # Claude models accept the Claude Code effort levels and reject unknown ones atomically.
     listing = run("list", "claude")
-    assert "claude-opus-5-5\tdefault=high\tefforts=low,medium,high,xhigh,max" in listing, listing
+    for model in ("claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-5"):
+        assert f"{model}\tdefault=high\tefforts=low,medium,high,xhigh,max" in listing, listing
     run("set", "claude-sonnet-5-5", "--provider", "claude", "--effort", "xhigh")
     selection = json.loads(config_path.read_text())["instructionSet"]["engineModels"]["claude"]
     assert selection["defaultModel"] == "claude-sonnet-5-5"
@@ -92,4 +97,55 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-models-") as temporary:
     run("set", "gemini-4-neon-high", "--provider", "codex", succeeds=False)
     assert config_path.read_bytes() == before
 
-print("Model selection checks passed (fallback, cache, effort validation, atomic rejection).")
+    # Claude Code's own catalogue replaces the built-in list: newest file, exact IDs, no disabled models.
+    catalog = home / ".claude/cache/model-catalog"
+    catalog.mkdir(parents=True)
+
+    def write_catalog(name, fetched_at, models):
+        (catalog / name).write_text(json.dumps({"fetchedAt": fetched_at, "catalog": {"config": {"models": models}}}))
+
+    levels = {"effort_levels": ["low", "medium", "high"], "default_effort": "medium"}
+    write_catalog("old-cc.json", 1, [{"id": "claude-old-1"}])
+    write_catalog("new-cc.json", 2, [
+        {"id": "claude-next-9", "runtime": levels}, {"id": "claude-plain-1"},
+        {"id": "claude-gone-1", "disabled": True}, {"id": "opus"},
+    ])
+    write_catalog("new-cc.badges.json", 3, [{"id": "claude-badge-1"}])
+    assert run("list", "claude").splitlines() == [
+        "claude-next-9\tdefault=high\tefforts=low,medium,high", "claude-plain-1\tdefault=none\tefforts=none",
+    ], run("list", "claude")
+    run("set", "claude-next-9", "--provider", "claude", "--effort", "low")
+    run("set", "claude-next-9", "--provider", "claude", "--effort", "max", succeeds=False)
+    run("set", "claude-gone-1", "--provider", "claude", succeeds=False)
+    (catalog / "old-cc.json").unlink()
+    (catalog / "new-cc.json").write_text('{"catalog": "changed format"}')
+    assert "claude-opus-5-6\t" in run("list", "claude"), "an unreadable catalogue must fall back"
+
+    # Cursor is asked for its list. It gets the key through the environment, never as an argument.
+    agent = home / ".local/bin/agent"
+    agent.parent.mkdir(parents=True)
+    calls = home / "calls"
+
+    def write_agent(body):
+        agent.write_text(f'#!/bin/sh\necho "$* key=$CURSOR_API_KEY" >> "{calls}"\n{body}\n')
+        agent.chmod(0o755)
+
+    write_agent("printf 'Available models\\n\\ncomposer-9 - Composer 9 (current)\\ngrok-9-fast - Grok\\ngpt-9 - GPT\\n'")
+    assert "composer-2.5" in run("list", "cursor").split() and not calls.exists(), "a signed-out engine was asked"
+    environment["CURSOR_API_KEY"] = "check-key"
+    assert run("list", "cursor").split() == ["composer-9", "grok-9-fast"]
+    assert run("list", "cursor").split() == ["composer-9", "grok-9-fast"]
+    run("set", "composer-9", "--provider", "cursor")
+    run("set", "gpt-9", "--provider", "cursor", succeeds=False)
+    assert calls.read_text() == "models key=check-key\n", calls.read_text()
+    lists = home / "Library/Application Support/com.ai-reviewer/model-lists.json"
+    assert lists.stat().st_mode & 0o777 == 0o600
+
+    # A name missing from the saved list is looked up again; a failed lookup keeps the saved list.
+    write_agent("echo 'composer-10 - Composer 10'")
+    run("set", "composer-10", "--provider", "cursor")
+    write_agent("exit 1")
+    run("set", "composer-11", "--provider", "cursor", succeeds=False)
+    assert run("list", "cursor").split() == ["composer-10"]
+
+print("Model selection checks passed (live lists, fallback, cache, effort validation, atomic rejection).")

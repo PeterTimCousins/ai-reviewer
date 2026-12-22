@@ -162,7 +162,13 @@ func versionIsOlder(_ installed: String, than latest: String) -> Bool {
 }
 
 /// Runs a short command and returns what it printed, or nil if it could not run or took too long.
-func captureCommandOutput(_ executable: String, _ arguments: [String], timeout: Int = 15) -> String? {
+/// `environment` is added to the current one.
+func captureCommandOutput(
+    _ executable: String,
+    _ arguments: [String],
+    environment: [String: String] = [:],
+    timeout: Int = 15
+) -> String? {
     let outputURL = FileManager.default.temporaryDirectory
         .appendingPathComponent("ai-reviewer-capture-\(UUID().uuidString).txt")
     FileManager.default.createFile(atPath: outputURL.path, contents: nil, attributes: [.posixPermissions: 0o600])
@@ -179,6 +185,7 @@ func captureCommandOutput(_ executable: String, _ arguments: [String], timeout: 
     let process = Process()
     process.executableURL = URL(fileURLWithPath: executable)
     process.arguments = arguments
+    process.environment = ProcessInfo.processInfo.environment.merging(environment) { _, added in added }
     process.standardInput = FileHandle.nullDevice
     process.standardOutput = outputHandle
     process.standardError = FileHandle.nullDevice
@@ -298,8 +305,7 @@ func inspectProvider(_ provider: AIProvider, config: AppConfig) -> ProviderHealt
             health.signInSummary = "Not signed in. Sign in, or save an API key below."
         }
     case .openrouter:
-        let saved = config.openRouterAPIKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !saved.isEmpty {
+        if configuredSecret(.openRouterAPIKey, config: config) != nil {
             health.signedIn = true
             health.signInSummary = "An API key is saved."
         } else if resolvedOpenRouterAPIKey(config: config) != nil {

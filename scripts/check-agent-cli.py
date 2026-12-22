@@ -49,12 +49,12 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-agent-cli-") as temporary:
         "[80|bug] three.txt:1 - the file says three\n"
     )
 
-    def write_state(reviewed=(), failed=()):
+    def write_state(reviewed=(), failed=(), request_id=None):
         temporary_state = state_path.with_suffix(".writing")
         temporary_state.write_text(json.dumps({
             "schemaVersion": 1,
             "reviewed": {f"{worktree}:{sha}": {
-                "sha": sha, "shortSha": sha[:9], "worktreeID": worktree, "reviewedAt": stamp(minutes),
+                "sha": sha, "shortSha": sha[:9], "worktreeID": worktree, "reviewedAt": stamp(minutes), "requestID": request_id,
                 "bundlePath": "", "localReviewPath": "", "copiedReportPath": str(report_path),
             } for sha, minutes, worktree in reviewed},
             "failed": {f"{worktree}:{sha}": {
@@ -85,6 +85,23 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-agent-cli-") as temporary:
     assert json.loads(run("reviews", "show", "HEAD~1", "--json").stdout)["sha"] == second
     assert json.loads(run("reviews", "show", "main", "--json").stdout)["sha"] == head
     assert json.loads(run("status", "--json").stdout)["watcherRunning"] is False
+    assert shown["execution"] is None
+    original = (support / "config.json").read_bytes()
+    for action in ("run", "rerun"):
+        run("reviews", action, "HEAD", "--provider", "claude", "--model", "claude-sonnet-5-5",
+            "--effort", "high", "--agent-model", "correctness=claude-opus-5-5",
+            "--agent-effort", "correctness=medium")
+        for invalid in [
+            ("--provider", "missing"), ("--provider", "codex", "--model", "claude-sonnet-5-5"),
+            ("--agent-model", "absent=gpt-6.1-sol"), ("--agent-effort", "correctness=unknown"),
+            ("--agent-model", "correctness"), ("--provider", "cursor", "--effort", "high"),
+            ("--model", "gpt-6-sol", "--model", "gpt-6-astra"),
+            ("--agent-effort", "correctness=low", "--agent-effort", "correctness=medium"),
+        ]:
+            run("reviews", action, head, *invalid, expected_exit=1)
+    run("reviews", "show", head, "--provider", "claude", expected_exit=1)
+    assert (support / "config.json").read_bytes() == original
+    assert not (support / "config.json.cli-backup").exists()
     outside = run("reviews", "show", cwd=home, expected_exit=1)
     assert "Run this inside the repository" in outside.stderr, outside.stderr
     assert "No review found" in run("reviews", "show", "0123456789abcdef", expected_exit=1).stderr
@@ -159,6 +176,7 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-agent-cli-") as temporary:
     write_state(failed=[(second, 30, "main", "claude exited with status 1")], reviewed=[(head, 5, "main")])
     report = json.loads(run("reviews", "rerun", second, "--wait", "--timeout", "0", "--json", expected_exit=30).stdout)
     assert report["outcome"] == "timeout" and report["reviews"][0]["status"] == "failed", report
+    assert not list(support.glob("queue-*.reply")), "timed out request left a receipt"
     rerun = subprocess.Popen(
         [binary, "reviews", "rerun", second, "--wait", "--timeout", "120", "--json"],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=environment, cwd=repo,
@@ -166,8 +184,21 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-agent-cli-") as temporary:
     time.sleep(2)
     assert rerun.poll() is None, "rerun --wait returned the old failure"
     write_state(reviewed=[(second, 0, "main"), (head, 5, "main")])
+    time.sleep(3)
+    assert rerun.poll() is None, "rerun --wait accepted another request's result"
+    receipt, = support.glob("queue-*.reply")
+    write_state(reviewed=[(second, 0, "main"), (head, 5, "main")], request_id=receipt.stem.removeprefix("queue-"))
     output, _ = rerun.communicate(timeout=60)
     assert rerun.returncode == 0 and json.loads(output)["reviews"][0]["status"] == "completed", (rerun.returncode, output)
+
+    assert not list(support.glob("queue-*.reply"))
+    # The effective settings come from the saved result even when the bundle is gone.
+    state = json.loads(state_path.read_text())
+    settings = {"correctness": {"provider": "claude", "model": "claude-opus-5-5", "effort": "high"}}
+    state["reviewed"][f"main:{second}"]["execution"] = settings
+    state_path.write_text(json.dumps(state))
+    assert json.loads(run("reviews", "show", second, "--json").stdout)["execution"] == settings
+    assert wait(second)["reviews"][0]["execution"] == settings
 
     # A commit that is rewritten away while being waited for will never be reviewed.
     write_state()

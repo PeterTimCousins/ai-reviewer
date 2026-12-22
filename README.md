@@ -135,6 +135,7 @@ ai-reviewer reviews wait
 ai-reviewer reviews wait <commit> <commit> --timeout 540 --json
 ai-reviewer reviews show
 ai-reviewer reviews show <commit> --json
+ai-reviewer reviews run <commit> --provider codex --wait
 ai-reviewer reviews rerun <commit> --wait
 ai-reviewer reviews list failed
 ai-reviewer reviews list all --json --limit 100 --offset 0
@@ -157,7 +158,11 @@ ai-reviewer instruction-set export /tmp/reviewer-instructions.json
 ai-reviewer app tab logs
 ```
 
-`config show` and `config get` redact secrets unless `--show-secrets` is passed.
+Provider keys are kept in the macOS login keychain, never in the config, and no
+command prints them. Save one with `ai-reviewer config set claudeOAuthToken`
+(or `claudeAPIKey`, `cursorAPIKey`, `openRouterAPIKey`), which asks for the key
+instead of taking it as an argument, so it stays out of the shell history. Remove
+one with `config unset`. `config show` only says whether a key is configured.
 CLI mutations validate the decoded config and model-specific Codex effort,
 write atomically, retain the previous file as `config.json.cli-backup`, and tell
 the running app to reload so stale GUI fields cannot overwrite terminal changes.
@@ -235,13 +240,48 @@ plus `progress` (`agentsStarted`, `agentsFinished`, `startedAt`) while it is
 running. `status` is one of `pending`, `queued`, `running`, `completed`,
 `failed` or `skipped`.
 
-`reviews rerun <commit>` only asks the app to run the review again and returns.
-With `--wait` it then waits like `reviews wait`, and ignores the result that
-was already in the ledger, so the old failure is never mistaken for the new
-answer. `reviews show [<commit>]` prints the current state of one review
-without waiting. A commit that was recorded under more than one worktree is
-answered with its most useful record (running, then completed, then failed)
-instead of an "ambiguous" error.
+### Choose settings for a single review
+
+Use `reviews run` or `reviews rerun` to queue one fresh review of a commit
+listed by the app. Both accept the same options. For example, after a Claude
+usage limit, request Codex with its saved agent settings.
+
+```bash
+ai-reviewer reviews rerun HEAD --provider codex --wait --json
+```
+
+To choose a model and effort for the review, then give one specialist
+different settings, use the agent ID from the active profile. This example
+uses the default profile.
+
+```bash
+ai-reviewer reviews run HEAD --provider codex --model gpt-6.1-sol --effort medium \
+  --agent-model correctness=gpt-6-astra --agent-effort correctness=high --wait
+ai-reviewer reviews show HEAD --json
+```
+
+- One provider handles the review. Omit `--provider` to keep the app's current
+  provider. There is no automatic switch when a provider fails.
+- Agent options take priority over review-wide options, then saved settings.
+  Repeat `--agent-model` or `--agent-effort` for different agents. These options
+  leave the profile's rules for deciding which agents run intact. Check the
+  available models and efforts with `ai-reviewer models list codex`.
+- The app validates and holds these settings for this request in its normal
+  queue. The watcher and saved preferences remain unchanged. Use `engine set`
+  and `models set` for persistent changes.
+- Without `--wait`, the command returns when the app accepts the request.
+  Add `--wait` to wait for this request's result, with the same timeout and
+  exit codes as `reviews wait`. A queued or running duplicate is rejected.
+  Use `reviews wait HEAD` to follow an existing review.
+- `reviews show --json` and `--wait --json` include an `execution` object keyed by
+  agent ID. Each entry records the provider, model and effort selected for
+  execution. A null field means the provider chooses a default or the option
+  does not apply. Older records without this information return `null` for
+  `execution`. The settings survive bundle eviction.
+
+When a commit appears in several worktrees, use the `ledgerKey` from
+`reviews list --json` to select one explicitly. Otherwise the command follows
+the same selection as `reviews show`.
 
 ### How findings are scored
 
@@ -363,12 +403,27 @@ restores each engine's default and per-agent models; prompts are shared by all
 engines. A model is only used by the engine it belongs to (`claude-*` and the
 Claude aliases for Claude Code, `vendor/model` IDs for OpenRouter, Cursor's first-party
 `composer-*` and `grok-*` models for Cursor, `gemini-*` for Antigravity, everything
-else for Codex). The
-Cursor picker lists `composer-2.5`, `grok-4.7`, and `grok-4.6`; other first-party
-IDs such as Fast variants can be typed in. Profile models such as `gpt-*` are never
+else for Codex). Profile models such as `gpt-*` are never
 copied into another engine's selection, incompatible stored models are removed
 when the app loads its config, and an agent without a compatible model inherits
 the engine's default. Claude Code rows also have an effort selector.
+
+Model menus follow what each engine reports, so new models appear without an app
+update:
+
+| Engine | Source |
+|---|---|
+| Codex | `models_cache.json` in the Codex home |
+| Claude Code | The list Claude Code saves in `~/.claude/cache/model-catalog` |
+| Antigravity | `agy models`, Google's own models only |
+| Cursor | `agent models` when signed in, Composer and Grok only |
+| OpenRouter | A short built-in list; its full catalog is too long for a menu |
+
+Codex and Claude Code refresh their files when you use them. The Antigravity and
+Cursor lists are saved in `model-lists.json` beside the config and refreshed when
+the Agents page opens or `ai-reviewer models list` runs, at most every ten minutes.
+A built-in list is used until an engine has reported its own. Any other model that
+belongs to the engine can be typed into the model field.
 
 The local example uses GPT-6.1 Sol at medium effort for substantive review.
 GPT-6 Luna is the economical option for focused compliance and quality passes;
@@ -411,13 +466,14 @@ executor and bundled instruction profile change.
 Set `aiProvider` to `openrouter` (or choose **OpenRouter** on the Agents
 page) to run the same specialist review passes through OpenRouter's chat
 completions API. The default OpenRouter model is `deepseek/deepseek-v4-pro`.
-Provide `openRouterAPIKey` in local app config or launch the app with
+Save an API key on the Providers page or launch the app with
 `OPENROUTER_API_KEY` set.
 
 Set `aiProvider` to `claude` (or choose **Claude Code** as the review engine on the
 Agents page) to run the specialist passes through the Claude Code CLI (`claude -p`).
 Reviews run with an isolated scratch home, so the Keychain login from your
-interactive `claude` session is not visible to them. Authenticate with one of:
+interactive `claude` session is not visible to them. Save one of these on the
+Providers page or with `ai-reviewer config set`:
 
 - `claudeOAuthToken`: a one-year token from `claude setup-token`. This uses your
   Claude subscription (Pro, Max, Ultra, Team, or Enterprise) and counts against
@@ -427,12 +483,11 @@ interactive `claude` session is not visible to them. Authenticate with one of:
   deliberately not read from the environment, so the API is never billed by
   accident.
 
-The model picker on the Agents page lists exact Claude model IDs only (`claude-opus-5-5`,
-`claude-sonnet-5-5`, `claude-haiku-5-5`, `claude-fable-5-2`), so reviews stay on
-a pinned version. `claudeModel` also accepts a typed Claude Code alias such as
+The model picker on the Agents page lists the exact model IDs that Claude Code offers
+your account, such as `claude-opus-5-6`, so reviews stay on a pinned version. `claudeModel` also accepts a typed Claude Code alias such as
 `opus`, which follows the newest model in that family; when empty, Claude Code's
-default model is used. Claude models support the `low` to `max` effort levels,
-defaulting to `high` in the picker. Claude Code's print mode can exit with status
+default model is used. Effort levels also come from Claude Code's list, usually
+`low` to `max`, defaulting to `high` in the picker. Claude Code's print mode can exit with status
 0 while reporting an error, so AI Reviewer checks `is_error` in the JSON result.
 Usage-limit errors fail the review, and it is retried after
 `retryFailedAfterSeconds`.
@@ -445,10 +500,9 @@ plan; no Gemini API key is read or needed. Install the CLI with
 Antigravity keeps that sign-in in the macOS login keychain, which review runs
 reach through their scratch home (see Permission Policy).
 
-The picker lists Google's Gemini 4 models by exact ID (`gemini-4-neon-*`,
-`gemini-4-carbon-*`, `gemini-4-hydrogen-*`). Each ID includes its thinking level,
-for example `gemini-4-neon-high`, so there is no separate effort selector. Run
-`agy models` to see what your plan offers. Antigravity can also route to Claude
+The picker lists the Gemini models your plan offers by exact ID, read from
+`agy models`. Most IDs include a thinking level, for example `gemini-4-neon-high`,
+so there is no separate effort selector. Antigravity can also route to Claude
 models, but those are left out because Claude Code is its own engine. When the
 model is empty, Antigravity's default is used. A result whose status is not
 `SUCCESS`, or that has an empty response, fails the review.
@@ -578,6 +632,11 @@ are currently discovered for the configured repository.
 
 - App: `~/Applications/AI Reviewer.app`
 - Config: `~/Library/Application Support/com.ai-reviewer/config.json`
+- Provider keys: login keychain, service `com.ai-reviewer`. Keys that an older
+  version saved in the config or its backups are moved there on the next launch.
+  Apple's `security` tool owns the items, so rebuilding the app never triggers a
+  permission prompt. The protection is against keys being read or copied by
+  accident; a program running as you can still ask the keychain for them.
 - Bundles/cache: `~/Library/Caches/com.ai-reviewer/`
 - State: `~/Library/Application Support/com.ai-reviewer/state.json`
 - Locks: `~/Library/Application Support/com.ai-reviewer/*.lock`
@@ -688,8 +747,8 @@ The app opens to a review manager rather than a raw settings form. The
 them with the local state ledger so each commit is marked completed, failed,
 skipped, running, or pending. Selecting a completed review loads the review
 text in the app; selecting a failed or skipped review shows the recorded reason.
-The selected commit can be manually rerun, which intentionally clears that
-commit's reviewed/failed/skipped ledger entries before running the review again.
+The selected commit can be manually rerun. Its new result replaces the previous
+ledger entry when the run finishes.
 Manual reruns enter an in-app queue. `maxParallelCommitReviews` controls how
 many whole commit reviews may run at once; the default is `1`. `maxParallelReviews`
 controls how many specialist agents may run at once inside one commit

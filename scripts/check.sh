@@ -25,6 +25,7 @@ binary="$app/Contents/MacOS/ai-reviewer-watcher"
 /usr/bin/codesign --verify --deep --strict "$app"
 "$binary" --help >/dev/null
 python3 scripts/check-models.py "$binary"
+python3 scripts/check-secrets.py "$binary"
 python3 scripts/check-activity.py "$binary"
 python3 scripts/check-agent-cli.py "$binary"
 python3 scripts/check-context.py "$binary"
