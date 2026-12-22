@@ -234,6 +234,8 @@ code { font: 12.5px ui-monospace, Menlo, monospace; background: var(--sec); padd
 .fld.tall { flex: 1 0 220px; display: flex; flex-direction: column }
 .fld > label, .fld > .lb { display: block; font-weight: 600; margin-bottom: 7px }
 .fld > label.quiet { font-weight: 400 }
+.rules summary { font-weight: 600; cursor: pointer }
+.rules pre { margin-top: 10px; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; color: var(--quiet); user-select: text; -webkit-user-select: text }
 .in-t { width: 100%; border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; background: var(--card); outline: 0 }
 .in-t:focus { border-color: var(--ring); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ring) 20%, transparent) }
 textarea.in-t { resize: none; line-height: 1.6; flex: 1; display: block; padding: 10px 12px }
