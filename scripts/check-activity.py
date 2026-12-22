@@ -118,6 +118,15 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-activity-") as temporary:
     report = activity()
     assert report["health"] == "ok" and report["errors"][0]["resolved"] is True, report
 
+    # A review that was run by hand on another engine says nothing about the one in use.
+    write_state(reviewed=[(shas[0], 5)], failed=[(sha, minutes, "claude exited with status 1") for sha, minutes in zip(shas[1:], (30, 20, 10))])
+    state = json.loads(state_path.read_text())
+    for record in state["reviewed"].values():
+        record["execution"] = {"one": {"provider": "openrouter", "model": "a/b"}}
+    state_path.write_text(json.dumps(state))
+    report = activity(expected_exit=20)
+    assert report["consecutiveFailedReviews"] == 3 and report["lastSuccessfulReviewAt"] is None, report
+
     # A failed check has passed as soon as a later one works, even if no commit has needed a review since.
     write_state(reviewed=[(shas[0], 500)])
     write_log((60, "Watcher poll failed", "Invalid config: the file is not valid JSON"), (50, "Watching 1 worktree", ""))

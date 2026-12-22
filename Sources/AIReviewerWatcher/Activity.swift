@@ -539,7 +539,7 @@ func buildActivitySnapshot(config: AppConfig, targets listed: Result<[WorktreeTa
     let inUse = config.enginesInUse()
     for entry in ledger.recent where entry.kind != .skipped {
         // Only reviews that ran on the engine in use say whether it works.
-        if let engines = entry.engines, entry.kind == .reviewed ? engines.isEmpty : !engines.isEmpty && engines.isDisjoint(with: inUse) {
+        if let engines = entry.engines, engines.isDisjoint(with: inUse), entry.kind == .reviewed || !engines.isEmpty {
             continue
         }
         guard let date = iso.date(from: entry.date) else {

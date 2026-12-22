@@ -59,7 +59,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var health: [AIProvider: ProviderHealth] = [:]
     private var healthCheckedAt: Date?
     private var latestCheckedAt: Date?
-    private var isCheckingHealth = false
+    private var looking: Task<Void, Never>?
+    private var asking: Task<Void, Never>?
     /// Providers whose sign-in, installation or update was started in Terminal.
     private var inTerminal: Set<AIProvider> = []
 
@@ -129,10 +130,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return
         }
         Task {
-            await checkHealthOnce(includeLatest: true)
+            await lookAtProviders()
             for provider in cameBack where health[provider]?.ready == true {
-                await startAgain(provider)
+                startAgain(provider)
             }
+            await askForLatest(force: false)
         }
     }
 
@@ -375,7 +377,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return nil
         case "openReport":
             let key = text("key")
-            guard let item = await builder.perform({ $0.item(key: key) }), let path = reviewArtifactInfo(for: item).path else {
+            guard let item = await builder.perform({ $0.item(key: key) }), case let artifact = reviewArtifactInfo(for: item),
+                  artifact.text != nil, let path = artifact.path else {
                 throw AIReviewerError.commandFailed("The report is no longer on this Mac.")
             }
             open(URL(fileURLWithPath: path))
@@ -463,8 +466,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 try value.isEmpty ? deleteStoredSecret(secret) : storeSecret(value, as: secret)
             }.value
             savedConfig = nil
+            if !value.isEmpty {
+                startAgain(provider)
+            }
             await checkHealthOnce(includeLatest: false)
-            await startAgain(provider)
             return nil
         case "checkProviders":
             await checkHealthOnce(includeLatest: true, force: true)
@@ -618,57 +623,84 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     /// A provider was put right, so whatever waited for it goes ahead now.
-    private func startAgain(_ provider: AIProvider) async {
+    private func startAgain(_ provider: AIProvider) {
         EnginePauses.shared.noteFixed(provider)
         if isWatching {
             watcher.checkNow()
         }
+        refresh()
+    }
+
+    /// What is on this Mac first, then the newest published versions. Those are asked for every half hour at most,
+    /// unless `force` says somebody wants to know now.
+    func checkHealthOnce(includeLatest: Bool, force: Bool = false) async {
+        await lookAtProviders()
+        if includeLatest, !isTrial {
+            await askForLatest(force: force)
+        }
+    }
+
+    /// Looks at every provider off the main thread. One look at a time, and always a new one: whoever asks has just
+    /// changed something that a look already under way may have missed.
+    private func lookAtProviders() async {
+        while let looking {
+            await looking.value
+        }
+        guard let config = try? currentConfig() else {
+            return
+        }
+        healthCheckedAt = Date()
+        let look = Task {
+            let found = await Task.detached {
+                await withTaskGroup(of: ProviderHealth.self) { group in
+                    for provider in AIProvider.allCases {
+                        group.addTask { inspectProvider(provider, config: config) }
+                    }
+                    return await group.reduce(into: [ProviderHealth]()) { $0.append($1) }
+                }
+            }.value
+            let nowReady = found.filter { $0.ready && health[$0.provider]?.ready == false }.map(\.provider)
+            for var provider in found {
+                provider.latestVersion = health[provider.provider]?.latestVersion
+                health[provider.provider] = provider
+            }
+            looking = nil
+            for provider in nowReady {
+                startAgain(provider)
+            }
+        }
+        looking = look
+        await look.value
         await refreshOnce()
     }
 
-    /// Looks at every provider off the main thread: what is on this Mac first, then the newest published versions.
-    /// Those are asked for every half hour at most, unless `force` says somebody wants to know now.
-    func checkHealthOnce(includeLatest: Bool, force: Bool = false) async {
-        guard !isCheckingHealth, let config = try? currentConfig() else {
+    /// The published versions and the model lists, from the network, one round at a time.
+    private func askForLatest(force: Bool) async {
+        while let asking {
+            await asking.value
+        }
+        guard let config = try? currentConfig() else {
             return
         }
-        isCheckingHealth = true
-        healthCheckedAt = Date()
-        let found = await Task.detached {
-            await withTaskGroup(of: ProviderHealth.self) { group in
-                for provider in AIProvider.allCases {
-                    group.addTask { inspectProvider(provider, config: config) }
-                }
-                return await group.reduce(into: [ProviderHealth]()) { $0.append($1) }
-            }
-        }.value
-        let ready = found.filter { $0.ready && health[$0.provider]?.ready == false }.map(\.provider)
-        for var provider in found {
-            provider.latestVersion = health[provider.provider]?.latestVersion
-            health[provider.provider] = provider
-        }
-        isCheckingHealth = false
-        for provider in ready {
-            await startAgain(provider)
-        }
-        await refreshOnce()
-        guard includeLatest, !isTrial else {
-            return
-        }
-        let installed = found.filter { $0.executablePath != nil }.map(\.provider)
+        let installed = health.values.filter { $0.executablePath != nil }.map(\.provider)
         let wantsVersions = force || latestCheckedAt.map { Date().timeIntervalSince($0) > 1_800 } ?? true
         if wantsVersions {
             latestCheckedAt = Date()
         }
-        let latest = await Task.detached { () -> [AIProvider: String] in
-            for provider in installed where force || modelListNeedsRefresh(for: provider) {
-                refreshModelList(for: provider, config: config)
+        let ask = Task {
+            let latest = await Task.detached { () -> [AIProvider: String] in
+                for provider in installed where force || modelListNeedsRefresh(for: provider) {
+                    refreshModelList(for: provider, config: config)
+                }
+                return !wantsVersions ? [:] : installed.reduce(into: [:]) { $0[$1] = fetchLatestProviderVersion($1) }
+            }.value
+            for (provider, version) in latest {
+                health[provider]?.latestVersion = version
             }
-            return !wantsVersions ? [:] : installed.reduce(into: [:]) { $0[$1] = fetchLatestProviderVersion($1) }
-        }.value
-        for (provider, version) in latest {
-            health[provider]?.latestVersion = version
+            asking = nil
         }
+        asking = ask
+        await ask.value
         await refreshOnce()
     }
 

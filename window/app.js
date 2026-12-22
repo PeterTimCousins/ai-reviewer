@@ -112,6 +112,15 @@ async function loadFindings(review) {
   if (ui.open === key) draw()
 }
 
+/** Reads the open review again. What it shows now stays until the answer is there. */
+function reread() {
+  const shown = details.get(ui.open), review = data.reviews?.find((r) => r.key === ui.open)
+  details.clear()
+  if (review?.state !== 'done') return
+  if (shown) details.set(review.key, { findings: shown.findings })
+  loadFindings(review)
+}
+
 function reset() {
   Object.assign(ui, fresh())
   details.clear()
@@ -649,10 +658,10 @@ const ACTIONS = {
   undone: (id) => markDone([id], false),
   allDone: async () => {
     const ids = await ask({ do: 'done', done: true })
-    details.clear()
-    say(`${count(ids.length, 'finding')} marked as done`, async () => { await ask({ do: 'done', ids, done: false }); details.clear() })
+    reread()
+    say(`${count(ids.length, 'finding')} marked as done`, async () => { await ask({ do: 'done', ids, done: false }); reread() })
   },
-  undo: () => { const undo = ui.toast?.undo; ui.toast = null; undo?.() },
+  undo: () => { const undo = ui.toast?.undo; ui.toast = null; return undo?.() },
   copy: async () => { await ask({ do: 'copy', key: ui.open, agent: categoryOf(ui.agent) }); say('Copied. Paste it to whoever will fix it.') },
   review: async () => { ui.pop = null; await during('review', { do: 'review', key: ui.open }); say('It is reviewed as soon as there is room.') },
   reviewFailed: async () => { await ask({ do: 'reviewFailed' }); say('They are reviewed as soon as there is room.') },

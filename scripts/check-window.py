@@ -197,11 +197,18 @@ document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: tr
 await until(() => !ui.open, 'Escape to close it');
 await act('clearSearch');
 
+// A review that is open keeps showing what was found, also one that was not on the list.
+await act('open:' + data.reviews.find((r) => r.subject === 'Old commit').key);
+await until(() => all('.f').length === 1, 'the old review');
 await click('To check');
 await click('Mark all as done');
 await until(() => text('.list').includes('Nothing left to check'), 'everything to be done');
+await new Promise((r) => setTimeout(r, 200));
+check('still there', all('.f').length === 1, text('.one'));
 await click('Undo', '.toast');
 await until(() => all('.row').length === 2, 'the undo');
+await new Promise((r) => setTimeout(r, 200));
+check('still there after the undo', all('.f').length === 1, text('.one'));
 """)
     assert path.read_text() == before, "looking around changed the settings"
 
@@ -485,8 +492,11 @@ await until(() => data.providers.every((p) => p.checked), 'the providers to be l
 check('codex', data.providers.find((p) => p.id === 'codex').sentence === 'Signed in with your ChatGPT plan' || !data.providers.find((p) => p.id === 'codex').installed, data.providers);
 await click('[data-a="signIn:openrouter"]');
 await type('#key', 'sk-or-throwaway-for-the-check');
+// Saved while the providers are being looked at already, which must not be what is shown afterwards.
+bridge.postMessage({ do: 'checkProviders' });
 await click('Save', '.connect');
-await until(() => data.providers.find((p) => p.id === 'openrouter').ready, 'the key to be saved');
+await until(() => ui.toast?.text === 'OpenRouter is connected', 'the key to be saved');
+check('ready as soon as it says so', data.providers.find((p) => p.id === 'openrouter').ready);
 check('the key is nowhere in the window', !document.documentElement.outerHTML.includes('throwaway') && !JSON.stringify(data).includes('throwaway'));
 await until(() => !$('#key'), 'the form to close');
 await click('[data-a="pop:provider-openrouter"]');
@@ -526,6 +536,8 @@ await until(() => !ui.over, 'it to be saved');
     run("signing in", """
 await until(() => data.status.problem?.provider === 'claude' && data.providers.every((p) => p.checked), 'the problem');
 check('nothing saved yet', !data.providers.find((p) => p.id === 'claude').hasSavedKey);
+await bridge.postMessage({ do: 'saveKey', provider: 'claude', name: 'claudeAPIKey', value: '' });
+check('removing a key puts nothing right', data.status.problem?.provider === 'claude', data.status.problem);
 goTo('providers');
 await click('[data-a="pop:provider-claude"]');
 check('nothing to remove', !text('.pop').includes('Remove'), text('.pop'));
