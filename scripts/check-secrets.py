@@ -109,6 +109,9 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-secrets-") as temporary:
         assert "check-value-other" in other.read_text() and json.loads(other.read_text())["maxParallelReviews"] == 2
         assert "check-value-other" not in copy.read_text() and json.loads(copy.read_text())["repoPath"] == str(root), copy
         assert copy.stat().st_mode & 0o777 == 0o600
+        run("config", "--config", str(other), "restore-backup")
+        assert "check-value-other" in other.read_text(), "going back lost the key"
+        assert [p.name for p in home.glob("other.json*") if "check-value" in p.read_text()] == ["other.json"], "a copy of the key"
 
         # Installing a config with a key in it would do the same.
         before = config_path.read_bytes()

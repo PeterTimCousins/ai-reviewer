@@ -483,12 +483,13 @@ func runConfigCLI(configPath: String, arguments: [String]) throws {
         let backupURL = configURL.appendingPathExtension("cli-backup")
         let backupData = try Data(contentsOf: backupURL)
         var restored = try JSONDecoder().decode(AppConfig.self, from: backupData)
-        // An old backup must not bring back an old key.
-        restored.removeSecrets()
-        try validateCLIConfigMutation(restored)
-        if let currentData = try? Data(contentsOf: configURL) {
-            try writePrivateFile(currentData, to: configURL.appendingPathExtension("cli-restore-point"))
+        // An old backup must not bring back an old key, and a key that is in the file now has no copy anywhere else.
+        let current = (try? Data(contentsOf: configURL)).flatMap { try? JSONDecoder().decode(AppConfig.self, from: $0) }
+        for secret in ProviderSecret.allCases {
+            restored[keyPath: secret.configField] = current?[keyPath: secret.configField]
         }
+        try validateCLIConfigMutation(restored)
+        try backUpConfig(configURL, as: "cli-restore-point")
         try saveConfig(restored, to: configURL)
         try postAppCommand(action: "reload-config", launchIfNeeded: false)
         print("Restored \(backupURL.path)")

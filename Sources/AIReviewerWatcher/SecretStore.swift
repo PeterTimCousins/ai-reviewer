@@ -204,9 +204,9 @@ private func withoutSecrets(_ data: Data) throws -> Data? {
 }
 
 /// Keeps how a settings file was before a change. A key in it stays in that file and is not copied to another.
-func backUpConfig(_ url: URL) throws {
+func backUpConfig(_ url: URL, as name: String = "cli-backup") throws {
     if let existing = try? Data(contentsOf: url) {
-        try writePrivateFile(withoutSecrets(existing) ?? existing, to: url.appendingPathExtension("cli-backup"))
+        try writePrivateFile(withoutSecrets(existing) ?? existing, to: url.appendingPathExtension(name))
     }
 }
 

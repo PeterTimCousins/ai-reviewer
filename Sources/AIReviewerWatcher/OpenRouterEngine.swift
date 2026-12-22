@@ -37,14 +37,24 @@ struct OpenRouterChatChoice: Codable {
 
 struct OpenRouterAPIError: Codable {
     let message: String?
-    let code: String?
+    let code: Int?
+}
+
+/// What went wrong in words that say whether it stops every review: a refused key and an empty account do.
+func openRouterFailure(status: Int, message: String) -> AIReviewerError {
+    switch status {
+    case 401: return .commandFailed("OpenRouter is not authenticated, because it refused the key.\n\(message)")
+    case 402: return .commandFailed("OpenRouter usage limit reached, because there are no credits left.\n\(message)")
+    case 429: return .commandFailed("OpenRouter rate limit reached.\n\(message)")
+    default: return .commandFailed("OpenRouter exited with HTTP \(status)\n\(message)")
+    }
 }
 
 /// The answer in a response. One that was cut short is not an answer: what is missing could be the worst of it.
 func openRouterAnswer(in response: Data) throws -> String {
     let decoded = try JSONDecoder().decode(OpenRouterChatResponse.self, from: response)
     if let error = decoded.error {
-        throw AIReviewerError.commandFailed("OpenRouter error: \(error.message ?? error.code ?? "unknown error")")
+        throw openRouterFailure(status: error.code ?? 200, message: error.message ?? "It did not say why.")
     }
     let choice = decoded.choices?.first
     if let reason = choice?.finish_reason, reason != "stop" {
@@ -144,7 +154,8 @@ func runOpenRouterExecution(
     guard (200..<300).contains(statusCode) else {
         let body = String(data: responseData, encoding: .utf8) ?? ""
         let tail = body.split(separator: "\n").suffix(20).joined(separator: "\n")
-        throw AIReviewerError.commandFailed("OpenRouter exited with HTTP \(statusCode)\n\(tail)")
+        let error = (try? JSONDecoder().decode(OpenRouterChatResponse.self, from: responseData))?.error
+        throw openRouterFailure(status: statusCode, message: error?.message ?? tail)
     }
 
     try writeData(Data(openRouterAnswer(in: responseData).utf8), to: outputURL)

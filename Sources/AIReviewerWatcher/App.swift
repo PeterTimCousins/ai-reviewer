@@ -366,8 +366,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             try enqueue(item, config: currentConfig())
             await refreshOnce()
             return nil
-        case "reviewFailed":
-            try await queueFailedAndPending()
+        case "reviewAll":
+            try await queueFailedAndPending(only: Set(request["keys"] as? [String] ?? []))
             await refreshOnce()
             return nil
         case "ignoreFailed":
@@ -885,8 +885,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         refresh()
     }
 
-    /// Everything that failed, and everything that is not going to be looked at by itself.
-    private func queueFailedAndPending() async throws {
+    /// Everything that failed, and everything that is not going to be looked at by itself, or those of them in `only`.
+    private func queueFailedAndPending(only keys: Set<String>? = nil) async throws {
         let config = try currentConfig()
         let (reviewing, waiting) = (running, Set(queued.map(\.ledgerKey)))
         let (coming, watching) = (Set(update.waiting), isWatching)
@@ -896,7 +896,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }.get().filter {
             $0.status == .failed || $0.status == .pending && !$0.isComing(waiting: coming, isWatching: watching, baseline: baseline)
         }
-        for item in items {
+        for item in items where keys?.contains(item.ledgerKey) ?? true {
             try? enqueue(item, config: config)
         }
     }

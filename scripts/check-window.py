@@ -299,6 +299,23 @@ check('after', data.reviews[0].branch === 'renamed', data.reviews[0].branch);
 check('named', text('.strip').includes('Codex may not be working') && !text('.strip').includes('Use Codex'), text('.strip'));
 const why = (subject) => data.reviews.find((r) => r.subject === subject).reason;
 check('why not', why('Old commit').startsWith('It was already there') && data.reviews.some((r) => r.reason.startsWith('Reviews are paused')), data.reviews.map((r) => [r.subject, r.reason]));
+// Each of them runs every agent, so a click only asks, and names how many. Clicking or pressing Return twice is a no.
+await click('Not reviewed');
+const could = data.reviews.filter((r) => r.state === 'failed' || r.state === 'missed').length;
+for (const no of [() => document.activeElement.click(), () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))]) {
+  await click('Review them now', '.note');
+  await until(() => button('Cancel', '.note'), 'the question');
+  check('asks first', could > 1 && text('.note').startsWith(`All ${could} commits?`) && document.activeElement.textContent === 'Cancel' && !ui.toast, [text('.note'), could, ui.toast]);
+  await no();
+  await until(() => text('.note').includes('Review them now'), 'the question to go');
+  check('nothing was asked for', !ui.toast, ui.toast);
+}
+await click('Review them now', '.note');
+await click('Review', '.note');
+await until(() => ui.toast?.text === 'They are reviewed as soon as there is room.', 'it to say so');
+data.status.watching = true;
+data.checked = Date.now() - 3 * 3600 * 1000;
+check('hours', lastChecked() === '3 hours ago', lastChecked());
 """)
     path.write_text(before)
     (home / "state.json").write_text(ledger)

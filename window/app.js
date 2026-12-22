@@ -45,7 +45,8 @@ const lastChecked = () => {
   const seconds = Math.max(0, Math.round((Date.now() - data.checked) / 1000))
   if (seconds < 3) return 'Just now'
   if (seconds < 90) return `${seconds} seconds ago`
-  return `${Math.round(seconds / 60)} minutes ago`
+  if (seconds < 90 * 60) return `${Math.round(seconds / 60)} minutes ago`
+  return `${Math.round(seconds / 3600)} hours ago`
 }
 
 const LOOKS = { bug: 'bug', impact: 'git-fork', security: 'shield', quality: 'ruler', compliance: 'book-check', architecture: 'layers', workflow: 'repeat', integrator: 'plug', ui: 'app-window', correctness: 'bug', tests: 'flask-conical', speed: 'gauge', accessibility: 'accessibility' }
@@ -208,10 +209,12 @@ function reviewsPage() {
 function listNote(rows) {
   if (ui.search || !rows.length) return ''
   const failed = rows.filter((r) => r.state === 'failed' || r.state === 'missed').length
-  // It asks about the ones that are there now, and marks no others. Cancel is where the link was, and as wide, so clicking twice changes nothing.
-  if (ui.tab === 'check' && ui.sure) return `<div class="note" data-key="note"><span>All ${count(ui.sure.length, 'finding')}?</span><span class="grow"></span><button class="link" data-a="allDone">Mark as done</button><button class="link in-place" data-a="notDone" data-was="Mark all as done">Cancel</button></div>`
+  // It asks about the ones that are there now, and touches no others. Cancel is where the link was, and as wide, so clicking twice changes nothing.
+  const sure = (question, yes, label, was) => `<div class="note" data-key="note"><span>${question}</span><span class="grow"></span><button class="link" data-a="${yes}">${label}</button><button class="link in-place" data-a="notSure" data-was="${was}">Cancel</button></div>`
+  if (ui.sure?.about === 'done') return sure(`All ${count(ui.sure.ids.length, 'finding')}?`, 'allDone', 'Mark as done', 'Mark all as done')
+  if (ui.sure?.about === 'review') return sure(`All ${count(ui.sure.ids.length, 'commit')}?`, 'reviewAll', 'Review', 'Review them now')
   if (ui.tab === 'check') return `<div class="note" data-key="note"><span>${count(rows.length, 'review')} with something to check</span><span class="grow"></span><button class="link" data-a="askAllDone">Mark all as done</button></div>`
-  if (ui.tab === 'missed' && failed) return `<div class="note" data-key="note"><span>${count(failed, 'commit')} could still be reviewed</span><span class="grow"></span>${data.status?.unfinished ? '<button class="link" data-a="ignoreFailed" title="Stop warning about them. They stay in this list.">Ignore</button>' : ''}<button class="link" data-a="reviewFailed">Review ${failed === 1 ? 'it' : 'them'} now</button></div>`
+  if (ui.tab === 'missed' && failed) return `<div class="note" data-key="note"><span>${count(failed, 'commit')} could still be reviewed</span><span class="grow"></span>${data.status?.unfinished ? '<button class="link" data-a="ignoreFailed" title="Stop warning about them. They stay in this list.">Ignore</button>' : ''}<button class="link" data-a="askReviewAll">Review ${failed === 1 ? 'it' : 'them'} now</button></div>`
   return ''
 }
 
@@ -682,6 +685,13 @@ function draftOf(agent, title = '') {
   return { id: agent.id, title: agent.title, instructions: agent.instructions, everyCommit: agent.everyCommit, folders: [...agent.folders], hasOtherRules: agent.hasOtherRules, choice: agent.ownModel ? agent.model : null }
 }
 
+function askFirst(about, ids) {
+  ui.sure = { about, ids }
+  draw()
+  // Pressing the same key again is no more of a yes than clicking again.
+  root.querySelector('[data-a="notSure"]')?.focus()
+}
+
 const openFinding = (id) => details.get(ui.open)?.findings?.find((f) => f.id === id)
 
 /** Marks findings at once; the app confirms with the new counts. */
@@ -719,13 +729,10 @@ const ACTIONS = {
   done: (id) => markDone([id], true),
   undone: (id) => markDone([id], false),
   askAllDone: async () => {
-    ui.sure = await ask({ do: 'openFindings' })
-    draw()
-    // Pressing the same key again is no more of a yes than clicking again.
-    root.querySelector('[data-a="notDone"]')?.focus()
+    askFirst('done', await ask({ do: 'openFindings' }))
   },
-  notDone: () => { draw(); root.querySelector('[data-a="askAllDone"]')?.focus() },
-  allDone: async (_, ids) => {
+  notSure: () => { draw(); root.querySelector('[data-a="askAllDone"], [data-a="askReviewAll"]')?.focus() },
+  allDone: async (_, { ids }) => {
     await ask({ do: 'done', ids, done: true })
     reread()
     say(`${count(ids.length, 'finding')} marked as done`, async () => { await ask({ do: 'done', ids, done: false }); reread() })
@@ -733,7 +740,12 @@ const ACTIONS = {
   undo: () => { const undo = ui.toast?.undo; ui.toast = null; return undo?.() },
   copy: async () => { await ask({ do: 'copy', key: ui.open, agent: categoryOf(ui.agent) }); say('Copied. Paste it to whoever will fix it.') },
   review: async () => { ui.pop = null; await during('review', { do: 'review', key: ui.open }); say('It is reviewed as soon as there is room.') },
-  reviewFailed: async () => { await ask({ do: 'reviewFailed' }); say('They are reviewed as soon as there is room.') },
+  // Each of them runs every agent, so many at once are asked about.
+  askReviewAll: () => {
+    const ids = data.reviews.filter((r) => r.state === 'failed' || r.state === 'missed').map((r) => r.key)
+    return ids.length > 1 ? askFirst('review', ids) : ACTIONS.reviewAll('', { ids })
+  },
+  reviewAll: async (_, { ids }) => { await ask({ do: 'reviewAll', keys: ids }); say(`${ids.length === 1 ? 'It is' : 'They are'} reviewed as soon as there is room.`) },
   ignoreFailed: async () => { await ask({ do: 'ignoreFailed' }); say('Ignored. They stay in this list.') },
   openFile: (id) => { const f = openFinding(id); return f && ask({ do: 'openFile', key: ui.open, path: f.path, line: f.line ?? null }) },
   openReport: () => { ui.pop = null; return ask({ do: 'openReport', key: ui.open }) },
@@ -918,7 +930,7 @@ addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
     if (ui.pop) closePopover()
     else if (ui.over) act('close')
-    else if (ui.sure) act('notDone')
+    else if (ui.sure) act('notSure')
     else if (document.activeElement?.id === 'search' && ui.search) act('clearSearch')
     else if (ui.open) act('open:')
     else return

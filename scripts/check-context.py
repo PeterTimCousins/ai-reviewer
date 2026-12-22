@@ -112,7 +112,7 @@ with tempfile.TemporaryDirectory(prefix='ai-reviewer-context-') as temporary:
         + ''.join(declaration(start) for start in (
             'struct ChangedFile:', 'struct ReviewAgentProfile:', 'struct ReviewProfile:', 'struct ReviewContextRule:',
             'enum AIReviewerError:', 'struct OpenRouterChatMessage:', 'struct OpenRouterChatResponse:', 'struct OpenRouterChatChoice:',
-            'struct OpenRouterAPIError:', 'func removing(', 'func openRouterAnswer(', 'func openRouterPreview(',
+            'struct OpenRouterAPIError:', 'func removing(', 'func openRouterAnswer(', 'func openRouterFailure(', 'func openRouterPreview(',
             'func runnableAgents(', 'func parsedFinding(', 'func requiredFindings(', 'struct RaisedFinding ',
             'func mergingRepeatedFindings(', 'func findingsDescribeTheSameThing(', 'enum ReviewScore ', 'func findingScore(', 'func reviewVerdict(',
         )) + '''
@@ -136,6 +136,15 @@ for reason in ["", ",\\"finish_reason\\":\\"stop\\"", ",\\"finish_reason\\":null
 }
 for reason in ["length", "content_filter", "error"] {
     precondition((try? openRouterAnswer(in: response(",\\"finish_reason\\":\\"\\(reason)\\""))) == nil, reason)
+}
+// OpenRouter sends its error codes as numbers, also inside an answer that says 200.
+for (code, words) in [(401, "not authenticated"), (402, "usage limit"), (429, "rate limit"), (500, "HTTP 500")] {
+    do {
+        _ = try openRouterAnswer(in: Data("{\\"error\\":{\\"code\\":\\(code),\\"message\\":\\"In its own words\\"}}".utf8))
+        preconditionFailure("\\(code) is not an answer")
+    } catch {
+        precondition("\\(error)".contains(words) && "\\(error)".contains("In its own words"), "\\(error)")
+    }
 }
 let shown = openRouterPreview(of: Data((String(repeating: "x", count: 3_990) + "sk-or-throwaway-key").utf8), without: "sk-or-throwaway-key")
 precondition(shown.count <= 4_000 && !shown.contains("sk-or"), String(shown.suffix(30)))
