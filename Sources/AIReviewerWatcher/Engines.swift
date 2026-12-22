@@ -100,7 +100,7 @@ func sandboxProfile(
     (version 1)
     (deny default)
     (allow process*)
-    (allow signal (target self))
+    (allow signal (target self) (target children))
     (allow network*)
     (allow sysctl-read)
     (allow mach-lookup)

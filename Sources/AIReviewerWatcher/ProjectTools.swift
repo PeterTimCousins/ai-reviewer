@@ -186,6 +186,8 @@ struct ProjectTools {
         while case let part = output.fileHandleForReading.availableData, !part.isEmpty {
             data.append(part)
             if data.count > 4 * Self.outputLimit {
+                // Closed as well, because a search that nobody reads would wait to write for ever.
+                try? output.fileHandleForReading.close()
                 process.terminate()
                 break
             }
