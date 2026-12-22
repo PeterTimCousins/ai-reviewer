@@ -32,6 +32,8 @@ struct ActivityEvent: Sendable, Equatable {
     var detail: String?
     /// Shown when the pointer rests on the outcome.
     var hint: String?
+    /// The scores of what was found, for a review that finished and whose report is still there.
+    var scores: [Int]?
 }
 
 /// How much an error matters to someone deciding whether to keep working.
@@ -182,7 +184,7 @@ func diagnoseReviewerError(_ message: String, sha: String?) -> ActivityDiagnosis
         return ActivityDiagnosis(
             kind: "timeout",
             severity: .attention,
-            advice: "The review ran out of time. \(rerun) If it keeps happening, raise the agent timeout in Settings."
+            advice: "The review ran out of time. \(rerun) If it keeps happening, let agents run for longer under Reviewing in Settings."
         )
     }
     if sha != nil {
@@ -249,7 +251,10 @@ private struct ActivityLedgerEntry {
 
 private struct ActivityReportSummary {
     var verdict: String?
-    var findings: Int
+    /// Score and category of each finding.
+    var findings: [(score: Int, category: String)]
+
+    var scores: [Int] { findings.map(\.score) }
 }
 
 /// Remembers what was read from the ledger, Git and report files, so a refresh every few seconds stays cheap.
@@ -260,6 +265,7 @@ private final class ActivityCache: @unchecked Sendable {
     private var ledgerStamp: String?
     private var recent: [ActivityLedgerEntry] = []
     private var failures: [ActivityLedgerEntry] = []
+    private var reviewed: [ActivityLedgerEntry] = []
     private var subjects: [String: String] = [:]
     private var reports: [String: ActivityReportSummary] = [:]
 
@@ -323,9 +329,18 @@ private final class ActivityCache: @unchecked Sendable {
         lock.lock()
         ledgerStamp = stamp
         recent = Array(entries.prefix(80))
+        reviewed = Array(entries.lazy.filter { $0.kind == .reviewed }.prefix(200))
         failures = failed
         lock.unlock()
         return (Array(entries.prefix(80)), failed)
+    }
+
+    /// The latest finished reviews, further back than the timeline goes.
+    func recentReviews(config: AppConfig) -> [ActivityLedgerEntry] {
+        _ = ledger(config: config)
+        lock.lock()
+        defer { lock.unlock() }
+        return reviewed
     }
 
     func subject(of sha: String, repoPath: String) -> String? {
@@ -357,7 +372,9 @@ private final class ActivityCache: @unchecked Sendable {
             let lines = text.components(separatedBy: .newlines)
             let verdict = lines.first { $0.hasPrefix("VERDICT:") }
                 .map { String($0.dropFirst("VERDICT:".count)).trimmingCharacters(in: .whitespaces).uppercased() }
-            let findings = lines.filter { $0.range(of: #"^\[[0-9]+\|"#, options: .regularExpression) != nil }.count
+            let findings = lines.filter { $0.hasPrefix("[") }.map(ReviewFindingLine.init).compactMap { line in
+                line.score.map { (score: $0, category: line.category) }
+            }
             let summary = ActivityReportSummary(verdict: verdict, findings: findings)
             lock.lock()
             reports[path] = summary
@@ -366,6 +383,14 @@ private final class ActivityCache: @unchecked Sendable {
         }
         return nil
     }
+}
+
+/// What each specialist raised in the latest reviews whose reports can still be read, by the category on its findings.
+func recentFindings(config: AppConfig) -> (reviews: Int, scores: [String: [Int]]) {
+    let reports = ActivityCache.shared.recentReviews(config: config).compactMap {
+        ActivityCache.shared.report(paths: $0.reportPaths)
+    }
+    return (reports.count, Dictionary(grouping: reports.flatMap(\.findings), by: \.category).mapValues { $0.map(\.score) })
 }
 
 /// An error with its quoted paths blanked, so the same failure in different folders groups together.
@@ -574,20 +599,10 @@ func buildActivitySnapshot(config: AppConfig, includeTimeline: Bool = true) -> A
         switch entry.kind {
         case .reviewed:
             if let report = ActivityCache.shared.report(paths: entry.reportPaths) {
-                let count = report.findings == 1 ? "1 finding" : "\(report.findings) findings"
-                switch report.verdict {
-                case "PASS":
-                    event.outcome = "Pass"
-                    event.tone = .pass
-                case "WARN":
-                    event.outcome = count
-                    event.tone = .warn
-                case "FAIL":
-                    event.outcome = count
-                    event.tone = .fail
-                default:
-                    break
-                }
+                let outcome = ReviewOutcome(verdict: report.verdict, scores: report.scores)
+                event.outcome = outcome.text
+                event.tone = outcome.tone
+                event.scores = report.scores
             }
         case .skipped:
             event.outcome = "Skipped"
@@ -847,7 +862,7 @@ extension ActivitySnapshot {
         snapshot.events = [
             ActivityEvent(
                 date: now.addingTimeInterval(-600), title: "feat(cart): keep the basket when the tab is restored",
-                place: "feature-checkout", sha: "a81c03e2f", outcome: "Pass", tone: .pass
+                place: "feature-checkout", sha: "a81c03e2f", outcome: "Clean", tone: .pass, scores: []
             ),
             ActivityEvent(
                 date: now.addingTimeInterval(-2400), title: "fix(login): refresh the session before it expires",
@@ -856,7 +871,7 @@ extension ActivitySnapshot {
             ),
             ActivityEvent(
                 date: now.addingTimeInterval(-7000), title: "feat(orders): cancel what is still unsent",
-                place: "main", sha: "0c9d1e5aa", outcome: "3 findings", tone: .warn
+                place: "main", sha: "0c9d1e5aa", outcome: "1 to look at", tone: .warn, scores: [85, 40, 25]
             ),
             ActivityEvent(
                 date: now.addingTimeInterval(-9000), title: "A worktree was removed while it was being checked",
@@ -886,22 +901,6 @@ private func activityParagraph(_ string: String, size: CGFloat, color: NSColor, 
     return label
 }
 
-@MainActor
-private func activityColor(_ tone: ActivityTone) -> NSColor {
-    switch tone {
-    case .pass:
-        return Theme.pass
-    case .warn:
-        return Theme.warn
-    case .fail:
-        return Theme.fail
-    case .neutral:
-        return Theme.inkMuted
-    case .quiet:
-        return Theme.inkSubtle
-    }
-}
-
 private func activityElapsed(since date: Date, now: Date) -> String {
     let seconds = max(0, Int(now.timeIntervalSince(date)))
     if seconds < 60 {
@@ -914,13 +913,13 @@ private func activityElapsed(since date: Date, now: Date) -> String {
     return "started \(minutes / 60) h \(minutes % 60) min ago"
 }
 
-/// One of the three rows at the top: a coloured dot, what the row is about, and the answer.
+/// One of the answers on the left: a coloured dot, what it is about, and the answer below.
 @MainActor
-private func activityStatusRow(dot: NSColor, label: String, content: [NSView]) -> NSView {
-    let row = NSView()
-    row.translatesAutoresizingMaskIntoConstraints = false
+private func activityAnswer(dot: NSColor, label: String, content: [NSView]) -> NSView {
+    let block = NSView()
+    block.translatesAutoresizingMaskIntoConstraints = false
     let dotView = StatusDot(color: dot)
-    let labelView = textLabel(label, size: 13, weight: .medium)
+    let labelView = textLabel(label, size: 12, color: Theme.inkMuted)
     let stack = NSStackView(views: content)
     stack.orientation = .vertical
     stack.alignment = .leading
@@ -929,21 +928,24 @@ private func activityStatusRow(dot: NSColor, label: String, content: [NSView]) -
     for view in content {
         view.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor).isActive = true
     }
-    row.addSubview(dotView)
-    row.addSubview(labelView)
-    row.addSubview(stack)
+    let line = hairline()
+    for view in [dotView, labelView, stack, line] {
+        block.addSubview(view)
+    }
     NSLayoutConstraint.activate([
-        dotView.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+        dotView.leadingAnchor.constraint(equalTo: block.leadingAnchor, constant: 16),
         dotView.centerYAnchor.constraint(equalTo: labelView.centerYAnchor),
-        labelView.leadingAnchor.constraint(equalTo: dotView.trailingAnchor, constant: 9),
-        labelView.topAnchor.constraint(equalTo: row.topAnchor),
-        stack.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 116),
-        stack.trailingAnchor.constraint(equalTo: row.trailingAnchor),
-        stack.topAnchor.constraint(equalTo: row.topAnchor),
-        stack.bottomAnchor.constraint(equalTo: row.bottomAnchor),
-        row.heightAnchor.constraint(greaterThanOrEqualToConstant: 18)
+        labelView.leadingAnchor.constraint(equalTo: dotView.trailingAnchor, constant: 7),
+        labelView.topAnchor.constraint(equalTo: block.topAnchor, constant: 14),
+        stack.leadingAnchor.constraint(equalTo: block.leadingAnchor, constant: 16),
+        stack.trailingAnchor.constraint(equalTo: block.trailingAnchor, constant: -16),
+        stack.topAnchor.constraint(equalTo: labelView.bottomAnchor, constant: 6),
+        stack.bottomAnchor.constraint(equalTo: block.bottomAnchor, constant: -16),
+        line.leadingAnchor.constraint(equalTo: block.leadingAnchor),
+        line.trailingAnchor.constraint(equalTo: block.trailingAnchor),
+        line.bottomAnchor.constraint(equalTo: block.bottomAnchor)
     ])
-    return row
+    return block
 }
 
 /// Worktree and commit on one quiet line, with only the hash in mono.
@@ -955,7 +957,7 @@ private func activityMetaLabel(place: String?, sha: String?, extra: [String] = [
             meta.append(NSAttributedString(string: "   "))
         }
         meta.append(NSAttributedString(string: string, attributes: [
-            .font: mono ? Theme.mono(11) : Theme.text(11.5),
+            .font: mono ? Theme.mono(11.5) : Theme.text(12),
             .foregroundColor: color
         ]))
     }
@@ -968,20 +970,19 @@ private func activityMetaLabel(place: String?, sha: String?, extra: [String] = [
     for item in extra {
         append(item, color: Theme.inkSubtle)
     }
-    let label = textLabel("", size: 11.5, color: Theme.inkMuted)
+    let label = textLabel("", size: 12, color: Theme.inkMuted)
     label.attributedStringValue = meta
     return label
 }
 
 @MainActor
-private func activityEventRow(_ event: ActivityEvent, timeFormatter: DateFormatter) -> NSView {
+private func activityEventRow(_ event: ActivityEvent) -> NSView {
     let row = NSView()
     row.translatesAutoresizingMaskIntoConstraints = false
-    let time = textLabel(timeFormatter.string(from: event.date), size: 11.5, color: Theme.inkSubtle)
-    time.alignment = .right
+    let time = textLabel(clockTime(event.date), size: 12, color: Theme.inkMuted)
 
     let quiet = event.tone == .quiet
-    let title = textLabel(event.title, size: 13, color: quiet ? Theme.inkMuted : Theme.ink)
+    let title = textLabel(event.title, size: 13, weight: quiet ? .regular : .medium, color: quiet ? Theme.inkMuted : Theme.ink)
     var lines: [NSView] = [title]
     if event.place != nil || event.sha != nil {
         lines.append(activityMetaLabel(place: event.place, sha: event.sha))
@@ -1000,38 +1001,44 @@ private func activityEventRow(_ event: ActivityEvent, timeFormatter: DateFormatt
         view.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor).isActive = true
     }
 
-    let outcome = textLabel(event.outcome, size: 12, weight: .medium, color: activityColor(event.tone))
+    let scale = MiniScaleView(event.scores ?? [])
+    scale.isHidden = event.scores == nil
+    let calm = event.tone == .quiet || event.tone == .neutral
+    let outcome = textLabel(event.outcome, size: 12, weight: calm ? .regular : .semibold, color: toneColor(event.tone))
     outcome.setContentCompressionResistancePriority(.required, for: .horizontal)
     outcome.setContentHuggingPriority(.required, for: .horizontal)
     outcome.toolTip = event.hint
 
-    row.addSubview(time)
-    row.addSubview(stack)
-    row.addSubview(outcome)
+    for view in [time, stack, scale, outcome] {
+        row.addSubview(view)
+    }
     NSLayoutConstraint.activate([
         time.leadingAnchor.constraint(equalTo: row.leadingAnchor),
-        time.widthAnchor.constraint(equalToConstant: 62),
+        time.widthAnchor.constraint(equalToConstant: 58),
         time.firstBaselineAnchor.constraint(equalTo: title.firstBaselineAnchor),
-        stack.leadingAnchor.constraint(equalTo: time.trailingAnchor, constant: 16),
+        stack.leadingAnchor.constraint(equalTo: time.trailingAnchor, constant: 8),
         stack.topAnchor.constraint(equalTo: row.topAnchor),
         stack.bottomAnchor.constraint(equalTo: row.bottomAnchor),
-        stack.trailingAnchor.constraint(lessThanOrEqualTo: outcome.leadingAnchor, constant: -16),
+        stack.trailingAnchor.constraint(lessThanOrEqualTo: event.scores == nil ? outcome.leadingAnchor : scale.leadingAnchor, constant: -16),
+        scale.trailingAnchor.constraint(equalTo: row.trailingAnchor),
+        scale.topAnchor.constraint(equalTo: row.topAnchor),
         outcome.trailingAnchor.constraint(equalTo: row.trailingAnchor),
-        outcome.firstBaselineAnchor.constraint(equalTo: title.firstBaselineAnchor)
+        event.scores == nil
+            ? outcome.firstBaselineAnchor.constraint(equalTo: title.firstBaselineAnchor)
+            : outcome.topAnchor.constraint(equalTo: scale.bottomAnchor, constant: 3),
+        outcome.bottomAnchor.constraint(lessThanOrEqualTo: row.bottomAnchor),
+        outcome.widthAnchor.constraint(greaterThanOrEqualToConstant: 0)
     ])
     return row
 }
 
-/// The whole Activity page as a column: the three answers, then what happened, newest first.
+/// How things stand, as a column: what is running, what went wrong, and what is being watched.
 @MainActor
-func buildActivityPage(
+func buildActivityStatus(
     snapshot: ActivitySnapshot?,
     watcherRunning: Bool,
     queued: Int,
-    filters: [NSView] = [],
     clearErrors: NSView? = nil,
-    hideSkipped: Bool = false,
-    errorsOnly: Bool = false,
     now: Date = Date()
 ) -> NSStackView {
     let page = NSStackView()
@@ -1039,18 +1046,16 @@ func buildActivityPage(
     page.alignment = .leading
     page.spacing = 0
 
-    func add(_ view: NSView, spacingAfter: CGFloat) {
-        page.addArrangedSubview(view)
-        view.widthAnchor.constraint(equalTo: page.widthAnchor).isActive = true
-        page.setCustomSpacing(spacingAfter, after: view)
+    func add(dot: NSColor, label: String, content: [NSView]) {
+        let block = activityAnswer(dot: dot, label: label, content: content)
+        page.addArrangedSubview(block)
+        block.widthAnchor.constraint(equalTo: page.widthAnchor).isActive = true
     }
 
-    let status = FormCard()
-    let rowInsets = NSEdgeInsets(top: 13, left: 16, bottom: 13, right: 16)
-
     guard let snapshot else {
-        status.addBlock(textLabel("Checking what the reviewer is doing…", size: 13, color: Theme.inkMuted), insets: rowInsets)
-        add(status, spacingAfter: 0)
+        add(dot: Theme.inkSubtle, label: "Reviewing", content: [
+            textLabel("Checking what the reviewer is doing…", size: 13, color: Theme.inkMuted)
+        ])
         return page
     }
 
@@ -1078,14 +1083,7 @@ func buildActivityPage(
             color: Theme.inkMuted
         ))
     }
-    status.addBlock(
-        activityStatusRow(
-            dot: snapshot.running.isEmpty ? Theme.inkSubtle : Theme.accent,
-            label: "Reviewing",
-            content: reviewing
-        ),
-        insets: rowInsets
-    )
+    add(dot: snapshot.running.isEmpty ? Theme.inkSubtle : Theme.accent, label: "Reviewing", content: reviewing)
 
     // 2. What went wrong.
     let dayFormatter = DateFormatter()
@@ -1129,11 +1127,12 @@ func buildActivityPage(
         let advice = activityParagraph(
             problem.advice, size: 12, color: problem.needsAction ? Theme.ink : Theme.inkMuted, lines: 3
         )
+        advice.attributedStringValue = findingText(problem.advice, size: 12, color: advice.textColor ?? Theme.ink)
         var when = stampFormatter.string(from: problem.date)
         if problem.count > 1 {
             when = "\(problem.count) times, most recently \(when.prefix(1).lowercased() + when.dropFirst())"
         }
-        let block = NSStackView(views: [title, message, advice, textLabel(when, size: 11.5, color: Theme.inkSubtle)])
+        let block = NSStackView(views: [title, message, advice, textLabel(when, size: 12, color: Theme.inkSubtle)])
         block.orientation = .vertical
         block.alignment = .leading
         block.spacing = 2
@@ -1161,17 +1160,10 @@ func buildActivityPage(
     }
     if let clearErrors, !snapshot.problems.isEmpty || snapshot.olderFailures > 0 {
         let holder = NSStackView(views: [clearErrors])
-        holder.edgeInsets = NSEdgeInsets(top: 6, left: -8, bottom: 0, right: 0)
+        holder.edgeInsets = NSEdgeInsets(top: 6, left: -7, bottom: 0, right: 0)
         errors.append(holder)
     }
-    status.addBlock(
-        activityStatusRow(
-            dot: errorColor,
-            label: "Errors",
-            content: errors
-        ),
-        insets: rowInsets
-    )
+    add(dot: errorColor, label: "Errors", content: errors)
 
     // 3. What is being watched.
     var watching: [NSView] = []
@@ -1203,78 +1195,80 @@ func buildActivityPage(
         names.toolTip = snapshot.worktreeNames.joined(separator: "\n")
         watching.append(names)
     }
-    status.addBlock(
-        activityStatusRow(
-            dot: snapshot.worktreeError != nil ? Theme.fail : (watcherRunning ? Theme.pass : Theme.inkSubtle),
-            label: "Watching",
-            content: watching
-        ),
-        insets: rowInsets
+    add(
+        dot: snapshot.worktreeError != nil ? Theme.fail : (watcherRunning ? Theme.pass : Theme.inkSubtle),
+        label: "Watching",
+        content: watching
     )
-    add(status, spacingAfter: 28)
+    return page
+}
 
-    // What happened, newest first, a card per day.
-    let timeFormatter = DateFormatter()
-    timeFormatter.timeStyle = .short
-    timeFormatter.dateStyle = .none
+enum ActivityFilter: Int {
+    case everything, reviews, errors
+
+    func includes(_ event: ActivityEvent) -> Bool {
+        switch self {
+        case .everything:
+            return true
+        case .reviews:
+            return event.sha != nil && event.outcome != "Skipped"
+        case .errors:
+            return event.outcome.hasPrefix("Error") || event.outcome == "Run failed"
+        }
+    }
+}
+
+/// What happened, newest first, under a heading for each day.
+@MainActor
+func buildActivityTimeline(snapshot: ActivitySnapshot?, filter: ActivityFilter) -> NSStackView {
+    let page = NSStackView()
+    page.orientation = .vertical
+    page.alignment = .leading
+    page.spacing = 0
+
+    func add(_ view: NSView, spacingAfter: CGFloat) {
+        page.addArrangedSubview(view)
+        view.widthAnchor.constraint(equalTo: page.widthAnchor).isActive = true
+        page.setCustomSpacing(spacingAfter, after: view)
+    }
+
+    guard let snapshot else {
+        return page
+    }
+    let shown = snapshot.events.filter(filter.includes)
+    if shown.isEmpty {
+        let text: String
+        switch filter {
+        case _ where snapshot.events.isEmpty:
+            text = "Nothing has been reviewed yet. Commits appear here as the watcher picks them up."
+        case .errors:
+            text = "No errors in what is listed here."
+        default:
+            text = "Everything recent was skipped."
+        }
+        add(textLabel(text, size: 13, color: Theme.inkMuted, wraps: true), spacingAfter: 0)
+        return page
+    }
+
     let headingFormatter = DateFormatter()
     headingFormatter.dateStyle = .full
     headingFormatter.timeStyle = .none
     headingFormatter.doesRelativeDateFormatting = true
-    let calendar = Calendar.current
-
-    if snapshot.events.isEmpty {
-        add(textLabel(
-            "Nothing has been reviewed yet. Commits appear here as the watcher picks them up.",
-            size: 13,
-            color: Theme.inkMuted,
-            wraps: true
-        ), spacingAfter: 0)
-        return page
-    }
-
-    if !filters.isEmpty {
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let filterRow = NSStackView(views: filters + [spacer])
-        filterRow.orientation = .horizontal
-        filterRow.spacing = 8
-        add(filterRow, spacingAfter: 14)
-    }
-
-    let shown = snapshot.events.filter { event in
-        if errorsOnly {
-            return event.outcome.hasPrefix("Error") || event.outcome == "Run failed"
-        }
-        return !(hideSkipped && event.outcome == "Skipped")
-    }
-    if shown.isEmpty {
-        add(textLabel(
-            errorsOnly ? "No errors in what is listed here." : "Everything recent was skipped.",
-            size: 13,
-            color: Theme.inkMuted
-        ), spacingAfter: 0)
-        return page
-    }
-
     var day: Date?
-    var card: FormCard?
+    var section: FormSection?
     for event in shown {
-        let eventDay = calendar.startOfDay(for: event.date)
+        let eventDay = Calendar.current.startOfDay(for: event.date)
         if eventDay != day {
-            if let card {
-                page.setCustomSpacing(22, after: card)
+            if let section {
+                page.setCustomSpacing(24, after: section)
             }
             day = eventDay
-            add(textLabel(headingFormatter.string(from: event.date), size: 12.5, weight: .semibold, color: Theme.inkMuted), spacingAfter: 8)
-            let next = FormCard()
+            add(textLabel(headingFormatter.string(from: event.date), size: 15, weight: .semibold), spacingAfter: 4)
+            let next = FormSection()
             add(next, spacingAfter: 0)
-            card = next
+            section = next
         }
-        card?.addBlock(
-            activityEventRow(event, timeFormatter: timeFormatter),
-            insets: NSEdgeInsets(top: 9, left: 16, bottom: 10, right: 16)
-        )
+        section?.addBlock(activityEventRow(event), top: 10, bottom: 11)
     }
     return page
 }

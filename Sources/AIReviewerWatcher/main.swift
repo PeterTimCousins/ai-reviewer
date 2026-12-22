@@ -5983,7 +5983,8 @@ func loadReviewHistory(
                     reviewPath: reviewPath,
                     localReviewPath: reviewed.localReviewPath,
                     bundlePath: reviewed.bundlePath,
-                    logPath: logPathForReviewPath(reviewed.localReviewPath)
+                    logPath: logPathForReviewPath(reviewed.localReviewPath),
+                    execution: reviewed.execution
                 )
             }
 
@@ -6002,7 +6003,8 @@ func loadReviewHistory(
                     reviewPath: failure.localReviewPath,
                     localReviewPath: failure.localReviewPath,
                     bundlePath: failure.bundlePath,
-                    logPath: logPathForReviewPath(failure.localReviewPath)
+                    logPath: logPathForReviewPath(failure.localReviewPath),
+                    execution: failure.execution
                 )
             }
 
@@ -6259,16 +6261,17 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             case .settings: return "Settings"
             }
         }
+    }
 
-        var symbol: String {
-            switch self {
-            case .reviews: return "checklist"
-            case .logs: return "waveform.path.ecg"
-            case .instructionSet: return "person.2"
-            case .providers: return "cable.connector"
-            case .settings: return "gearshape"
-            }
-        }
+    /// The groups on the Settings page.
+    private enum SettingsGroup: Int, CaseIterable {
+        case project, watching, reviews, app, sizes, storage, tools
+    }
+
+    /// A line in the list of commits: the branch and day above a group, or the commit itself.
+    private enum ReviewListRow: Equatable {
+        case heading(name: String, detail: String)
+        case review(Int)
     }
 
     private enum MenuBadgeState {
@@ -6310,7 +6313,15 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private var queuedManualCommits: [ManualReviewRequest] = []
     private var activeManualCommits = Set<String>()
     private var shownReview: ReviewHistoryItem?
-    private var advancedSettingsVisible = false
+    private var shownFindings: [ReviewFindingLine] = []
+    /// What each page has open in its right-hand part.
+    private var shownSettingsGroup = SettingsGroup.project
+    private var shownAgentID: String?
+    private var shownProvider: AIProvider?
+    private var agentProfile: ReviewProfile?
+    private var agentFindings: (reviews: Int, scores: [String: [Int]])?
+    private var agentRows: [String?: PaneRow] = [:]
+    private var settingsRows: [SettingsGroup: PaneRow] = [:]
     private var configuredAIProvider: AIProvider = .codex
     /// What the form held when it was last filled in or saved; anything different is an unsaved edit.
     private var fieldsBaseline: [String: Any] = [:]
@@ -6378,31 +6389,41 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private let hideDockIconCheckbox = NSSwitch()
     private let reviewStartupCheckbox = NSSwitch()
     private let launchAtLoginCheckbox = NSSwitch()
-    private let statusField = NSTextField(labelWithString: "Idle")
+    private let statusField = MessageLabel(wrappingLabelWithString: "")
+    private let messageView = SurfaceView(fill: Theme.raised, stroke: Theme.edge, radius: 8)
+    private var messageCount = 0
     private let watcherField = NSTextField(labelWithString: "Stopped")
     private let watcherErrorLabel = NSTextField(labelWithString: "")
     private let watcherDot = StatusDot()
     private let engineSummaryLabel = NSTextField(labelWithString: "")
-    private let sectionTitleLabel = NSTextField(labelWithString: "Reviews")
-    private let summaryField = NSTextField(labelWithString: "No repository loaded")
+    private let sectionTitleLabel = textLabel("Reviews", size: 15, weight: .semibold)
+    private let summaryField = textLabel("", size: 12, color: Theme.inkMuted)
     private let contentContainer = NSView()
+    // Sized like the panes will be, so the first layout has room for what is in them.
+    /// The commit that was open when the Reviews page was left.
+    private var lastReviewKey: String?
+    private let listPane = NSView(frame: NSRect(x: 0, y: 0, width: Theme.listWidth, height: 800))
+    private let mainPane = NSView(frame: NSRect(x: 0, y: 0, width: 700, height: 800))
+    private let saveBar = SurfaceView(fill: Theme.list)
+    private var saveBarCheck = 0
     private var sidebarItems: [MainSection: SidebarItem] = [:]
     private let reviewTableView = NSTableView()
     private let reviewDetailStack = NSStackView()
-    private var reviewActionRow = NSView()
-    private var reviewArtifactSummaries: [String: (verdict: String?, findings: Int)] = [:]
+    private var reviewRows: [ReviewListRow] = []
+    private var reviewArtifactSummaries: [String: (verdict: String?, scores: [Int])] = [:]
     private let reviewsSplitViewIdentifier = NSUserInterfaceItemIdentifier("reviewsSplitView")
-    private let reviewsSplitWidthDefaultsKey = "reviewsSplitView.leftWidth.v5"
+    private static let smallestListWidth: CGFloat = 320
+    private static let smallestMainWidth: CGFloat = 440
+    private let reviewsSplitWidthDefaultsKey = "reviewsSplitView.leftWidth.v6"
     private var activitySnapshot: ActivitySnapshot?
     private var activityLoading = false
     private var activityNeedsReload = false
     private var activityTimer: Timer?
     private var activityShowsSample = false
-    private let activityErrorsOnlyChip = ChipButton("Errors only", target: nil, action: nil)
-    private let activityHideSkippedChip = ChipButton("Hide skipped", target: nil, action: nil)
-    private let hideCompletedReviewsCheckbox = ChipButton("Hide completed", target: nil, action: nil)
-    private let hideSkippedReviewsCheckbox = ChipButton("Hide skipped", target: nil, action: nil)
-    private var rerunReviewButton: NSButton?
+    /// The Activity page is on screen, so a redraw keeps its place.
+    private var activityIsShown = false
+    private lazy var activityFilter = segments(["All", "Reviews", "Errors"], #selector(activityFilterChanged))
+    private lazy var reviewFilter = segments(["All", "Needs a look", "Not reviewed"], #selector(reviewFilterChanged))
     private var queueFailedPendingButton: NSButton?
     private var checkProvidersButton: NSButton?
     private var providerHealth: [AIProvider: ProviderHealth] = [:]
@@ -6410,10 +6431,6 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private var modelListRefreshing = false
     private var providerLatestCheckedAt: Date?
     private var providerHealthChecking = false
-    private var openLogsFolderButton: NSButton?
-    private var openReviewButton: NSButton?
-    private var openBundleButton: NSButton?
-    private var primaryActionButton: ActionButton?
     private var startWatcherButton: NSButton?
     private var stopWatcherButton: NSButton?
     private var watcherStatusMenuItem: NSMenuItem?
@@ -6524,8 +6541,11 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             guard let index = reviewItems.firstIndex(where: matches) else {
                 return false
             }
-            reviewTableView.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
-            reviewTableView.scrollRowToVisible(max(0, index - 3))
+            guard let row = tableRow(ofReview: index) else {
+                return false
+            }
+            reviewTableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+            reviewTableView.scrollRowToVisible(row)
             return true
         }
 
@@ -6542,33 +6562,58 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                 self.activitySnapshot = nil
                 self.watcherRunning = false
                 self.showSection(.instructionSet)
-                after(0.8) {
+                after(1.5) {
                     capture("agents")
-                    if let scroll = self.contentContainer.subviews.first as? NSScrollView {
-                        scroll.contentView.scroll(to: NSPoint(x: 0, y: 760))
-                        scroll.reflectScrolledClipView(scroll.contentView)
-                        capture("agents-list")
-                    }
-                    self.showSection(.providers)
-                    self.whenProviderHealthSettles {
-                    capture("providers")
-                    if let scroll = self.contentContainer.subviews.first as? NSScrollView {
-                        scroll.contentView.scroll(to: NSPoint(x: 0, y: 560))
-                        scroll.reflectScrolledClipView(scroll.contentView)
-                        capture("providers-more")
-                    }
-                    self.showSection(.settings)
-                    after(0.6) {
-                        capture("settings")
-                        self.advancedSettingsVisible = true
-                        self.showSection(.settings)
-                        after(0.6) {
-                            capture("settings-advanced")
-                            completion(written)
+                    self.showAgent(self.agentProfile?.agents.dropFirst().first?.id)
+                    after(0.3) {
+                        capture("agents-one")
+                        self.showSection(.providers)
+                        self.whenProviderHealthSettles {
+                            capture("providers")
+                            self.shownProvider = .openrouter
+                            self.showProvidersPage()
+                            after(0.3) {
+                                capture("providers-other")
+                                self.showSection(.settings)
+                                captureSettings(SettingsGroup.allCases)
+                            }
                         }
                     }
+                }
+            }
+        }
+
+        /// The smallest window, with an edit that is discarded again before anything could save it.
+        func captureUnsavedEdit() {
+            showSettingsGroup(.watching)
+            pollIntervalField.stringValue += "0"
+            updateSaveBar()
+            window.setContentSize(NSSize(width: 1_000, height: 640))
+            after(0.3) {
+                capture("settings-unsaved")
+                self.discardEdits()
+                self.showSection(.instructionSet)
+                self.showAgent(self.agentProfile?.agents.dropFirst().first?.id)
+                after(0.5) {
+                    capture("agents-small")
+                    self.showSection(.reviews)
+                    after(0.5) {
+                        capture("reviews-small")
+                        completion(written)
                     }
                 }
+            }
+        }
+
+        func captureSettings(_ groups: [SettingsGroup]) {
+            guard let group = groups.first else {
+                captureUnsavedEdit()
+                return
+            }
+            showSettingsGroup(group)
+            after(0.3) {
+                capture("settings-\(group)")
+                captureSettings(Array(groups.dropFirst()))
             }
         }
 
@@ -6582,14 +6627,14 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             after(0.5) {
                 capture("reviews")
                 let foundFindings = selectRow { item in
-                    item.status == .completed && self.artifactSummary(for: item).findings > 0
+                    item.status == .completed && self.artifactSummary(for: item).scores.contains { $0 >= ReviewScore.warn }
                 }
                 after(0.5) {
                     if foundFindings {
                         capture("reviews-findings")
                     }
                     let foundPass = selectRow { item in
-                        item.status == .completed && self.artifactSummary(for: item).verdict == "PASS"
+                        item.status == .completed && self.artifactSummary(for: item).verdict == "PASS" && self.artifactSummary(for: item).scores.isEmpty
                     }
                     after(0.5) {
                         if foundPass {
@@ -6667,6 +6712,20 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         expect((try? Data(contentsOf: configURL)) == original, "opening pages changed the file")
 
+        // Every page can be resized, down to the smallest window.
+        for section in MainSection.inSidebarOrder {
+            showSection(section)
+            for size in [NSSize(width: 1_400, height: 900), NSSize(width: 1_000, height: 640)] {
+                window?.setContentSize(size)
+                window?.layoutIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+                let shown = window?.contentView?.frame.size ?? .zero
+                expect(shown == size, "\(section) is \(shown) in a window of \(size)")
+            }
+        }
+        showSection(.reviews)
+        expect((try? Data(contentsOf: configURL)) == original, "resizing changed the file")
+
         // One edit changes one thing, and a change made in Terminal meanwhile stays.
         showSection(.settings)
         changeInTerminal(["sweepDepth": 77])
@@ -6675,6 +6734,15 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             showSection(.reviews)
         }
 
+        // Minutes and KB on the page are seconds and bytes in the file.
+        showSection(.settings)
+        changes("minutes and KB", ["codexTimeoutSeconds": 90, "maxSnapshotBytes": 123_456]) {
+            codexTimeoutField.stringValue = "1.5"
+            maxSnapshotField.stringValue = "123.456"
+            saveSettings()
+        }
+        expect(codexTimeoutField.stringValue == "1.5", "90 seconds is shown as \(codexTimeoutField.stringValue)")
+
         // A mistake is named and keeps the saved value, and the edit next to it is still saved.
         showSection(.settings)
         changes("one bad number", ["maxParallelReviews": 5]) {
@@ -6682,7 +6750,7 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             maxParallelField.stringValue = "5"
             saveSettings()
         }
-        expect(statusField.stringValue.contains("Check every must be"), "the bad number was not named")
+        expect(statusField.stringValue.contains("Check for commits every must be"), "the bad number was not named")
         changes("missing profile", [:]) {
             pollIntervalField.stringValue = "25"
             reviewProfileField.stringValue = "/nowhere/profile.json"
@@ -6690,6 +6758,22 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         expect(statusField.stringValue.contains("/nowhere/profile.json"), "the missing profile was not named")
         reviewProfileField.stringValue = (onDisk()["reviewProfilePath"] as? String) ?? ""
+
+        // The save bar is there only while something is unsaved, and Discard puts everything back.
+        updateSaveBar()
+        expect(saveBar.isHidden, "the save bar shows with nothing to save")
+        changes("discard", [:]) {
+            pollIntervalField.stringValue = "99"
+            reviewStartupCheckbox.state = reviewStartupCheckbox.state == .on ? .off : .on
+            updateSaveBar()
+            expect(!saveBar.isHidden, "the save bar does not show an unsaved edit")
+            showSettingsGroup(.sizes)
+            expect(pollIntervalField.stringValue == "99", "opening another group lost an edit")
+            expect(!saveBar.isHidden, "opening another group hid the save bar")
+            discardEdits()
+            expect(saveBar.isHidden, "the save bar stays after Discard")
+            showSection(.reviews)
+        }
 
         // Models and effort: only the one that was changed.
         showSection(.instructionSet)
@@ -7089,59 +7173,10 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         let root = SurfaceView(fill: Theme.page)
         let sidebar = buildSidebar()
         let sidebarEdge = hairline(vertical: true)
-
-        // The title bar is hidden, so the top bar is what you drag the window by.
-        let topBar = WindowDragView()
-        topBar.translatesAutoresizingMaskIntoConstraints = false
-
-        sectionTitleLabel.font = Theme.text(15, .semibold)
-        sectionTitleLabel.textColor = Theme.ink
-        sectionTitleLabel.translatesAutoresizingMaskIntoConstraints = false
-        sectionTitleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        sectionTitleLabel.setContentHuggingPriority(.required, for: .horizontal)
-
-        summaryField.font = Theme.text(12)
-        summaryField.textColor = Theme.inkMuted
-        summaryField.lineBreakMode = .byTruncatingTail
-        summaryField.maximumNumberOfLines = 1
-        summaryField.translatesAutoresizingMaskIntoConstraints = false
-        summaryField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        let queueButton = ActionButton("Review pending commits", target: self, action: #selector(queueFailedAndPendingReviews))
-        let logsFolderButton = ActionButton("Open logs folder", target: self, action: #selector(openLogs))
-        let checkButton = ActionButton("Check again", target: self, action: #selector(checkProvidersAgain))
-        checkButton.isHidden = true
-        checkProvidersButton = checkButton
-        let primaryButton = ActionButton("Refresh", target: self, action: #selector(refreshCurrentView))
-        queueButton.isEnabled = false
-        logsFolderButton.isHidden = true
-        queueFailedPendingButton = queueButton
-        openLogsFolderButton = logsFolderButton
-        primaryActionButton = primaryButton
-
-        let actions = NSStackView(views: [queueButton, logsFolderButton, checkButton, primaryButton])
-        actions.orientation = .horizontal
-        actions.alignment = .centerY
-        actions.spacing = 8
-        actions.translatesAutoresizingMaskIntoConstraints = false
-        actions.setContentHuggingPriority(.required, for: .horizontal)
-
-        topBar.addSubview(sectionTitleLabel)
-        topBar.addSubview(summaryField)
-        topBar.addSubview(actions)
-
-        let topEdge = hairline()
         contentContainer.translatesAutoresizingMaskIntoConstraints = false
-
-        let statusEdge = hairline()
-        statusField.font = Theme.text(11.5)
-        statusField.textColor = Theme.inkMuted
-        statusField.lineBreakMode = .byTruncatingMiddle
-        statusField.maximumNumberOfLines = 1
-        statusField.translatesAutoresizingMaskIntoConstraints = false
-        statusField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        for view in [sidebar, sidebarEdge, topBar, topEdge, contentContainer, statusEdge, statusField] {
+        buildSaveBar()
+        buildMessageView()
+        for view in [sidebar, sidebarEdge, contentContainer, messageView] {
             root.addSubview(view)
         }
         window.contentView = root
@@ -7154,43 +7189,276 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             sidebarEdge.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor),
             sidebarEdge.topAnchor.constraint(equalTo: root.topAnchor),
             sidebarEdge.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-
-            topBar.leadingAnchor.constraint(equalTo: sidebarEdge.trailingAnchor),
-            topBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            topBar.topAnchor.constraint(equalTo: root.topAnchor),
-            topBar.heightAnchor.constraint(equalToConstant: Theme.topBarHeight),
-            sectionTitleLabel.leadingAnchor.constraint(equalTo: topBar.leadingAnchor, constant: 24),
-            sectionTitleLabel.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
-            summaryField.leadingAnchor.constraint(equalTo: sectionTitleLabel.trailingAnchor, constant: 12),
-            summaryField.firstBaselineAnchor.constraint(equalTo: sectionTitleLabel.firstBaselineAnchor),
-            summaryField.trailingAnchor.constraint(lessThanOrEqualTo: actions.leadingAnchor, constant: -16),
-            actions.trailingAnchor.constraint(equalTo: topBar.trailingAnchor, constant: -16),
-            actions.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
-
-            topEdge.leadingAnchor.constraint(equalTo: topBar.leadingAnchor),
-            topEdge.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            topEdge.topAnchor.constraint(equalTo: topBar.bottomAnchor),
-
-            contentContainer.leadingAnchor.constraint(equalTo: topBar.leadingAnchor),
+            contentContainer.leadingAnchor.constraint(equalTo: sidebarEdge.trailingAnchor),
             contentContainer.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            contentContainer.topAnchor.constraint(equalTo: topEdge.bottomAnchor),
-            contentContainer.bottomAnchor.constraint(equalTo: statusEdge.topAnchor),
-
-            statusEdge.leadingAnchor.constraint(equalTo: topBar.leadingAnchor),
-            statusEdge.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            statusEdge.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -28),
-            statusField.leadingAnchor.constraint(equalTo: topBar.leadingAnchor, constant: 24),
-            statusField.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -24),
-            statusField.centerYAnchor.constraint(equalTo: root.bottomAnchor, constant: -14)
+            contentContainer.topAnchor.constraint(equalTo: root.topAnchor),
+            contentContainer.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            messageView.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+            messageView.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -64),
+            messageView.widthAnchor.constraint(lessThanOrEqualToConstant: 440)
         ])
 
+        let center = NotificationCenter.default
+        for name in [NSControl.textDidChangeNotification, NSText.didChangeNotification, NSComboBox.selectionDidChangeNotification] {
+            center.addObserver(self, selector: #selector(formEdited), name: name, object: nil)
+        }
         self.window = window
+    }
+
+    /// Shown at the foot of a page with settings while something on it has not been saved.
+    private func buildSaveBar() {
+        let label = textLabel("You have unsaved changes.", size: 13)
+        let discard = ActionButton("Discard", target: self, action: #selector(discardEdits))
+        let save = ActionButton("Save changes", style: .primary, target: self, action: #selector(saveSettings))
+        let edge = hairline()
+        saveBar.isHidden = true
+        for view in [edge, label, discard, save] {
+            saveBar.addSubview(view)
+        }
+        NSLayoutConstraint.activate([
+            saveBar.heightAnchor.constraint(equalToConstant: 48),
+            edge.leadingAnchor.constraint(equalTo: saveBar.leadingAnchor),
+            edge.trailingAnchor.constraint(equalTo: saveBar.trailingAnchor),
+            edge.topAnchor.constraint(equalTo: saveBar.topAnchor),
+            label.leadingAnchor.constraint(equalTo: saveBar.leadingAnchor, constant: Theme.paneInset),
+            label.centerYAnchor.constraint(equalTo: saveBar.centerYAnchor),
+            save.trailingAnchor.constraint(equalTo: saveBar.trailingAnchor, constant: -20),
+            save.centerYAnchor.constraint(equalTo: saveBar.centerYAnchor),
+            discard.trailingAnchor.constraint(equalTo: save.leadingAnchor, constant: -8),
+            discard.centerYAnchor.constraint(equalTo: saveBar.centerYAnchor),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: discard.leadingAnchor, constant: -12)
+        ])
+    }
+
+    /// What just happened, over the bottom corner for as long as it takes to read.
+    private func buildMessageView() {
+        statusField.font = Theme.text(13)
+        statusField.textColor = Theme.ink
+        statusField.isSelectable = true
+        statusField.maximumNumberOfLines = 6
+        statusField.translatesAutoresizingMaskIntoConstraints = false
+        statusField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        messageView.addSubview(statusField)
+        messageView.isHidden = true
+        statusField.pin(to: messageView, NSEdgeInsets(top: 10, left: 14, bottom: 10, right: 14))
+        statusField.onChange = { [weak self] message in
+            self?.showMessage(message)
+        }
+    }
+
+    private func showMessage(_ message: String) {
+        messageCount += 1
+        let shown = messageCount
+        messageView.isHidden = message.isEmpty || snapshotMode
+        guard !messageView.isHidden else {
+            return
+        }
+        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested, userInfo: [
+            .announcement: message, .priority: NSAccessibilityPriorityLevel.medium.rawValue
+        ])
+        DispatchQueue.main.asyncAfter(deadline: .now() + min(20, 4 + Double(message.count) * 0.06)) { [weak self] in
+            MainActor.assumeIsolated {
+                if let self, self.messageCount == shown {
+                    self.messageView.isHidden = true
+                }
+            }
+        }
+    }
+
+    /// Something on a page with settings was changed. Looked at once typing pauses, because comparing reads files.
+    @objc private func formEdited() {
+        guard activeSection.isForm else {
+            return
+        }
+        saveBarCheck += 1
+        let check = saveBarCheck
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+            MainActor.assumeIsolated {
+                if let self, self.saveBarCheck == check {
+                    self.updateSaveBar()
+                }
+            }
+        }
+    }
+
+    private func updateSaveBar() {
+        saveBar.isHidden = !activeSection.isForm || settingsProblem != nil || !hasUnsavedEdits
+        if activeSection == .instructionSet {
+            updateAgentRows()
+        } else if activeSection == .settings {
+            updateSettingsRows()
+        }
+    }
+
+    @objc private func discardEdits() {
+        window?.makeFirstResponder(nil)
+        loadConfigIntoFields()
+        refreshLoginItemCheckbox()
+        saveBar.isHidden = true
+        showSection(activeSection)
+    }
+
+    private func segments(_ labels: [String], _ action: Selector) -> NSSegmentedControl {
+        let control = NSSegmentedControl(labels: labels, trackingMode: .selectOne, target: self, action: action)
+        control.selectedSegment = 0
+        control.segmentDistribution = .fillEqually
+        control.translatesAutoresizingMaskIntoConstraints = false
+        return control
+    }
+
+    private func iconButton(_ symbol: String, _ label: String, _ action: Selector) -> NSButton {
+        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: label) ?? NSImage()
+        let button = NSButton(image: image, target: self, action: action)
+        button.isBordered = false
+        button.contentTintColor = Theme.inkMuted
+        button.toolTip = label
+        button.setAccessibilityLabel(label)
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.widthAnchor.constraint(equalToConstant: 26).isActive = true
+        button.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        return button
+    }
+
+    /// The two parts every page has: a list under the page's name, and one thing in full next to it.
+    private func showPanes(title: String, actions: [NSView] = [], filter: NSView? = nil, list: NSView, main: NSView) {
+        // The title bar is hidden, so the top of the list is what you drag the window by.
+        let header = WindowDragView()
+        let edge = hairline()
+        let listBackground = SurfaceView(fill: Theme.list)
+        sectionTitleLabel.stringValue = title
+        let titles = NSStackView(views: [sectionTitleLabel, summaryField])
+        titles.orientation = .vertical
+        titles.alignment = .leading
+        titles.spacing = 1
+        let buttons = NSStackView(views: actions)
+        buttons.orientation = .horizontal
+        buttons.spacing = 4
+        buttons.setHuggingPriority(.required, for: .horizontal)
+        for view in [titles, buttons] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            header.addSubview(view)
+        }
+        header.addSubview(edge)
+        for view in [listBackground, header, list] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            listPane.addSubview(view)
+        }
+        var constraints = [
+            header.leadingAnchor.constraint(equalTo: listPane.leadingAnchor),
+            header.trailingAnchor.constraint(equalTo: listPane.trailingAnchor),
+            header.topAnchor.constraint(equalTo: listPane.topAnchor),
+            titles.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 16),
+            titles.topAnchor.constraint(equalTo: header.topAnchor, constant: 14),
+            titles.trailingAnchor.constraint(lessThanOrEqualTo: buttons.leadingAnchor, constant: -8),
+            buttons.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -12),
+            buttons.centerYAnchor.constraint(equalTo: sectionTitleLabel.centerYAnchor),
+            edge.leadingAnchor.constraint(equalTo: header.leadingAnchor),
+            edge.trailingAnchor.constraint(equalTo: header.trailingAnchor),
+            edge.bottomAnchor.constraint(equalTo: header.bottomAnchor),
+            list.leadingAnchor.constraint(equalTo: listPane.leadingAnchor),
+            list.trailingAnchor.constraint(equalTo: listPane.trailingAnchor),
+            list.topAnchor.constraint(equalTo: header.bottomAnchor),
+            list.bottomAnchor.constraint(equalTo: listPane.bottomAnchor)
+        ]
+        if let filter {
+            header.addSubview(filter)
+            constraints += [
+                filter.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 14),
+                filter.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -14),
+                filter.topAnchor.constraint(equalTo: titles.bottomAnchor, constant: 9),
+                filter.bottomAnchor.constraint(equalTo: edge.topAnchor, constant: -11)
+            ]
+        } else {
+            constraints.append(titles.bottomAnchor.constraint(equalTo: edge.topAnchor, constant: -13))
+        }
+        listBackground.pin(to: listPane)
+        NSLayoutConstraint.activate(constraints)
+        for view in listPane.subviews where ![listBackground, header, list].contains(view) {
+            view.removeFromSuperview()
+        }
+        showMain(main)
+        if currentReviewsSplitView() == nil {
+            replaceContent(with: buildSplitView())
+        }
+    }
+
+    /// Replaces what is shown in full, at the top or where the previous one had been scrolled to.
+    private func showMain(_ view: NSView, keepingScroll: Bool = false) {
+        let offset = keepingScroll ? mainScroll?.contentView.bounds.origin.y ?? 0 : 0
+        mainPane.subviews.forEach { $0.removeFromSuperview() }
+        let drag = WindowDragView()
+        let stack = NSStackView(views: [drag, view, saveBar])
+        stack.orientation = .vertical
+        stack.spacing = 0
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        mainPane.addSubview(stack)
+        stack.pin(to: mainPane)
+        drag.heightAnchor.constraint(equalToConstant: 14).isActive = true
+        for part in [drag, view, saveBar] {
+            part.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        }
+        if offset > 0, let scroll = view as? NSScrollView {
+            mainPane.layoutSubtreeIfNeeded()
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: offset))
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
+    }
+
+    private var mainScroll: NSScrollView? {
+        mainPane.subviews.first?.subviews.compactMap { $0 as? NSScrollView }.first
+    }
+
+    /// A short list, such as the agents or the engines.
+    private func rowList(_ rows: [NSView]) -> NSScrollView {
+        let stack = NSStackView(views: rows)
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 0
+        for row in rows {
+            row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        }
+        return scrollPage(stack, horizontalInset: 0, top: 0, bottom: 12)
+    }
+
+    private func listHeading(_ name: String, detail: String = "") -> NSView {
+        let label = textLabel("", size: 12)
+        label.attributedStringValue = headingText(name: name, detail: detail)
+        let holder = NSView()
+        holder.translatesAutoresizingMaskIntoConstraints = false
+        holder.addSubview(label)
+        label.pin(to: holder, NSEdgeInsets(top: 16, left: 16, bottom: 6, right: 16))
+        return holder
+    }
+
+    /// The name of the thing being shown, a quiet line about it, and what can be done with it.
+    private func pageHead(_ title: String, detail: String = "", actions: [NSView] = []) -> NSStackView {
+        let heading = textLabel(title, size: 19, weight: .semibold, wraps: true)
+        let head = NSStackView(views: [heading])
+        head.orientation = .vertical
+        head.alignment = .leading
+        head.spacing = 5
+        heading.widthAnchor.constraint(equalTo: head.widthAnchor).isActive = true
+        if !detail.isEmpty {
+            let line = textLabel(detail, size: 13, color: Theme.inkMuted, wraps: true)
+            head.addArrangedSubview(line)
+            line.widthAnchor.constraint(equalTo: head.widthAnchor).isActive = true
+        }
+        if !actions.isEmpty, let last = head.arrangedSubviews.last {
+            head.setCustomSpacing(13, after: last)
+            head.addArrangedSubview(actionRow(actions))
+        }
+        return head
+    }
+
+    private func actionRow(_ actions: [NSView]) -> NSStackView {
+        let row = NSStackView(views: actions)
+        row.orientation = .horizontal
+        row.spacing = 8
+        return row
     }
 
     private func buildSidebar() -> NSView {
         let sidebar = SurfaceView(fill: Theme.panel)
-
-        let appName = textLabel("AI Reviewer", size: 13, weight: .semibold)
 
         let navigation = NSStackView()
         navigation.orientation = .vertical
@@ -7198,7 +7466,7 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         navigation.spacing = 2
         navigation.translatesAutoresizingMaskIntoConstraints = false
         for section in MainSection.inSidebarOrder {
-            let item = SidebarItem(title: section.title, symbol: section.symbol) { [weak self] in
+            let item = SidebarItem(title: section.title) { [weak self] in
                 self?.showSection(section)
             }
             sidebarItems[section] = item
@@ -7206,14 +7474,14 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             item.widthAnchor.constraint(equalTo: navigation.widthAnchor).isActive = true
         }
 
-        watcherField.font = Theme.text(12, .medium)
+        watcherField.font = Theme.text(13, .semibold)
         watcherField.textColor = Theme.ink
         watcherField.lineBreakMode = .byWordWrapping
         watcherField.maximumNumberOfLines = 3
         watcherField.translatesAutoresizingMaskIntoConstraints = false
         watcherField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        watcherErrorLabel.font = Theme.text(11.5)
+        watcherErrorLabel.font = Theme.text(12)
         watcherErrorLabel.textColor = Theme.fail
         watcherErrorLabel.lineBreakMode = .byWordWrapping
         watcherErrorLabel.maximumNumberOfLines = 4
@@ -7221,44 +7489,41 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         watcherErrorLabel.translatesAutoresizingMaskIntoConstraints = false
         watcherErrorLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        engineSummaryLabel.font = Theme.text(11.5)
+        engineSummaryLabel.font = Theme.text(12)
         engineSummaryLabel.textColor = Theme.inkMuted
-        engineSummaryLabel.lineBreakMode = .byTruncatingMiddle
-        engineSummaryLabel.maximumNumberOfLines = 2
+        engineSummaryLabel.lineBreakMode = .byWordWrapping
+        engineSummaryLabel.maximumNumberOfLines = 3
         engineSummaryLabel.translatesAutoresizingMaskIntoConstraints = false
         engineSummaryLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
+        // Next to the state it changes, and quiet: stopping is rarely what anyone wants.
+        let stop = iconButton("pause.fill", "Stop watching", #selector(stopWatching))
         let watcherRow = NSView()
         watcherRow.translatesAutoresizingMaskIntoConstraints = false
         watcherRow.addSubview(watcherDot)
         watcherRow.addSubview(watcherField)
+        watcherRow.addSubview(stop)
 
         let start = ActionButton("Start watching", style: .primary, target: self, action: #selector(startWatching))
-        let stop = ActionButton("Stop watching", target: self, action: #selector(stopWatching))
-        for button in [start, stop] {
-            button.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        }
+        start.setContentHuggingPriority(.defaultLow, for: .horizontal)
         stop.isHidden = true
         startWatcherButton = start
         stopWatcherButton = stop
 
-        let footer = NSStackView(views: [watcherRow, watcherErrorLabel, engineSummaryLabel, start, stop])
+        let footer = NSStackView(views: [watcherRow, watcherErrorLabel, engineSummaryLabel, start])
         footer.orientation = .vertical
         footer.alignment = .leading
-        footer.spacing = 8
+        footer.spacing = 4
         footer.setCustomSpacing(12, after: engineSummaryLabel)
         footer.translatesAutoresizingMaskIntoConstraints = false
         for view in footer.arrangedSubviews {
             view.widthAnchor.constraint(equalTo: footer.widthAnchor).isActive = true
         }
 
-        let footerEdge = hairline()
         let dragStrip = WindowDragView()
         dragStrip.translatesAutoresizingMaskIntoConstraints = false
         sidebar.addSubview(dragStrip)
-        sidebar.addSubview(appName)
         sidebar.addSubview(navigation)
-        sidebar.addSubview(footerEdge)
         sidebar.addSubview(footer)
         NSLayoutConstraint.activate([
             dragStrip.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor),
@@ -7266,36 +7531,40 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             dragStrip.topAnchor.constraint(equalTo: sidebar.topAnchor),
             dragStrip.bottomAnchor.constraint(equalTo: navigation.topAnchor),
             // Clears the window's close, minimise and zoom buttons.
-            appName.topAnchor.constraint(equalTo: sidebar.topAnchor, constant: 46),
-            appName.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 20),
-            navigation.topAnchor.constraint(equalTo: appName.bottomAnchor, constant: 14),
+            navigation.topAnchor.constraint(equalTo: sidebar.topAnchor, constant: 46),
             navigation.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 10),
             navigation.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -10),
 
-            watcherDot.leadingAnchor.constraint(equalTo: watcherRow.leadingAnchor, constant: 2),
-            watcherDot.topAnchor.constraint(equalTo: watcherRow.topAnchor, constant: 4),
+            watcherDot.leadingAnchor.constraint(equalTo: watcherRow.leadingAnchor),
+            watcherDot.topAnchor.constraint(equalTo: watcherRow.topAnchor, constant: 5),
             watcherField.leadingAnchor.constraint(equalTo: watcherDot.trailingAnchor, constant: 8),
-            watcherField.trailingAnchor.constraint(equalTo: watcherRow.trailingAnchor),
+            watcherField.trailingAnchor.constraint(equalTo: stop.leadingAnchor, constant: -4),
+            stop.trailingAnchor.constraint(equalTo: watcherRow.trailingAnchor, constant: 6),
+            stop.centerYAnchor.constraint(equalTo: watcherDot.centerYAnchor),
             watcherField.topAnchor.constraint(equalTo: watcherRow.topAnchor),
             watcherField.bottomAnchor.constraint(equalTo: watcherRow.bottomAnchor),
 
-            footerEdge.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor),
-            footerEdge.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor),
-            footerEdge.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -14),
-            footer.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 16),
+            footer.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 20),
             footer.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -16),
             footer.bottomAnchor.constraint(equalTo: sidebar.bottomAnchor, constant: -16)
         ])
         return sidebar
     }
 
-    /// Shows which engine and default model reviews will use, under the watcher status.
+    /// Shows which model reviews will use, under the watcher status.
     private func updateEngineSummary(config: AppConfig) {
-        let provider = config.resolvedAIProvider
-        let model = config.instructionSet?.resolvedProviderDefaultModel(for: provider)
-            ?? instructionSetDraft.resolvedProviderDefaultModel(for: provider) ?? "engine default model"
-        engineSummaryLabel.stringValue = "\(reviewAgentIdentity(config: config))\n\(model)"
-        engineSummaryLabel.toolTip = "Review engine and default model. Change them on the Agents page."
+        engineSummaryLabel.stringValue = "\(reviewAgentIdentity(config: config))\n\(modelInWords(for: config.resolvedAIProvider, in: config.instructionSet))"
+        engineSummaryLabel.toolTip = "Review engine, default model and effort. Change them on the Agents page."
+    }
+
+    /// "claude-opus-5-6, medium": what an engine uses when an agent does not choose for itself.
+    private func modelInWords(for provider: AIProvider, in saved: InstructionSet?) -> String {
+        guard let model = saved?.resolvedProviderDefaultModel(for: provider)
+            ?? instructionSetDraft.resolvedProviderDefaultModel(for: provider) else {
+            return "engine default model"
+        }
+        let effort = saved?.providerDefaultReasoningEffort(for: provider) ?? instructionSetDraft.providerDefaultReasoningEffort(for: provider)
+        return [model, effort].compactMap { $0 }.joined(separator: ", ")
     }
 
     private func replaceContent(with view: NSView) {
@@ -7314,6 +7583,7 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         let preservedWindowFrame = window?.frame
         if activeSection == .reviews, section != .reviews {
             persistReviewsSplitWidth()
+            lastReviewKey = selectedReviewItem()?.ledgerKey
             selectedReviewIndex = nil
             reviewTableView.deselectAll(nil)
             clearReviewDetail()
@@ -7323,6 +7593,7 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
 
         activeSection = section
+        activityIsShown = false
         if section != .logs {
             activityTimer?.invalidate()
             activityTimer = nil
@@ -7330,42 +7601,29 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         for (key, item) in sidebarItems {
             item.isSelected = key == section
         }
-        let savesChanges = section.isForm
-        checkProvidersButton?.isHidden = section != .providers
-        primaryActionButton?.label = savesChanges ? "Save changes" : "Refresh"
-        primaryActionButton?.style = savesChanges ? .primary : .secondary
-        queueFailedPendingButton?.isHidden = section != .reviews || queueFailedPendingButton?.isEnabled != true
-        openLogsFolderButton?.isHidden = section != .logs
+        saveBar.isHidden = true
+        summaryField.isHidden = false
 
         switch section {
         case .reviews:
-            sectionTitleLabel.stringValue = "Reviews"
-            replaceContent(with: buildReviewsView())
+            showReviewsPage()
             if reviewsViewerIsVisible {
                 refreshReviewHistory()
             }
         case .logs:
-            sectionTitleLabel.stringValue = "Activity"
-            summaryField.stringValue = activitySnapshot == nil ? "Checking…" : ""
-            replaceContent(with: buildLogsView())
             redrawActivity()
             refreshActivity()
             startActivityTimer()
         case .settings:
-            sectionTitleLabel.stringValue = "Settings"
-            summaryField.stringValue = "Project, automation and storage"
-            replaceContent(with: buildSettingsView())
+            showSettingsPage()
         case .instructionSet:
-            sectionTitleLabel.stringValue = "Agents"
-            summaryField.stringValue = "The engine, models and prompts behind each review"
             keepingEdits {
-                replaceContent(with: buildInstructionSetView())
+                showAgentsPage()
             }
             refreshModelChoices()
+            refreshAgentFindings()
         case .providers:
-            sectionTitleLabel.stringValue = "Providers"
-            updateProvidersSummary()
-            replaceContent(with: buildProvidersView())
+            showProvidersPage()
             refreshProviderHealth(includeLatest: true, force: false)
         }
         if section != .instructionSet {
@@ -7374,17 +7632,8 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         if let preservedWindowFrame {
             window?.setFrame(preservedWindowFrame, display: false)
         }
-    }
-
-    /// The button at the top right: saves on a page with settings, otherwise looks again.
-    @objc private func refreshCurrentView() {
-        switch activeSection {
-        case .reviews:
-            refreshReviewHistory(forceReload: true)
-        case .logs:
-            refreshActivity()
-        case .settings, .instructionSet, .providers:
-            saveSettings()
+        if section.isForm, settingsProblem == nil {
+            formEdited()
         }
     }
 
@@ -7402,70 +7651,54 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
     }
 
-    private func buildReviewsView() -> NSView {
+    private func showReviewsPage() {
         configureReviewTableIfNeeded()
-
-        let list = NSView()
-        list.translatesAutoresizingMaskIntoConstraints = false
-
-        hideCompletedReviewsCheckbox.target = self
-        hideCompletedReviewsCheckbox.action = #selector(reviewFilterChanged)
-        hideSkippedReviewsCheckbox.target = self
-        hideSkippedReviewsCheckbox.action = #selector(reviewFilterChanged)
-        let filters = NSStackView(views: [hideCompletedReviewsCheckbox, hideSkippedReviewsCheckbox])
-        filters.orientation = .horizontal
-        filters.spacing = 6
-        filters.translatesAutoresizingMaskIntoConstraints = false
-
         let tableScroll = NSScrollView()
         tableScroll.hasVerticalScroller = true
         tableScroll.hasHorizontalScroller = false
         tableScroll.autohidesScrollers = true
+        tableScroll.scrollerStyle = .overlay
         tableScroll.borderType = .noBorder
         tableScroll.drawsBackground = false
         tableScroll.documentView = reviewTableView
-        tableScroll.translatesAutoresizingMaskIntoConstraints = false
 
-        list.addSubview(filters)
-        list.addSubview(tableScroll)
-        NSLayoutConstraint.activate([
-            filters.leadingAnchor.constraint(equalTo: list.leadingAnchor, constant: 20),
-            filters.topAnchor.constraint(equalTo: list.topAnchor, constant: 12),
-            tableScroll.topAnchor.constraint(equalTo: filters.bottomAnchor, constant: 8),
-            tableScroll.leadingAnchor.constraint(equalTo: list.leadingAnchor),
-            tableScroll.trailingAnchor.constraint(equalTo: list.trailingAnchor),
-            tableScroll.bottomAnchor.constraint(equalTo: list.bottomAnchor),
-            list.widthAnchor.constraint(greaterThanOrEqualToConstant: 340)
-        ])
-
-        let rerun = ActionButton("Rerun review", target: self, action: #selector(rerunSelectedReview))
-        let openReview = ActionButton("Open report", target: self, action: #selector(openSelectedReview))
-        let openBundle = ActionButton("Open bundle", target: self, action: #selector(openSelectedBundle))
-        rerunReviewButton = rerun
-        openReviewButton = openReview
-        openBundleButton = openBundle
-        let actionSpacer = NSView()
-        actionSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let actionRow = NSStackView(views: [rerun, openReview, openBundle, actionSpacer])
-        actionRow.orientation = .horizontal
-        actionRow.spacing = 8
-        actionRow.translatesAutoresizingMaskIntoConstraints = false
-        reviewActionRow = actionRow
+        let queue = ActionButton("Review them", style: .quiet, target: self, action: #selector(queueFailedAndPendingReviews))
+        queue.isHidden = true
+        queueFailedPendingButton = queue
 
         reviewDetailStack.orientation = .vertical
         reviewDetailStack.alignment = .leading
         reviewDetailStack.spacing = 0
-        let detail = scrollPage(reviewDetailStack, horizontalInset: 28)
-        detail.widthAnchor.constraint(greaterThanOrEqualToConstant: 380).isActive = true
+        let repository = repoField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        showPanes(
+            title: repository.isEmpty ? "Reviews" : URL(fileURLWithPath: expandedPath(repository)).lastPathComponent,
+            actions: [queue, iconButton("arrow.clockwise", "Look for new reviews", #selector(reloadCurrentView))],
+            filter: reviewFilter,
+            list: tableScroll,
+            main: scrollPage(reviewDetailStack, horizontalInset: Theme.paneInset)
+        )
         showReviewDetailMessage("Select a commit to see its review.")
+        DispatchQueue.main.async {
+            self.resetReviewTableHorizontalScroll()
+        }
+    }
 
+    /// The list and the page next to it. The same view is kept from page to page, so the divider never jumps.
+    private func buildSplitView() -> NSView {
+        let left = PaneView(holding: listPane), right = PaneView(holding: mainPane)
         let splitView = ReviewsSplitView()
         splitView.identifier = reviewsSplitViewIdentifier
         splitView.isVertical = true
         splitView.dividerStyle = .thin
         splitView.translatesAutoresizingMaskIntoConstraints = false
-        splitView.addArrangedSubview(list)
-        splitView.addArrangedSubview(detail)
+        splitView.addArrangedSubview(left)
+        splitView.addArrangedSubview(right)
+        // Not the delegate's constrainMin/MaxCoordinate: with those the panes get fixed sizes of their own, and the
+        // window can then not be made smaller.
+        NSLayoutConstraint.activate([
+            left.widthAnchor.constraint(greaterThanOrEqualToConstant: Self.smallestListWidth),
+            right.widthAnchor.constraint(greaterThanOrEqualToConstant: Self.smallestMainWidth)
+        ])
         splitView.setHoldingPriority(.init(250), forSubviewAt: 0)
         splitView.setHoldingPriority(.init(249), forSubviewAt: 1)
 
@@ -7474,26 +7707,26 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                 return
             }
             self.isRestoringReviewsSplitWidth = true
-            let initialLeftWidth = self.restoredReviewsSplitWidth(for: splitView.bounds.width)
-            splitView.setPosition(initialLeftWidth, ofDividerAt: 0)
+            splitView.setPosition(self.restoredReviewsSplitWidth(for: splitView.bounds.width), ofDividerAt: 0)
             self.isRestoringReviewsSplitWidth = false
             splitView.delegate = self
-            self.resetReviewTableHorizontalScroll()
         }
-
         return splitView
     }
 
     /// A vertically scrolling page whose content keeps a side margin and an optional maximum width.
-    private func scrollPage(_ content: NSView, horizontalInset: CGFloat, maximumWidth: CGFloat? = nil) -> NSScrollView {
+    private func scrollPage(
+        _ content: NSView, horizontalInset: CGFloat, maximumWidth: CGFloat? = nil, top: CGFloat = 20, bottom: CGFloat = 28
+    ) -> NSScrollView {
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = false
         scroll.autohidesScrollers = true
-        // A scroller that takes up width would shift the centred column between short and long pages.
+        // A scroller that takes up width would shift the text between short and long pages.
         scroll.scrollerStyle = .overlay
         scroll.borderType = .noBorder
         scroll.drawsBackground = false
+        scroll.automaticallyAdjustsContentInsets = false
         scroll.translatesAutoresizingMaskIntoConstraints = false
 
         let container = FlippedDocumentView()
@@ -7506,17 +7739,17 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             container.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
             container.trailingAnchor.constraint(equalTo: scroll.contentView.trailingAnchor),
             container.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
-            content.topAnchor.constraint(equalTo: container.topAnchor, constant: 22),
-            content.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -28)
+            content.topAnchor.constraint(equalTo: container.topAnchor, constant: top),
+            content.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -bottom)
         ]
         if let maximumWidth {
-            // A centred column. The fill constraint stays below the window's own size priority,
+            // The fill constraint stays below the window's own size priority,
             // so a wide window leaves margins instead of being pulled narrower.
             let fill = content.widthAnchor.constraint(equalTo: container.widthAnchor, constant: -2 * horizontalInset)
             fill.priority = NSLayoutConstraint.Priority(450)
             constraints += [
-                content.centerXAnchor.constraint(equalTo: container.centerXAnchor),
-                content.leadingAnchor.constraint(greaterThanOrEqualTo: container.leadingAnchor, constant: horizontalInset),
+                content.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: horizontalInset),
+                content.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -horizontalInset),
                 content.widthAnchor.constraint(lessThanOrEqualToConstant: maximumWidth),
                 fill
             ]
@@ -7530,28 +7763,6 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         return scroll
     }
 
-    func splitView(
-        _ splitView: NSSplitView,
-        constrainMinCoordinate proposedMinimumPosition: CGFloat,
-        ofSubviewAt dividerIndex: Int
-    ) -> CGFloat {
-        guard splitView.identifier == reviewsSplitViewIdentifier else {
-            return proposedMinimumPosition
-        }
-        return 340
-    }
-
-    func splitView(
-        _ splitView: NSSplitView,
-        constrainMaxCoordinate proposedMaximumPosition: CGFloat,
-        ofSubviewAt dividerIndex: Int
-    ) -> CGFloat {
-        guard splitView.identifier == reviewsSplitViewIdentifier else {
-            return proposedMaximumPosition
-        }
-        return max(340, splitView.bounds.width - 380)
-    }
-
     func splitViewDidResizeSubviews(_ notification: Notification) {
         guard let splitView = notification.object as? NSSplitView,
               splitView.identifier == reviewsSplitViewIdentifier,
@@ -7559,6 +7770,11 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             return
         }
         persistReviewsSplitWidth(splitView)
+        if activeSection == .reviews {
+            reviewTableView.sizeLastColumnToFit()
+            // Whether a title needs a second line depends on the width.
+            reviewTableView.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<reviewTableView.numberOfRows))
+        }
     }
 
     private func currentReviewsSplitView() -> NSSplitView? {
@@ -7579,15 +7795,15 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     private func restoredReviewsSplitWidth(for totalWidth: CGFloat) -> CGFloat {
-        let fallback: CGFloat = 430
+        let fallback = Theme.listWidth
         let saved = UserDefaults.standard.double(forKey: reviewsSplitWidthDefaultsKey)
         let width = saved > 0 ? CGFloat(saved) : fallback
         return clampedReviewsSplitWidth(width, totalWidth: totalWidth)
     }
 
     private func clampedReviewsSplitWidth(_ width: CGFloat, totalWidth: CGFloat) -> CGFloat {
-        let minimum: CGFloat = 340
-        let maximum = max(minimum, totalWidth - 380)
+        let minimum = Self.smallestListWidth
+        let maximum = max(minimum, totalWidth - Self.smallestMainWidth)
         return min(max(width, minimum), maximum)
     }
 
@@ -7613,7 +7829,8 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         reviewTableView.dataSource = self
         reviewTableView.headerView = nil
         reviewTableView.style = .plain
-        reviewTableView.rowHeight = 52
+        reviewTableView.rowHeight = 71
+        reviewTableView.floatsGroupRows = false
         reviewTableView.intercellSpacing = .zero
         reviewTableView.backgroundColor = .clear
         reviewTableView.usesAlternatingRowBackgroundColors = false
@@ -7625,23 +7842,6 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         column.resizingMask = .autoresizingMask
         reviewTableView.addTableColumn(column)
         reviewTableView.sizeLastColumnToFit()
-    }
-
-    private func buildLogsView() -> NSView {
-        for chip in [activityErrorsOnlyChip, activityHideSkippedChip] {
-            chip.target = self
-            chip.action = #selector(activityFilterChanged)
-        }
-        let page = buildActivityPage(
-            snapshot: activitySnapshot,
-            watcherRunning: watcherRunning,
-            queued: queuedManualCommits.count,
-            filters: [activityErrorsOnlyChip, activityHideSkippedChip],
-            clearErrors: ActionButton("Clear errors", style: .quiet, target: self, action: #selector(clearActivityErrors)),
-            hideSkipped: activityHideSkippedChip.state == .on,
-            errorsOnly: activityErrorsOnlyChip.state == .on
-        )
-        return scrollPage(page, horizontalInset: 28, maximumWidth: 820)
     }
 
     /// Reads the reviewer's current state in the background and redraws the Activity page when it changed.
@@ -7717,13 +7917,32 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                 parts.append("nothing needs attention")
             }
             summaryField.stringValue = parts.joined(separator: ", ")
+        } else {
+            summaryField.stringValue = "Checking…"
         }
-        let offset = (contentContainer.subviews.first as? NSScrollView)?.contentView.bounds.origin
-        replaceContent(with: buildLogsView())
-        if let offset, offset.y > 0, let scroll = contentContainer.subviews.first as? NSScrollView {
-            scroll.layoutSubtreeIfNeeded()
-            scroll.contentView.scroll(to: offset)
-            scroll.reflectScrolledClipView(scroll.contentView)
+        let status = buildActivityStatus(
+            snapshot: activitySnapshot,
+            watcherRunning: watcherRunning,
+            queued: queuedManualCommits.count,
+            clearErrors: ActionButton("Clear errors", style: .quiet, target: self, action: #selector(clearActivityErrors))
+        )
+        let filter = ActivityFilter(rawValue: activityFilter.selectedSegment) ?? .everything
+        let timeline = scrollPage(
+            buildActivityTimeline(snapshot: activitySnapshot, filter: filter), horizontalInset: Theme.paneInset
+        )
+        let offset = activityIsShown ? mainScroll?.contentView.bounds.origin.y ?? 0 : 0
+        showPanes(
+            title: "Activity",
+            actions: [iconButton("folder", "Open logs folder", #selector(openLogs))],
+            filter: activityFilter,
+            list: scrollPage(status, horizontalInset: 0, top: 0),
+            main: timeline
+        )
+        activityIsShown = true
+        if offset > 0 {
+            mainPane.layoutSubtreeIfNeeded()
+            timeline.contentView.scroll(to: NSPoint(x: 0, y: offset))
+            timeline.reflectScrolledClipView(timeline.contentView)
         }
     }
 
@@ -7739,172 +7958,177 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
     }
 
-    /// Turns raw watcher log lines into a readable timeline: local time, what happened, the commit, and any error.
-    private func buildSettingsView() -> NSView {
-        let page = formPage()
-
-        let project = FormCard()
-        project.addRow(
-            title: "Repository",
-            hint: "The Git repository to watch.",
-            controls: [formField(repoField), button(title: "Choose…", action: #selector(chooseRepository))]
-        )
-        project.addRow(
-            title: "Reports folder",
-            hint: "Where finished reviews are saved, inside the repository.",
-            controls: [formField(reportsField), button(title: "Choose…", action: #selector(chooseReportsFolder))]
-        )
-        project.addRow(
-            title: "Review profile",
-            hint: "A JSON file that defines the agents. Empty uses the built-in profile.",
-            controls: [formField(reviewProfileField), button(title: "Choose…", action: #selector(chooseReviewProfile))]
-        )
-        addFormHeading("Project", to: page)
-        addFormCard(project, to: page)
-
-        let automation = FormCard()
-        automation.addRow(
-            title: "Reviews at once",
-            hint: "Commits reviewed in parallel.",
-            controls: [formField(maxParallelCommitReviewsField, width: 72)],
-            stretch: false
-        )
-        automation.addRow(
-            title: "Agents per review",
-            hint: "Agents working on one commit at the same time.",
-            controls: [formField(maxParallelField, width: 72)],
-            stretch: false
-        )
-        automation.addRow(title: "Start watching when the app opens", controls: [startWatcherOnLaunchCheckbox], stretch: false)
-        automation.addRow(
-            title: "Watch every worktree",
-            hint: "All local worktrees of this repository.",
-            controls: [watchAllWorktreesCheckbox],
-            stretch: false
-        )
-        automation.addRow(
-            title: "Hide the Dock icon",
-            hint: "The menu bar icon stays.",
-            controls: [hideDockIconCheckbox],
-            stretch: false
-        )
-        automation.addRow(title: "Open AI Reviewer at login", controls: [launchAtLoginCheckbox], stretch: false)
-        addFormHeading("Automation", to: page)
-        addFormCard(automation, to: page, spacingAfter: 16)
-
-        let advancedToggle = ActionButton(
-            advancedSettingsVisible ? "Hide advanced settings" : "Show advanced settings",
-            style: .quiet,
-            target: self,
-            action: #selector(toggleAdvancedSettings)
-        )
-        page.addArrangedSubview(advancedToggle)
-        page.setCustomSpacing(24, after: advancedToggle)
-
-        if advancedSettingsVisible {
-            let storage = FormCard()
-            storage.addRow(title: "Cache folder", hint: "Review bundles and scratch runs.", controls: [formField(cacheField)])
-            storage.addRow(title: "State file", hint: "Empty uses the default location.", controls: [formField(statePathField)])
-            storage.addRow(title: "Bundles to keep", controls: [formField(maxBundleCacheEntriesField, width: 96)], stretch: false)
-            storage.addRow(title: "Scratch runs to keep", controls: [formField(maxCodexRunCacheEntriesField, width: 96)], stretch: false)
-            addFormHeading("Storage", to: page)
-            addFormCard(storage, to: page)
-
-            let timing = FormCard()
-            timing.addRow(
-                title: "Check for commits every",
-                hint: "Seconds between polls.",
-                controls: [formField(pollIntervalField, width: 96)],
-                stretch: false
-            )
-            timing.addRow(
-                title: "History depth",
-                hint: "Recent commits considered in each worktree.",
-                controls: [formField(sweepDepthField, width: 96)],
-                stretch: false
-            )
-            timing.addRow(
-                title: "Retry failed reviews after",
-                hint: "Seconds.",
-                controls: [formField(retryFailedAfterField, width: 96)],
-                stretch: false
-            )
-            timing.addRow(
-                title: "Agent timeout",
-                hint: "Seconds before one agent run is stopped.",
-                controls: [formField(codexTimeoutField, width: 96)],
-                stretch: false
-            )
-            timing.addRow(
-                title: "Start with the recent history",
-                hint: "First run only: review what is already there, not just new commits.",
-                controls: [reviewStartupCheckbox],
-                stretch: false
-            )
-            addFormHeading("Timing", to: page)
-            addFormCard(timing, to: page)
-
-            let limits = FormCard()
-            limits.addRow(
-                title: "Largest diff",
-                hint: "Bytes. Bigger commits are skipped.",
-                controls: [formField(maxDiffBytesField, width: 96)],
-                stretch: false
-            )
-            limits.addRow(
-                title: "File snapshot size",
-                hint: "Bytes kept per changed file.",
-                controls: [formField(maxSnapshotField, width: 96)],
-                stretch: false
-            )
-            limits.addRow(
-                title: "Prompt snapshot size",
-                hint: "Bytes of snapshots placed in the prompt.",
-                controls: [formField(maxPromptSnapshotField, width: 96)],
-                stretch: false
-            )
-            let fallbackField: NSTextField
-            let fallbackPlaceholder: String
-            switch configuredAIProvider {
-            case .codex:
-                fallbackField = codexModelField
-                fallbackPlaceholder = "Codex default"
-            case .cursor:
-                fallbackField = cursorModelField
-                fallbackPlaceholder = "composer-2.5"
-            case .openrouter:
-                fallbackField = openRouterModelField
-                fallbackPlaceholder = "deepseek/deepseek-v4-pro"
-            case .claude:
-                fallbackField = claudeModelField
-                fallbackPlaceholder = "Claude Code default"
-            case .antigravity:
-                fallbackField = antigravityModelField
-                fallbackPlaceholder = "Antigravity default"
+    private func showSettingsPage() {
+        summaryField.isHidden = true
+        settingsRows.removeAll()
+        let rows = SettingsGroup.allCases.map { group -> NSView in
+            let row = PaneRow(settingsRow(group)) { [weak self] in
+                self?.showSettingsGroup(group)
             }
-            limits.addRow(
-                title: "Fallback model",
-                hint: "Used only when no default model is set on the Agents page.",
-                controls: [formField(fallbackField, placeholder: fallbackPlaceholder)]
-            )
-            addFormHeading("Limits", to: page)
-            addFormCard(limits, to: page)
+            settingsRows[group] = row
+            return row
+        }
+        showPanes(title: "Settings", list: rowList(rows), main: settingsDetail(shownSettingsGroup))
+        settingsRows[shownSettingsGroup]?.isSelected = true
+    }
 
-            let toolSpacer = NSView()
-            toolSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-            let tools = NSStackView(views: [
-                button(title: "Materialize bundle", action: #selector(materializeHeadFromSettings)),
-                button(title: "Run bundle review", action: #selector(reviewHeadFromSettings)),
-                button(title: "Open cache folder", action: #selector(openCache)),
-                toolSpacer
-            ])
-            tools.orientation = .horizontal
-            tools.spacing = 8
-            addFormHeading("Developer tools", detail: "Build or review the current commit by hand.", to: page)
-            addFormCard(tools, to: page)
+    private func showSettingsGroup(_ group: SettingsGroup) {
+        commitFieldEditing()
+        shownSettingsGroup = group
+        settingsRows.forEach { $1.isSelected = $0 == group }
+        showMain(settingsDetail(group))
+    }
+
+    private func updateSettingsRows() {
+        settingsRows.forEach { $1.show(settingsRow($0)) }
+    }
+
+    /// Each group with what it is set to, so most questions are answered without opening it.
+    private func settingsRow(_ group: SettingsGroup) -> ListRowContent {
+        func value(_ field: NSTextField) -> String {
+            field.stringValue.trimmingCharacters(in: .whitespaces)
+        }
+        switch group {
+        case .project:
+            let path = value(repoField)
+            return ListRowContent(title: "Project", detail: path.isEmpty ? "No repository chosen" : (path as NSString).abbreviatingWithTildeInPath)
+        case .watching:
+            let scope = watchAllWorktreesCheckbox.state == .on ? "Every worktree" : "This checkout only"
+            return ListRowContent(title: "Watching", detail: "\(scope), checked every \(value(pollIntervalField)) seconds")
+        case .reviews:
+            let commits = value(maxParallelCommitReviewsField)
+            return ListRowContent(
+                title: "Reviewing",
+                detail: "\(commits) \(commits == "1" ? "commit" : "commits") at once, up to \(value(maxParallelField)) agents each"
+            )
+        case .app:
+            let place = hideDockIconCheckbox.state == .on ? "Menu bar only" : "Menu bar and Dock"
+            return ListRowContent(title: "App", detail: launchAtLoginCheckbox.state == .on ? "\(place), opens at login" : place)
+        case .sizes:
+            return ListRowContent(title: "Size limits", detail: "Diffs up to \(value(maxDiffBytesField)) KB")
+        case .storage:
+            return ListRowContent(title: "Storage", detail: "Keeps the last \(value(maxBundleCacheEntriesField)) reviews")
+        case .tools:
+            return ListRowContent(title: "Developer tools", detail: "Review the current commit by hand")
+        }
+    }
+
+    private func settingsDetail(_ group: SettingsGroup) -> NSView {
+        let page = formPage()
+        let section = FormSection()
+        func number(_ title: String, _ hint: String? = nil, _ field: NSTextField, _ unit: String? = nil) {
+            var controls: [NSView] = [formField(field, width: 84)]
+            if let unit {
+                controls.append(textLabel(unit, size: 13, color: Theme.inkMuted))
+            }
+            section.addRow(title: title, hint: hint, controls: controls, stretch: false)
+        }
+        func toggle(_ title: String, _ hint: String? = nil, _ control: NSSwitch) {
+            control.target = self
+            control.action = #selector(formEdited)
+            section.addRow(title: title, hint: hint, controls: [control], stretch: false)
         }
 
-        return scrollPage(page, horizontalInset: 28, maximumWidth: 820)
+        let title: String, detail: String
+        switch group {
+        case .project:
+            (title, detail) = ("Project", "The repository to review, and where its reports go.")
+            section.addRow(
+                title: "Repository",
+                controls: [formField(repoField), button(title: "Choose…", action: #selector(chooseRepository))]
+            )
+            section.addRow(
+                title: "Reports folder",
+                hint: "Inside the repository.",
+                controls: [formField(reportsField), button(title: "Choose…", action: #selector(chooseReportsFolder))]
+            )
+            section.addRow(
+                title: "Review profile",
+                hint: "Defines the agents. Empty uses the built-in one.",
+                controls: [formField(reviewProfileField), button(title: "Choose…", action: #selector(chooseReviewProfile))]
+            )
+        case .watching:
+            (title, detail) = ("Watching", "Which commits are picked up, and when.")
+            toggle("Watch every worktree", "All local worktrees of this repository.", watchAllWorktreesCheckbox)
+            toggle("Start watching when the app opens", nil, startWatcherOnLaunchCheckbox)
+            number("Check for commits every", nil, pollIntervalField, "seconds")
+            number("Look back", "In each worktree.", sweepDepthField, "commits")
+            toggle(
+                "Start with the recent history",
+                "First run only: review what is already there, not just new commits.", reviewStartupCheckbox
+            )
+        case .reviews:
+            (title, detail) = ("Reviewing", "How much runs at the same time, and what happens when something goes wrong.")
+            number("Commits at once", nil, maxParallelCommitReviewsField)
+            number("Agents at once", "For each commit.", maxParallelField)
+            number("Stop an agent after", nil, codexTimeoutField, "minutes")
+            number("Retry a failed review after", nil, retryFailedAfterField, "minutes")
+            let fallback = fallbackModelField()
+            section.addRow(
+                title: "Fallback model",
+                hint: "Only when the Agents page has no default.",
+                controls: [formField(fallback.field, placeholder: fallback.placeholder)]
+            )
+        case .app:
+            (title, detail) = ("App", "Where AI Reviewer shows itself.")
+            toggle("Hide the Dock icon", "The menu bar icon stays.", hideDockIconCheckbox)
+            toggle("Open at login", nil, launchAtLoginCheckbox)
+        case .sizes:
+            (title, detail) = ("Size limits", "How much of a commit the agents are given.")
+            number("Largest diff", "Bigger commits are skipped.", maxDiffBytesField, "KB")
+            number("Each changed file", "Longer files are cut.", maxSnapshotField, "KB")
+            number("All files in one prompt", nil, maxPromptSnapshotField, "KB")
+        case .storage:
+            (title, detail) = ("Storage", "What is kept on this Mac, and where.")
+            section.addRow(title: "Cache folder", hint: "Finished reviews and their files.", controls: [
+                formField(cacheField), button(title: "Open", action: #selector(openCache))
+            ])
+            section.addRow(title: "State file", hint: "Empty uses the default place.", controls: [formField(statePathField)])
+            number("Reviews to keep", nil, maxBundleCacheEntriesField)
+            number("Scratch runs to keep", nil, maxCodexRunCacheEntriesField)
+        case .tools:
+            (title, detail) = ("Developer tools", "Work on the latest commit by hand, without the watcher.")
+            section.addRow(
+                title: "Prepare the files",
+                hint: "Builds what the agents would be given, without reviewing it.",
+                controls: [button(title: "Prepare", action: #selector(materializeHeadFromSettings))], stretch: false
+            )
+            section.addRow(
+                title: "Review the latest commit",
+                hint: "Runs every agent on it now.",
+                controls: [button(title: "Review", action: #selector(reviewHeadFromSettings))], stretch: false
+            )
+        }
+        addPart(pageHead(title, detail: detail), to: page, spacingAfter: 14)
+        addPart(section, to: page)
+        return scrollPage(page, horizontalInset: Theme.paneInset, maximumWidth: Theme.formWidth)
+    }
+
+    /// 1800 seconds as "30" minutes, 409600 bytes as "409.6" KB.
+    private func inUnits(_ value: Int, of unit: Int) -> String {
+        guard value % unit != 0 else {
+            return "\(value / unit)"
+        }
+        var text = String(format: "%.3f", Double(value) / Double(unit))
+        while text.hasSuffix("0") {
+            text.removeLast()
+        }
+        return text
+    }
+
+    private func fallbackModelField() -> (field: NSTextField, placeholder: String) {
+        switch configuredAIProvider {
+        case .codex:
+            return (codexModelField, "Codex default")
+        case .cursor:
+            return (cursorModelField, "composer-2.5")
+        case .openrouter:
+            return (openRouterModelField, "deepseek/deepseek-v4-pro")
+        case .claude:
+            return (claudeModelField, "Claude Code default")
+        case .antigravity:
+            return (antigravityModelField, "Antigravity default")
+        }
     }
 
     private func buildInstructionSetContextConfig() -> AppConfig {
@@ -7931,13 +8155,14 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         return config
     }
 
-    private func buildInstructionSetView() -> NSView {
-        let page = formPage()
-
+    /// Fills in the fields of every agent and shows the one that is open. All of them stay filled in, shown or not,
+    /// because saving reads them all.
+    private func showAgentsPage() {
         instructionSetAgentModelFields.removeAll()
         instructionSetAgentEffortFields.removeAll()
         instructionSetAgentInstructionFields.removeAll()
         promptEditorLayouts.removeAll()
+        agentRows.removeAll()
 
         let config = buildInstructionSetContextConfig()
         agentsPageProvider = config.resolvedAIProvider
@@ -7957,24 +8182,8 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         let codexModels = availableModels(for: provider, config: config)
 
-        // Engine: the picker, whether it can run, and the credentials it needs, in one place.
-        let engine = FormCard()
+        agentProfile = profile
         configureProviderPopup()
-        engine.addRow(
-            title: "Review engine",
-            hint: "Runs every agent's review pass.",
-            controls: [aiProviderPopup],
-            stretch: false
-        )
-        engine.addBlock(engineStatusView(for: provider))
-        engine.addRow(
-            title: "Sign-in and updates",
-            hint: "Tokens, API keys and versions are on the Providers page.",
-            controls: [button(title: "Open Providers", action: #selector(openProvidersPage))],
-            stretch: false
-        )
-        addFormHeading("Engine", to: page)
-        addFormCard(engine, to: page)
 
         let instructionSet = instructionSetDraft
         let selectedDefaultModel = instructionSet.resolvedProviderDefaultModel(for: provider)
@@ -7997,36 +8206,6 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         instructionSetGlobalInstructionsField.string = instructionSet.globalInstructions ?? ""
 
-        let defaults = FormCard()
-        defaults.addRow(
-            title: "Default model",
-            hint: "For agents that don't choose their own.",
-            controls: modelControls(
-                model: instructionSetDefaultModelField,
-                effort: supportsEffort ? instructionSetDefaultEffortField : nil
-            )
-        )
-        let sharedPrompt = NSStackView()
-        sharedPrompt.orientation = .vertical
-        sharedPrompt.alignment = .leading
-        sharedPrompt.spacing = 3
-        let sharedTitle = textLabel("Shared instructions", size: 13)
-        let sharedHint = textLabel("Added to every agent's prompt.", size: 11.5, color: Theme.inkMuted)
-        let sharedEditor = promptEditor(textView: instructionSetGlobalInstructionsField, minHeight: 130, maxHeight: 320)
-        sharedPrompt.addArrangedSubview(sharedTitle)
-        sharedPrompt.addArrangedSubview(sharedHint)
-        sharedPrompt.addArrangedSubview(sharedEditor)
-        sharedPrompt.setCustomSpacing(10, after: sharedHint)
-        sharedEditor.widthAnchor.constraint(equalTo: sharedPrompt.widthAnchor).isActive = true
-        defaults.addBlock(sharedPrompt)
-        addFormHeading("Defaults", to: page)
-        addFormCard(defaults, to: page)
-
-        addFormHeading(
-            "Agents",
-            detail: "Each agent reviews the commit from one angle. An agent with no model uses the default.",
-            to: page
-        )
         for agent in profile.agents {
             let agentModelField = NSComboBox()
             let agentEffortField = NSComboBox()
@@ -8039,7 +8218,7 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                 agentModelField,
                 choices: codexModels,
                 selected: selectedModel,
-                placeholder: "Default model"
+                placeholder: "Shared model"
             )
             agentModelField.target = self
             agentModelField.action = #selector(instructionSetModelChanged(_:))
@@ -8056,39 +8235,165 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             instructionSetAgentModelFields[agent.id] = agentModelField
             instructionSetAgentEffortFields[agent.id] = agentEffortField
             instructionSetAgentInstructionFields[agent.id] = agentPromptField
-
-            let card = FormCard()
-            card.addRow(
-                title: agent.title,
-                controls: modelControls(model: agentModelField, effort: supportsEffort ? agentEffortField : nil)
-            )
-            card.addBlock(promptEditor(textView: agentPromptField, minHeight: 96, maxHeight: 240))
-            addFormCard(card, to: page, spacingAfter: 12)
         }
 
-        if profile.agents.isEmpty {
-            let empty = textLabel(
-                "This review profile has no agents. Choose a different profile in Settings, or add agents to the profile file.",
-                size: 13,
-                color: Theme.inkMuted,
-                wraps: true
-            )
-            page.addArrangedSubview(empty)
-            empty.widthAnchor.constraint(equalTo: page.widthAnchor).isActive = true
-            page.setCustomSpacing(12, after: empty)
+        if let shown = shownAgentID, !profile.agents.contains(where: { $0.id == shown }) {
+            shownAgentID = nil
         }
+        summaryField.isHidden = true
+        var rows: [NSView] = [agentRow(nil)]
+        rows.append(listHeading(
+            "Agents", detail: profile.agents.isEmpty ? "none in this review profile" : "each looks at a commit from one angle"
+        ))
+        rows += profile.agents.map(agentRow)
+        showPanes(title: "Agents", list: rowList(rows), main: agentDetail(shownAgentID))
+        agentRows[shownAgentID]?.isSelected = true
+    }
 
-        let note = textLabel(
-            "Prompts start from the review profile; your edits are saved as overrides. Each engine remembers its own models, and prompts are shared by all engines.",
-            size: 11.5,
-            color: Theme.inkMuted,
-            wraps: true
+    private func agentRow(_ agent: ReviewAgentProfile?) -> PaneRow {
+        let row = PaneRow(agentRowContent(agent)) { [weak self] in
+            self?.showAgent(agent?.id)
+        }
+        agentRows[agent?.id] = row
+        return row
+    }
+
+    private func showAgent(_ id: String?) {
+        commitFieldEditing()
+        shownAgentID = id
+        agentRows.forEach { $1.isSelected = $0 == id }
+        showMain(agentDetail(id))
+    }
+
+    private func updateAgentRows() {
+        for (id, row) in agentRows {
+            row.show(agentRowContent(agentProfile?.agents.first { $0.id == id }))
+        }
+    }
+
+    /// What an agent is set to and what it has been finding, or for nil what all of them share.
+    private func agentRowContent(_ agent: ReviewAgentProfile?) -> ListRowContent {
+        func chosen(_ field: NSComboBox?) -> String? {
+            field.flatMap { ["", "Default"].contains($0.stringValue) ? nil : $0.stringValue }
+        }
+        guard let agent else {
+            let model = chosen(instructionSetDefaultModelField) ?? "engine default model"
+            let effort = providerSupportsReasoningEffort(configuredAIProvider) ? chosen(instructionSetDefaultEffortField) : nil
+            return ListRowContent(
+                title: "Shared by every agent",
+                detail: ([model] + [effort].compactMap { $0 }).joined(separator: ", ")
+            )
+        }
+        let own = [chosen(instructionSetAgentModelFields[agent.id]), chosen(instructionSetAgentEffortFields[agent.id])]
+            .compactMap { $0 }.joined(separator: ", ")
+        let scores = agentFindings.map { $0.scores[agent.category.trimmingCharacters(in: .whitespaces)] ?? [] }
+        let toLookAt = scores?.filter { $0 >= ReviewScore.warn }.count ?? 0
+        var row = ListRowContent(
+            title: agent.title,
+            detail: own.isEmpty ? (agent.shouldAlwaysRun ? "Every commit" : "Some commits") : own,
+            scores: scores ?? [],
+            state: toLookAt > 0 ? "\(toLookAt) to look at" : "",
+            stateColor: Theme.warn
         )
-        note.isSelectable = false
-        page.addArrangedSubview(note)
-        note.widthAnchor.constraint(equalTo: page.widthAnchor).isActive = true
+        row.scoresAsBars = true
+        return row
+    }
 
-        return scrollPage(page, horizontalInset: 28, maximumWidth: 820)
+    private func agentDetail(_ id: String?) -> NSView {
+        let page = formPage()
+        let provider = configuredAIProvider
+        let supportsEffort = providerSupportsReasoningEffort(provider)
+        guard let agent = agentProfile?.agents.first(where: { $0.id == id }),
+              let model = instructionSetAgentModelFields[agent.id], let effort = instructionSetAgentEffortFields[agent.id],
+              let prompt = instructionSetAgentInstructionFields[agent.id] else {
+            addPart(
+                pageHead("Shared by every agent", detail: "The engine and model they run on, and what all of them are told."),
+                to: page, spacingAfter: 14
+            )
+            let engine = FormSection()
+            engine.addRow(title: "Review engine", controls: [aiProviderPopup], stretch: false)
+            engine.addRow(
+                title: "Default model",
+                hint: "For agents without their own.",
+                controls: modelControls(model: instructionSetDefaultModelField, effort: supportsEffort ? instructionSetDefaultEffortField : nil)
+            )
+            engine.addBlock(engineStatusView(for: provider))
+            addPart(engine, to: page)
+            addPrompt("Instructions", detail: "Added to every agent's own.", instructionSetGlobalInstructionsField, to: page)
+            return scrollPage(page, horizontalInset: Theme.paneInset, maximumWidth: Theme.formWidth)
+        }
+
+        let touched = agent.runIfPathPrefixes ?? agent.runIfPathContains ?? []
+        let when: String
+        if agent.shouldAlwaysRun {
+            when = "Looks at every commit."
+        } else if touched.isEmpty {
+            when = "Looks at commits that mention what it covers."
+        } else {
+            let shown = touched.prefix(3).joined(separator: ", ")
+            when = "Looks at commits that touch \(shown)\(touched.count > 3 ? " and \(touched.count - 3) more places" : "")."
+        }
+        let head = pageHead(agent.title, detail: when)
+        head.toolTip = touched.isEmpty ? nil : touched.joined(separator: "\n")
+        addPart(head, to: page, spacingAfter: 18)
+
+        if let found = agentFindings {
+            let scores = found.scores[agent.category.trimmingCharacters(in: .whitespaces)] ?? []
+            let toLookAt = scores.filter { $0 >= ReviewScore.warn }.count
+            let sentence = scores.isEmpty
+                ? "Nothing raised in the last \(found.reviews) reviews."
+                : "\(scores.count == 1 ? "1 finding" : "\(scores.count) findings") in the last \(found.reviews) reviews, "
+                    + "\(toLookAt == 0 ? "none" : "\(toLookAt)") to look at."
+            addPart(textLabel(sentence, size: 14, wraps: true), to: page, spacingAfter: 8)
+            if !scores.isEmpty {
+                addPart(ScoreScaleView(scores), to: page, spacingAfter: 14)
+            }
+        }
+        let runsOn = FormSection()
+        let fallback = [instructionSetDefaultModelField.stringValue, supportsEffort ? instructionSetDefaultEffortField.stringValue : ""]
+            .filter { !$0.isEmpty }.joined(separator: ", ")
+        runsOn.addRow(
+            title: "Model",
+            hint: fallback.isEmpty ? nil : "Empty uses the shared one.",
+            controls: modelControls(model: model, effort: supportsEffort ? effort : nil)
+        )
+        addPart(runsOn, to: page, spacingAfter: 18)
+        addPrompt("Instructions", detail: "What it looks for. The same on every engine.", prompt, to: page)
+        return scrollPage(page, horizontalInset: Theme.paneInset, maximumWidth: Theme.formWidth)
+    }
+
+    private func addPrompt(_ title: String, detail: String, _ editor: NSTextView, to page: NSStackView) {
+        addPart(textLabel(title, size: 13, weight: .semibold), to: page, spacingAfter: 2)
+        addPart(textLabel(detail, size: 12, color: Theme.inkMuted, wraps: true), to: page, spacingAfter: 9)
+        editor.setAccessibilityLabel(title)
+        addPart(promptEditor(textView: editor, minHeight: 140, maxHeight: 2_000), to: page)
+    }
+
+    /// Reads what each agent has been finding, in the background, and fills it in.
+    private func refreshAgentFindings() {
+        guard let config = try? activeReviewConfig() else {
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let found = recentFindings(config: config)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self else {
+                        return
+                    }
+                    let changed = self.agentFindings?.reviews != found.reviews || self.agentFindings?.scores != found.scores
+                    self.agentFindings = found
+                    guard changed, self.activeSection == .instructionSet else {
+                        return
+                    }
+                    self.updateAgentRows()
+                    // The prompt may already be in use; the scale can wait for the next visit then.
+                    if self.shownAgentID != nil, !(self.window?.firstResponder is NSTextView) {
+                        self.showMain(self.agentDetail(self.shownAgentID), keepingScroll: true)
+                    }
+                }
+            }
+        }
     }
 
     private func configureModelChoiceField(
@@ -8174,10 +8479,6 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
     // MARK: Providers
 
-    @objc private func openProvidersPage() {
-        showSection(.providers)
-    }
-
     @objc private func checkProvidersAgain() {
         refreshProviderHealth(includeLatest: true, force: true)
     }
@@ -8194,7 +8495,7 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             formatter.dateStyle = .none
             summaryField.stringValue = "Checked at \(formatter.string(from: checked))"
         } else {
-            summaryField.stringValue = "Sign-in and versions for each review engine"
+            summaryField.stringValue = ""
         }
         checkProvidersButton?.isEnabled = !providerHealthChecking
     }
@@ -8297,13 +8598,7 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         let editing = editedTextField()
         let selection = editing?.currentEditor()?.selectedRange
-        let offset = (contentContainer.subviews.first as? NSScrollView)?.contentView.bounds.origin
-        replaceContent(with: buildProvidersView())
-        if let offset, offset.y > 0, let scroll = contentContainer.subviews.first as? NSScrollView {
-            scroll.layoutSubtreeIfNeeded()
-            scroll.contentView.scroll(to: offset)
-            scroll.reflectScrolledClipView(scroll.contentView)
-        }
+        showProvidersPage(keepingScroll: true)
         if let editing, editing.window != nil {
             window?.makeFirstResponder(editing)
             // Taking focus selects everything, and the next key typed would replace it.
@@ -8313,101 +8608,113 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
     }
 
-    private func buildProvidersView() -> NSView {
-        let page = formPage()
+    private func showProvidersPage(keepingScroll: Bool = false) {
+        updateProvidersSummary()
         let inUse = configuredAIProvider
+        let shown = shownProvider ?? inUse
         // The engine doing the reviews first, then the rest in a fixed order.
         let order = [inUse] + AIProvider.allCases.filter { $0 != inUse }
-        for provider in order {
-            addFormCard(providerCard(for: provider, inUse: provider == inUse), to: page, spacingAfter: 16)
+        let rows = order.map { provider -> NSView in
+            let row = PaneRow(providerRow(provider)) { [weak self] in
+                guard let self else {
+                    return
+                }
+                self.commitFieldEditing()
+                self.shownProvider = provider
+                self.showProvidersPage()
+            }
+            row.isSelected = provider == shown
+            return row
         }
-
-        let note = textLabel(
-            "Sign-in and updates open in Terminal so you can see what runs. Checking for updates asks npm, Homebrew "
-                + "and cursor.com for the newest version number; nothing about you or your code is sent.",
-            size: 11.5,
-            color: Theme.inkMuted,
-            wraps: true
-        )
-        note.isSelectable = false
-        page.addArrangedSubview(note)
-        note.widthAnchor.constraint(equalTo: page.widthAnchor).isActive = true
-        return scrollPage(page, horizontalInset: 28, maximumWidth: 820)
+        let offset = keepingScroll ? mainScroll?.contentView.bounds.origin.y ?? 0 : 0
+        let check = iconButton("arrow.clockwise", "Check sign-ins and versions again", #selector(checkProvidersAgain))
+        check.isEnabled = !providerHealthChecking
+        checkProvidersButton = check
+        let detail = providerDetail(shown)
+        showPanes(title: "Providers", actions: [check], list: rowList(rows), main: detail)
+        if offset > 0 {
+            mainPane.layoutSubtreeIfNeeded()
+            detail.contentView.scroll(to: NSPoint(x: 0, y: offset))
+            detail.reflectScrolledClipView(detail.contentView)
+        }
     }
 
-    private func providerCard(for provider: AIProvider, inUse: Bool) -> FormCard {
-        let card = FormCard()
+    /// Whether an engine can be used, in the fewest words, and in one sentence.
+    private func providerState(_ provider: AIProvider) -> (word: String, sentence: String, color: NSColor) {
+        let inUse = provider == configuredAIProvider
+        guard let health = providerHealth[provider] else {
+            return ("", "Checking…", Theme.inkMuted)
+        }
+        if !health.installed {
+            let command = providerCommandName(provider) ?? providerDisplayName(provider)
+            return ("Not installed", "Not installed. \(command) was not found in ~/.local/bin, /opt/homebrew/bin or /usr/local/bin.",
+                    inUse ? Theme.fail : Theme.inkMuted)
+        }
+        if !health.signedIn {
+            return (health.usesCommandLineTool ? "Not signed in" : "Needs a key", health.signInSummary, inUse ? Theme.fail : Theme.inkMuted)
+        }
+        return (inUse ? "In use" : "Ready", health.signInSummary, Theme.pass)
+    }
+
+    private func providerRow(_ provider: AIProvider) -> ListRowContent {
+        let state = providerState(provider)
+        return ListRowContent(
+            title: providerDisplayName(provider),
+            detail: providerHealth[provider]?.updateAvailable == true
+                ? "Update available" : providerHealth[provider]?.ready == true ? modelInWords(for: provider, in: nil) : providerMaker(provider),
+            state: state.word,
+            stateColor: state.color
+        )
+    }
+
+    private func providerDetail(_ provider: AIProvider) -> NSScrollView {
+        let page = formPage()
+        let inUse = provider == configuredAIProvider
         let health = providerHealth[provider]
         let name = providerDisplayName(provider)
+        let state = providerState(provider)
 
-        // Header: state at a glance, and which engine reviews run on.
-        let headline: String
-        let dotColor: NSColor
-        if let health {
-            if !health.installed {
-                headline = "Not installed"
-                dotColor = inUse ? Theme.fail : Theme.inkSubtle
-            } else if !health.signedIn {
-                headline = health.usesCommandLineTool ? "Installed, not signed in" : "Needs an API key"
-                dotColor = inUse ? Theme.warn : Theme.inkSubtle
-            } else if health.updateAvailable {
-                headline = "Ready, with an update available"
-                dotColor = Theme.warn
-            } else {
-                headline = "Ready"
-                dotColor = Theme.pass
-            }
-        } else {
-            headline = "Checking…"
-            dotColor = Theme.inkSubtle
-        }
+        addPart(pageHead(name, detail: providerMaker(provider)), to: page, spacingAfter: 16)
 
-        let dot = StatusDot(color: dotColor)
-        let nameLabel = textLabel(name, size: 14, weight: .semibold)
-        let makerLabel = textLabel(providerMaker(provider), size: 12, color: Theme.inkSubtle)
-        let headlineLabel = textLabel(headline, size: 12.5, color: Theme.inkMuted)
-        let trailing: NSView
+        let sentence = textLabel(state.sentence, size: 14, wraps: true)
+        let dot = StatusDot(color: health == nil ? Theme.inkSubtle : state.color)
+        let line = NSStackView(views: [dot, sentence])
+        line.orientation = .horizontal
+        line.alignment = .centerY
+        line.spacing = 9
+        addPart(line, to: page, spacingAfter: 14)
+
         if inUse {
-            trailing = BadgeView("Runs your reviews", color: Theme.accent)
-        } else {
-            let use = ActionButton("Use for reviews", target: self, action: #selector(useProviderForReviews(_:)))
+            addPart(textLabel("Every review runs on this engine.", size: 13, color: Theme.inkMuted), to: page, spacingAfter: 12)
+        } else if health?.ready == true {
+            let use = ActionButton("Use for reviews", style: .primary, target: self, action: #selector(useProviderForReviews(_:)))
             use.tag = AIProvider.allCases.firstIndex(of: provider) ?? 0
-            use.isEnabled = health?.ready == true
-            use.toolTip = health?.ready == true
-                ? "Run reviews with \(name). Each engine remembers its own models."
-                : "\(name) has to be installed and signed in first."
-            trailing = use
+            use.toolTip = "Run reviews with \(name). Each engine remembers its own models."
+            addPart(actionRow([use]), to: page, spacingAfter: 14)
         }
-        let header = NSView()
-        header.translatesAutoresizingMaskIntoConstraints = false
-        for view in [dot, nameLabel, makerLabel, headlineLabel, trailing] {
-            view.translatesAutoresizingMaskIntoConstraints = false
-            header.addSubview(view)
+        defer {
+            let note = textLabel(
+                "Installing, updating and signing in open in Terminal, so you can see what runs. Checking for updates asks npm, "
+                    + "Homebrew and cursor.com for the newest version number; nothing about you or your code is sent.",
+                size: 12, color: Theme.inkMuted, wraps: true
+            )
+            note.isSelectable = false
+            addPart(note, to: page)
         }
-        makerLabel.setContentCompressionResistancePriority(.defaultLow - 1, for: .horizontal)
-        trailing.setContentCompressionResistancePriority(.required, for: .horizontal)
-        trailing.setContentHuggingPriority(.required, for: .horizontal)
-        NSLayoutConstraint.activate([
-            dot.leadingAnchor.constraint(equalTo: header.leadingAnchor),
-            dot.centerYAnchor.constraint(equalTo: nameLabel.centerYAnchor),
-            nameLabel.leadingAnchor.constraint(equalTo: dot.trailingAnchor, constant: 9),
-            nameLabel.topAnchor.constraint(equalTo: header.topAnchor),
-            makerLabel.leadingAnchor.constraint(equalTo: nameLabel.trailingAnchor, constant: 8),
-            makerLabel.firstBaselineAnchor.constraint(equalTo: nameLabel.firstBaselineAnchor),
-            makerLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailing.leadingAnchor, constant: -12),
-            headlineLabel.leadingAnchor.constraint(equalTo: nameLabel.leadingAnchor),
-            headlineLabel.topAnchor.constraint(equalTo: nameLabel.bottomAnchor, constant: 2),
-            headlineLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailing.leadingAnchor, constant: -12),
-            headlineLabel.bottomAnchor.constraint(equalTo: header.bottomAnchor),
-            trailing.trailingAnchor.constraint(equalTo: header.trailingAnchor),
-            trailing.centerYAnchor.constraint(equalTo: header.centerYAnchor)
-        ])
-        card.addBlock(header, insets: NSEdgeInsets(top: 14, left: 16, bottom: 14, right: 16))
-
+        let card = FormSection()
         guard let health else {
-            return card
+            return scrollPage(page, horizontalInset: Theme.paneInset, maximumWidth: Theme.formWidth)
         }
+        addPart(card, to: page, spacingAfter: 18)
         let providerIndex = AIProvider.allCases.firstIndex(of: provider) ?? 0
+        if inUse {
+            card.addRow(
+                title: "Default model",
+                controls: [textLabel(modelInWords(for: provider, in: nil), size: 13, color: Theme.inkMuted),
+                           button(title: "Change", action: #selector(showSharedAgentSettings))],
+                stretch: false
+            )
+        }
 
         // The command line tool: where it is, which version, and whether a newer one is out.
         if health.usesCommandLineTool {
@@ -8416,7 +8723,7 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             if let path = health.executablePath {
                 hint = ((health.commandPath ?? path) as NSString).abbreviatingWithTildeInPath
                 if let version = health.installedVersion {
-                    let versionLabel = textLabel(displayVersion(version), size: 12.5, color: Theme.inkMuted, mono: true)
+                    let versionLabel = textLabel(displayVersion(version), size: 13, color: Theme.inkMuted)
                     versionLabel.toolTip = "\(version)\n\(path)"
                     controls.append(versionLabel)
                 }
@@ -8430,14 +8737,14 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                     update.tag = providerIndex
                     controls.append(update)
                 } else if health.latestVersion != nil {
-                    controls.append(textLabel("Up to date", size: 12.5, color: Theme.pass))
+                    controls.append(textLabel("Up to date", size: 13, color: Theme.pass))
                 } else if providerHealthChecking {
-                    controls.append(textLabel("Checking for updates…", size: 12.5, color: Theme.inkSubtle))
+                    controls.append(textLabel("Checking for updates…", size: 13, color: Theme.inkMuted))
                 }
             } else {
                 let command = providerCommandName(provider) ?? name
-                hint = "\(command) was not found in ~/.local/bin, /opt/homebrew/bin or /usr/local/bin."
-                let install = ActionButton("Install in Terminal", target: self, action: #selector(installProvider(_:)))
+                hint = command
+                let install = ActionButton("Install in Terminal", style: inUse ? .primary : .secondary, target: self, action: #selector(installProvider(_:)))
                 install.tag = providerIndex
                 install.toolTip = providerInstallCommand(provider)
                 controls.append(install)
@@ -8470,7 +8777,13 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             signIn.isEnabled = health.installed
             signInControls.append(signIn)
         }
-        card.addRow(title: "Sign-in", hint: health.signInSummary, controls: signInControls, stretch: false)
+        let signInTitle: String
+        switch provider {
+        case .openrouter: signInTitle = "Account"
+        case .claude: signInTitle = "Claude plan"
+        default: signInTitle = "Sign-in"
+        }
+        card.addRow(title: signInTitle, hint: provider == .claude ? "A token lasts a year." : nil, controls: signInControls, stretch: false)
 
         // Whatever this engine needs pasted in.
         switch provider {
@@ -8500,18 +8813,23 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         case .claude:
             card.addRow(
                 title: "Subscription token",
-                hint: "From claude setup-token. Uses your Claude plan and lasts a year.",
+                hint: "Kept in your Keychain.",
                 controls: [formField(claudeOAuthTokenField, placeholder: "Not set")]
             )
             card.addRow(
                 title: "API key",
-                hint: "Optional. Bills the API, and is used only when no token is set.",
+                hint: "Optional. Billed by use, and only used without a token.",
                 controls: [formField(claudeAPIKeyField, placeholder: "Not set")]
             )
         case .antigravity:
             break
         }
-        return card
+        return scrollPage(page, horizontalInset: Theme.paneInset, maximumWidth: Theme.formWidth)
+    }
+
+    @objc private func showSharedAgentSettings() {
+        shownAgentID = nil
+        showSection(.instructionSet)
     }
 
     private func provider(for sender: NSButton) -> AIProvider? {
@@ -8587,7 +8905,7 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         rebuildProvidersView()
     }
 
-    /// A column of headed cards, used by Settings and Agents.
+    /// The column a page is laid out in.
     private func formPage() -> NSStackView {
         let page = NSStackView()
         page.orientation = .vertical
@@ -8596,23 +8914,10 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         return page
     }
 
-    private func addFormHeading(_ title: String, detail: String? = nil, to page: NSStackView) {
-        let heading = textLabel(title, size: 13, weight: .semibold)
-        page.addArrangedSubview(heading)
-        page.setCustomSpacing(detail == nil ? 8 : 3, after: heading)
-        if let detail {
-            let detailLabel = textLabel(detail, size: 12, color: Theme.inkMuted, wraps: true)
-            detailLabel.isSelectable = false
-            page.addArrangedSubview(detailLabel)
-            detailLabel.widthAnchor.constraint(equalTo: page.widthAnchor).isActive = true
-            page.setCustomSpacing(10, after: detailLabel)
-        }
-    }
-
-    private func addFormCard(_ card: NSView, to page: NSStackView, spacingAfter: CGFloat = 28) {
-        page.addArrangedSubview(card)
-        card.widthAnchor.constraint(equalTo: page.widthAnchor).isActive = true
-        page.setCustomSpacing(spacingAfter, after: card)
+    private func addPart(_ view: NSView, to page: NSStackView, spacingAfter: CGFloat = 26) {
+        page.addArrangedSubview(view)
+        view.widthAnchor.constraint(equalTo: page.widthAnchor).isActive = true
+        page.setCustomSpacing(spacingAfter, after: view)
     }
 
     private func clearFixedWidth(_ view: NSView) {
@@ -8749,7 +9054,7 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         aiProviderPopup.action = #selector(aiProviderChanged)
         aiProviderPopup.translatesAutoresizingMaskIntoConstraints = false
         clearFixedWidth(aiProviderPopup)
-        aiProviderPopup.widthAnchor.constraint(equalToConstant: 240).isActive = true
+        aiProviderPopup.widthAnchor.constraint(equalToConstant: 220).isActive = true
     }
 
     /// Whether the engine can run a review right now, in words a person can act on.
@@ -8784,7 +9089,7 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         let container = NSView()
         container.translatesAutoresizingMaskIntoConstraints = false
         let dot = StatusDot(color: Theme.inkSubtle)
-        let label = textLabel("Checking…", size: 12.5, color: Theme.inkMuted, wraps: true)
+        let label = textLabel("Checking…", size: 13, color: Theme.inkMuted, wraps: true)
         let config = (try? activeReviewConfig()) ?? buildInstructionSetContextConfig()
         // Looking for the tool and its sign-in can take a moment, so it must not hold the page up.
         DispatchQueue.global(qos: .userInitiated).async {
@@ -8801,7 +9106,7 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         container.addSubview(label)
         NSLayoutConstraint.activate([
             dot.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            dot.topAnchor.constraint(equalTo: container.topAnchor, constant: 4),
+            dot.topAnchor.constraint(equalTo: container.topAnchor, constant: 5),
             label.leadingAnchor.constraint(equalTo: dot.trailingAnchor, constant: 8),
             label.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             label.topAnchor.constraint(equalTo: container.topAnchor),
@@ -8855,122 +9160,150 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         case .instructionSet:
             // The fields still belong to the previous engine here, and are read as such before the page is redrawn.
             keepingEdits {
-                replaceContent(with: buildInstructionSetView())
+                showAgentsPage()
             }
             refreshModelChoices()
+            formEdited()
         default:
-            replaceContent(with: buildSettingsView())
+            break
         }
-    }
-
-    @objc private func toggleAdvancedSettings() {
-        commitFieldEditing()
-        advancedSettingsVisible.toggle()
-        replaceContent(with: buildSettingsView())
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int {
-        reviewItems.count
+        reviewRows.count
+    }
+
+    private func reviewIndex(atRow row: Int) -> Int? {
+        guard reviewRows.indices.contains(row), case .review(let index) = reviewRows[row], reviewItems.indices.contains(index) else {
+            return nil
+        }
+        return index
+    }
+
+    private func tableRow(ofReview index: Int) -> Int? {
+        reviewRows.firstIndex { row in
+            if case .review(index) = row {
+                return true
+            }
+            return false
+        }
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        guard row >= 0, row < reviewItems.count else {
+        guard reviewRows.indices.contains(row) else {
             return nil
         }
-
-        let item = reviewItems[row]
+        if case .heading(let name, let detail) = reviewRows[row] {
+            let identifier = NSUserInterfaceItemIdentifier("heading")
+            let cell = (tableView.makeView(withIdentifier: identifier, owner: self) as? ListHeadingCell) ?? ListHeadingCell()
+            cell.identifier = identifier
+            cell.configure(name: name, detail: detail)
+            return cell
+        }
+        guard let index = reviewIndex(atRow: row) else {
+            return nil
+        }
         let identifier = NSUserInterfaceItemIdentifier("reviewRow")
         let cell = (tableView.makeView(withIdentifier: identifier, owner: self) as? ReviewRowCell) ?? ReviewRowCell()
         cell.identifier = identifier
-        cell.configure(
-            subject: item.subject,
-            meta: reviewMetaText(for: item, time: relativeReviewTime(item.date)),
-            presentation: reviewRowPresentation(for: item)
-        )
+        cell.show(reviewRowContent(reviewItems[index]))
         return cell
     }
 
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
-        ListRowView()
+        let view = ListRowView()
+        view.isHeading = self.tableView(tableView, isGroupRow: row)
+        return view
     }
 
-    /// Time, commit and worktree on one quiet line. A long worktree name is what gets cut, never the time.
-    private func reviewMetaText(for item: ReviewHistoryItem, time: String) -> NSAttributedString {
-        let meta = NSMutableAttributedString()
-        meta.append(NSAttributedString(string: time, attributes: [
-            .font: Theme.text(11.5),
-            .foregroundColor: Theme.inkMuted
-        ]))
-        meta.append(NSAttributedString(string: "   \(item.shortSha)", attributes: [
-            .font: Theme.mono(11),
-            .foregroundColor: Theme.inkSubtle
-        ]))
-        meta.append(NSAttributedString(string: "   \(item.worktreeID)", attributes: [
-            .font: Theme.text(11.5),
-            .foregroundColor: Theme.inkSubtle
-        ]))
-        let line = NSMutableParagraphStyle()
-        line.lineBreakMode = .byTruncatingTail
-        meta.addAttribute(.paragraphStyle, value: line, range: NSRange(location: 0, length: meta.length))
-        return meta
+    func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool {
+        if reviewRows.indices.contains(row), case .heading = reviewRows[row] {
+            return true
+        }
+        return false
     }
 
-    /// Verdict and finding count for a finished review, read from its report once and then remembered.
-    private func artifactSummary(for item: ReviewHistoryItem) -> (verdict: String?, findings: Int) {
-        let key = "\(item.ledgerKey)|\(item.reviewPath ?? "")"
+    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
+        reviewIndex(atRow: row) != nil
+    }
+
+    func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
+        guard let index = reviewIndex(atRow: row) else {
+            return row == 0 ? 32 : 38
+        }
+        return ListRowBody.height(title: reviewItems[index].subject, width: tableView.bounds.width)
+    }
+
+    /// The commits of a branch on one day under one heading, latest first, with whatever is under way at the top.
+    private func groupedReviewRows() -> [ReviewListRow] {
+        var order: [String] = []
+        var groups: [String: (name: String, day: String, indexes: [Int])] = [:]
+        for (index, item) in reviewItems.enumerated() {
+            let underWay = item.status == .running || item.status == .queued
+            let name = underWay ? "Under way" : item.worktreeBranch ?? item.worktreeID
+            let day = underWay ? "" : reviewDate(item.date).map { dayInWords($0) } ?? ""
+            let key = "\(day)|\(name)"
+            if groups[key] == nil {
+                if underWay {
+                    order.insert(key, at: 0)
+                } else {
+                    order.append(key)
+                }
+                groups[key] = (name, day, [])
+            }
+            groups[key]?.indexes.append(index)
+        }
+        return order.compactMap { groups[$0] }.flatMap { group in
+            [.heading(name: group.name, detail: "\(group.indexes.count) \(group.day)".trimmingCharacters(in: .whitespaces))]
+                + group.indexes.map { ReviewListRow.review($0) }
+        }
+    }
+
+    /// Verdict and scores of a finished review, read from its report once and then remembered.
+    private func artifactSummary(for item: ReviewHistoryItem) -> (verdict: String?, scores: [Int]) {
+        let key = "\(item.ledgerKey)|\(item.reviewPath ?? "")|\(item.date)"
         if let cached = reviewArtifactSummaries[key] {
             return cached
         }
         let info = reviewArtifactInfo(for: item)
-        let summary = (verdict: info.verdict?.uppercased(), findings: info.findings.count)
+        let summary = (verdict: info.verdict?.uppercased(), scores: info.findings.compactMap { ReviewFindingLine($0).score })
         reviewArtifactSummaries[key] = summary
         return summary
     }
 
-    private func findingCountText(_ count: Int) -> String {
-        count == 1 ? "1 finding" : "\(count) findings"
-    }
-
-    private func reviewRowPresentation(for item: ReviewHistoryItem) -> ReviewRowPresentation {
+    private func reviewRowContent(_ item: ReviewHistoryItem) -> ListRowContent {
+        let detail = NSMutableAttributedString(string: reviewDate(item.date).map(clockTime) ?? "", attributes: [
+            .font: Theme.text(12), .foregroundColor: Theme.inkMuted
+        ])
+        detail.append(NSAttributedString(string: "  \(item.shortSha)", attributes: [
+            .font: Theme.mono(11.5), .foregroundColor: Theme.inkMuted
+        ]))
+        func row(_ state: String, _ color: NSColor, quiet: Bool = false) -> ListRowContent {
+            ListRowContent(title: item.subject, detail: detail, state: state, stateColor: color, quiet: quiet)
+        }
         switch item.status {
         case .completed:
             let summary = artifactSummary(for: item)
-            switch summary.verdict {
-            case "PASS":
-                return ReviewRowPresentation(symbol: "checkmark.circle.fill", color: Theme.pass, trailing: "Pass", dimmed: false)
-            case "WARN":
-                return ReviewRowPresentation(
-                    symbol: "exclamationmark.triangle.fill",
-                    color: Theme.warn,
-                    trailing: findingCountText(summary.findings),
-                    dimmed: false
-                )
-            case "FAIL":
-                return ReviewRowPresentation(
-                    symbol: "xmark.octagon.fill",
-                    color: Theme.fail,
-                    trailing: findingCountText(summary.findings),
-                    dimmed: false
-                )
-            default:
-                return ReviewRowPresentation(symbol: "checkmark.circle", color: Theme.inkMuted, trailing: "Reviewed", dimmed: false)
-            }
+            let outcome = ReviewOutcome(verdict: summary.verdict, scores: summary.scores)
+            return ListRowContent(
+                title: item.subject, detail: detail, scores: summary.verdict == nil ? nil : summary.scores,
+                state: outcome.text, stateColor: toneColor(outcome.tone)
+            )
         case .failed:
-            return ReviewRowPresentation(symbol: "exclamationmark.circle.fill", color: Theme.fail, trailing: "Run failed", dimmed: false)
+            return row("Did not finish", Theme.fail)
         case .skipped:
-            return ReviewRowPresentation(symbol: "forward.end.circle", color: Theme.inkSubtle, trailing: "Skipped", dimmed: true)
+            return row("Skipped", Theme.inkMuted, quiet: true)
         case .queued:
-            return ReviewRowPresentation(symbol: "clock", color: Theme.accent, trailing: "Queued", dimmed: false)
+            return row("Waiting", Theme.accent)
         case .running:
-            return ReviewRowPresentation(symbol: "arrow.triangle.2.circlepath", color: Theme.accent, trailing: "Reviewing", dimmed: false)
+            return row("Reviewing", Theme.accent)
         case .pending:
-            return ReviewRowPresentation(symbol: "circle.dashed", color: Theme.inkSubtle, trailing: "Pending", dimmed: false)
+            return row("Not reviewed yet", Theme.inkMuted)
         }
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
-        let row = reviewTableView.selectedRow
-        selectedReviewIndex = row >= 0 && row < reviewItems.count ? row : nil
+        selectedReviewIndex = reviewIndex(atRow: reviewTableView.selectedRow)
         updateSelectedReviewDetail()
     }
 
@@ -9003,13 +9336,15 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
     private func applyReviewFilters(_ items: [ReviewHistoryItem]) -> [ReviewHistoryItem] {
         items.filter { item in
-            if hideCompletedReviewsCheckbox.state == .on && item.status == .completed {
-                return false
+            switch reviewFilter.selectedSegment {
+            case 1:
+                return item.status == .failed
+                    || (item.status == .completed && artifactSummary(for: item).scores.contains { $0 >= ReviewScore.warn })
+            case 2:
+                return item.status != .completed
+            default:
+                return true
             }
-            if hideSkippedReviewsCheckbox.state == .on && item.status == .skipped {
-                return false
-            }
-            return true
         }
     }
 
@@ -9021,27 +9356,50 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         let selectedLedgerKey = selectedReviewItem()?.ledgerKey
         let shown = applyReviewFilters(loadedItems)
         updateSummary(of: loadedItems, config: config)
-        if shown == reviewItems, !shown.isEmpty {
+        let rowsBefore = reviewRows
+        let sameItems = shown == reviewItems
+        reviewItems = shown
+        reviewRows = groupedReviewRows()
+        if sameItems, reviewRows == rowsBefore, !shown.isEmpty {
             // Nothing moved. Only the relative times may be out of date.
             let visible = reviewTableView.rows(in: reviewTableView.visibleRect)
             if let rows = Range(visible) {
-                reviewTableView.reloadData(forRowIndexes: IndexSet(integersIn: rows), columnIndexes: IndexSet(integer: 0))
+                // A heading spans the row instead of being in a column, and would be blank after this.
+                let commits = IndexSet(rows.filter { reviewIndex(atRow: $0) != nil })
+                reviewTableView.reloadData(forRowIndexes: commits, columnIndexes: IndexSet(integer: 0))
+            }
+            if selectedReviewItem() == nil {
+                selectReviewToOpen()
             }
             updateSelectedReviewDetail()
             return
         }
-        reviewItems = shown
         reviewTableView.reloadData()
         resetReviewTableHorizontalScroll()
         if let selectedLedgerKey,
-           let refreshedIndex = reviewItems.firstIndex(where: { $0.ledgerKey == selectedLedgerKey }) {
+           let refreshedIndex = reviewItems.firstIndex(where: { $0.ledgerKey == selectedLedgerKey }),
+           let row = tableRow(ofReview: refreshedIndex) {
             selectedReviewIndex = refreshedIndex
-            reviewTableView.selectRowIndexes(IndexSet(integer: refreshedIndex), byExtendingSelection: false)
+            reviewTableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
         } else {
-            selectedReviewIndex = nil
-            reviewTableView.deselectAll(nil)
+            selectReviewToOpen()
         }
         updateSelectedReviewDetail()
+    }
+
+    /// The commit that was open last, or else the first in the list.
+    private func selectReviewToOpen() {
+        let index = reviewItems.firstIndex { $0.ledgerKey == lastReviewKey }
+        let row = index.flatMap { tableRow(ofReview: $0) } ?? reviewRows.indices.first { reviewIndex(atRow: $0) != nil }
+        selectedReviewIndex = row.flatMap { reviewIndex(atRow: $0) }
+        if let row {
+            reviewTableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+            if index != nil {
+                reviewTableView.scrollRowToVisible(row)
+            }
+        } else {
+            reviewTableView.deselectAll(nil)
+        }
     }
 
     private func refreshReviewHistory(forceReload: Bool = false) {
@@ -9076,7 +9434,6 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             if !cachedReviewHistoryItems.isEmpty {
                 displayReviewHistory(cachedReviewHistoryItems, config: config)
             } else {
-                summaryField.stringValue = "Loading review history…"
                 showReviewDetailMessage("Loading review history…")
             }
 
@@ -9119,27 +9476,21 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
     }
 
-    /// Counts every commit, including the ones a filter hides.
+    /// Says only what is worth knowing beyond the list: what is waiting or has gone wrong, whatever the filter hides.
     private func updateSummary(of reviewItems: [ReviewHistoryItem], config: AppConfig) {
-        let completed = reviewItems.filter { $0.status == .completed }.count
         let failed = reviewItems.filter { $0.status == .failed }.count
-        let skipped = reviewItems.filter { $0.status == .skipped }.count
-        let queued = reviewItems.filter { $0.status == .queued || $0.status == .running }.count
-        let pending = reviewItems.filter { $0.status == .pending }.count
-        let repoName = URL(fileURLWithPath: expandedPath(config.repoPath)).lastPathComponent
-        var parts = ["\(completed) reviewed"]
+        let waiting = reviewItems.filter { $0.status == .pending }.count
+        var parts: [String] = []
         if failed > 0 {
-            parts.append("\(failed) failed to run")
+            parts.append("\(failed) did not finish")
         }
-        if queued > 0 {
-            parts.append("\(queued) in progress")
+        if waiting > 0 {
+            parts.append("\(waiting) not reviewed yet")
         }
-        if pending > 0 {
-            parts.append("\(pending) pending")
-        }
-        parts.append("\(skipped) skipped")
-        summaryField.stringValue = "\(repoName): \(parts.joined(separator: ", "))"
-        summaryField.toolTip = "Counts cover the \(config.reviewSweepDepth) most recent commits in each watched worktree."
+        summaryField.stringValue = parts.joined(separator: ", ")
+        summaryField.isHidden = parts.isEmpty
+        let finished = reviewItems.filter { $0.status == .completed }.count
+        sectionTitleLabel.toolTip = "\(finished) reviewed, of the \(config.reviewSweepDepth) most recent commits in each watched worktree."
     }
 
     /// One labelled line of report metadata, with the label in a fixed column.
@@ -9177,6 +9528,7 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
     private func clearReviewDetail() {
         shownReview = nil
+        shownFindings = []
         for view in reviewDetailStack.arrangedSubviews {
             reviewDetailStack.removeArrangedSubview(view)
             view.removeFromSuperview()
@@ -9208,14 +9560,11 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         let previous = shownReview?.ledgerKey
         guard let item = selectedReviewItem() else {
             showReviewDetailMessage(reviewItems.isEmpty
-                ? "No commits to show. Clear a filter, or wait for the watcher to pick up a commit."
+                ? "Nothing here. Commits appear as the watcher picks them up."
                 : "Select a commit to see its review.")
             return
         }
 
-        rerunReviewButton?.isEnabled = item.status != .running && item.status != .queued
-        openReviewButton?.isEnabled = item.reviewPath != nil
-        openBundleButton?.isEnabled = item.bundlePath != nil
         clearReviewDetail()
         shownReview = item
         defer {
@@ -9224,104 +9573,62 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             }
         }
 
-        addReviewDetail(textLabel(item.subject, size: 16, weight: .semibold, wraps: true), spacingAfter: 6)
-        let meta = textLabel("", size: 11.5, color: Theme.inkMuted)
-        meta.attributedStringValue = reviewMetaText(for: item, time: fullReviewTime(item.date))
-        meta.isSelectable = true
-        addReviewDetail(meta, spacingAfter: 16)
-
         let artifact = item.status == .completed ? reviewArtifactInfo(for: item) : nil
-        let findings = (artifact?.findings ?? [])
+        shownFindings = (artifact?.findings ?? [])
             .map(ReviewFindingLine.init)
             .enumerated()
             .sorted { ($0.element.score ?? 0, -$0.offset) > ($1.element.score ?? 0, -$1.offset) }
             .map(\.element)
+        let findings = shownFindings
+        let files = reportLine("FILES:", in: artifact?.text)?.components(separatedBy: ", ") ?? []
 
-        let presentation = reviewRowPresentation(for: item)
-        let badgeTitle: String
-        let badgeDetail: String
-        switch item.status {
-        case .completed:
-            switch artifact?.verdict?.uppercased() {
-            case "PASS":
-                badgeTitle = "Pass"
-                badgeDetail = findings.isEmpty
-                    ? "No findings."
-                    : "\(findingCountText(findings.count)), all minor: nothing scored \(ReviewScore.warn) or higher."
-            case "WARN":
-                badgeTitle = "Warn"
-                badgeDetail = "\(findingCountText(findings.count)), none severe enough to fail the commit."
-            case "FAIL":
-                badgeTitle = "Fail"
-                badgeDetail = "\(findingCountText(findings.count)), at least one scored \(ReviewScore.fail) or higher."
-            default:
-                badgeTitle = "Reviewed"
-                badgeDetail = findings.isEmpty ? "" : findingCountText(findings.count)
-            }
-        case .failed:
-            badgeTitle = "Run failed"
-            badgeDetail = "The review did not finish. Rerun it once the cause is fixed."
-        case .skipped:
-            badgeTitle = "Skipped"
-            badgeDetail = "This commit was not reviewed."
-        case .queued:
-            badgeTitle = "Queued"
-            badgeDetail = "Waiting for a free review slot."
-        case .running:
-            badgeTitle = "Reviewing"
-            badgeDetail = "Agents are working on this commit."
-        case .pending:
-            badgeTitle = "Pending"
-            badgeDetail = "Not reviewed yet."
+        let title = textLabel(item.subject, size: 19, weight: .semibold, wraps: true)
+        addReviewDetail(title, spacingAfter: 5)
+        var facts = ["\(fullReviewTime(item.date))   "]
+        if !files.isEmpty {
+            facts.append("   \(files.count == 1 ? "1 file" : "\(files.count) files")")
         }
-        let badgeDetailLabel = textLabel(badgeDetail, size: 12.5, color: Theme.inkMuted)
-        badgeDetailLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let badgeRow = NSStackView(views: [BadgeView(badgeTitle, color: presentation.color), badgeDetailLabel])
-        badgeRow.orientation = .horizontal
-        badgeRow.alignment = .centerY
-        badgeRow.spacing = 10
-        addReviewDetail(badgeRow, spacingAfter: 14)
-        addReviewDetail(reviewActionRow, spacingAfter: 18)
-        addReviewDetail(hairline(), spacingAfter: 0)
+        let meta = textLabel("", size: 13, color: Theme.inkMuted)
+        let metaText = NSMutableAttributedString(string: facts[0], attributes: [.font: Theme.text(13), .foregroundColor: Theme.inkMuted])
+        metaText.append(NSAttributedString(string: item.shortSha, attributes: [.font: Theme.mono(12), .foregroundColor: Theme.inkMuted]))
+        for fact in facts.dropFirst() {
+            metaText.append(NSAttributedString(string: fact, attributes: [.font: Theme.text(13), .foregroundColor: Theme.inkMuted]))
+        }
+        meta.attributedStringValue = metaText
+        meta.isSelectable = true
+        addReviewDetail(meta, spacingAfter: 13)
 
-        if let artifact, let reportText = artifact.text {
-            if findings.isEmpty {
-                addReviewDetail(
-                    textLabel("No findings. Every agent passed this commit.", size: 13, color: Theme.inkMuted, wraps: true),
-                    spacingAfter: 16
-                )
-                reviewDetailStack.setCustomSpacing(16, after: reviewDetailStack.arrangedSubviews[reviewDetailStack.arrangedSubviews.count - 2])
-            }
-            for finding in findings {
-                addReviewDetail(FindingRowView(finding), spacingAfter: 0)
-                addReviewDetail(hairline(), spacingAfter: 0)
-            }
+        var actions: [NSView] = []
+        if !findings.isEmpty {
+            actions.append(ActionButton("Copy findings", style: .primary, target: self, action: #selector(copyFindings)))
+        }
+        if item.reviewPath != nil {
+            actions.append(ActionButton("Open report", target: self, action: #selector(openSelectedReview)))
+        }
+        let rerun = ActionButton(
+            item.status == .completed || item.status == .failed ? "Review again" : "Review now",
+            style: item.status == .failed ? .primary : .secondary, target: self, action: #selector(rerunSelectedReview)
+        )
+        rerun.isEnabled = item.status != .running && item.status != .queued
+        actions.append(rerun)
+        addReviewDetail(actionRow(actions), spacingAfter: 22)
 
-            var addedFact = false
-            for (prefix, title) in [("PROFILE:", "Profile"), ("AGENTS:", "Agents"), ("FILES:", "Files")] {
-                guard let line = reportText.components(separatedBy: .newlines).first(where: { $0.hasPrefix(prefix) }) else {
-                    continue
-                }
-                let value = String(line.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
-                guard !value.isEmpty else {
-                    continue
-                }
-                if !addedFact, let last = reviewDetailStack.arrangedSubviews.last {
-                    reviewDetailStack.setCustomSpacing(18, after: last)
-                }
-                addedFact = true
-                let isFiles = prefix == "FILES:"
-                let shown = isFiles
-                    ? value.components(separatedBy: ", ").joined(separator: "\n")
-                    : value
-                addReviewDetail(reviewFactRow(title: title, value: shown, mono: isFiles), spacingAfter: 8)
-            }
+        if let artifact, artifact.text != nil {
+            showFindings(findings, in: item)
+            showReviewFacts(item, report: artifact.text, files: files)
             return
         }
 
-        if let last = reviewDetailStack.arrangedSubviews.last {
-            reviewDetailStack.setCustomSpacing(16, after: last)
+        let sentence: String
+        switch item.status {
+        case .completed: sentence = "This commit was reviewed."
+        case .failed: sentence = "The review did not finish."
+        case .skipped: sentence = "This commit was not reviewed."
+        case .queued: sentence = "Waiting for its turn."
+        case .running: sentence = "The agents are working on this commit."
+        case .pending: sentence = "Not reviewed yet."
         }
+        addReviewDetail(textLabel(sentence, size: 14, weight: .semibold, wraps: true), spacingAfter: 6)
         if !item.detail.isEmpty {
             addReviewDetail(textLabel(readableReviewDetail(item), size: 13, wraps: true), spacingAfter: 14)
         }
@@ -9346,6 +9653,97 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             addReviewDetail(textLabel("End of the run log", size: 12, weight: .medium, color: Theme.inkMuted), spacingAfter: 6)
             addReviewDetail(logBlock)
         }
+    }
+
+    private func reportLine(_ prefix: String, in report: String?) -> String? {
+        let line = report?.components(separatedBy: .newlines).first { $0.hasPrefix(prefix) }
+        let value = line?.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces) ?? ""
+        return value.isEmpty ? nil : value
+    }
+
+    /// The scale first, then what needs a look in full, then the notes as one line each.
+    private func showFindings(_ findings: [ReviewFindingLine], in item: ReviewHistoryItem) {
+        let scores = findings.map { $0.score ?? ReviewScore.warn }
+        let serious = scores.filter { $0 >= ReviewScore.warn }.count
+        let notes = findings.count - serious
+        guard let highest = scores.first else {
+            addReviewDetail(textLabel("Clean", size: 15, weight: .semibold, color: Theme.pass), spacingAfter: 3)
+            addReviewDetail(
+                textLabel("Every agent finished and none found anything.", size: 13, color: Theme.inkMuted, wraps: true), spacingAfter: 24
+            )
+            return
+        }
+        let notesText = notes == 1 ? "1 smaller note" : "\(notes) smaller notes"
+        let start = serious == 0 ? "Nothing needs a look." : serious == 1 ? "1 finding to look at" : "\(serious) findings to look at"
+        let rest = serious == 0
+            ? " \(notesText), highest \(highest)."
+            : ", \(serious == 1 ? "scored" : "highest") \(highest).\(notes == 0 ? "" : " \(notesText).")"
+        let summary = NSMutableAttributedString(string: start, attributes: [.font: Theme.text(14, .semibold), .foregroundColor: Theme.ink])
+        summary.append(NSAttributedString(string: rest, attributes: [.font: Theme.text(14), .foregroundColor: Theme.ink]))
+        let summaryLabel = textLabel("", size: 14, wraps: true)
+        summaryLabel.attributedStringValue = summary
+        addReviewDetail(summaryLabel, spacingAfter: 8)
+
+        let rows = zip(findings, scores).map { finding, score -> any FindingView in
+            let open = { [weak self] in
+                if !openFindingLocation(finding.location, in: item.worktreePath) {
+                    self?.statusField.stringValue = "\(finding.location) is not in \(item.worktreeBranch ?? item.worktreeID) any more."
+                }
+            }
+            return score >= ReviewScore.warn ? FindingRowView(finding, open: open) : NoteRowView(finding, open: open)
+        }
+        let labels = findings.map { $0.location.isEmpty ? String($0.description.prefix(80)) : $0.location }
+        addReviewDetail(ScoreScaleView(scores, labels: labels) { rows[$0].reveal() }, spacingAfter: 14)
+        for (index, row) in rows.enumerated() {
+            if index == serious {
+                addReviewDetail(textLabel("Notes", size: 13, weight: .semibold), spacingAfter: 2)
+            } else {
+                addReviewDetail(hairline(), spacingAfter: 0)
+            }
+            addReviewDetail(row, spacingAfter: index == serious - 1 && notes > 0 ? 14 : 0)
+        }
+        if let last = rows.last {
+            reviewDetailStack.setCustomSpacing(26, after: last)
+        }
+    }
+
+    /// Who looked and at what, for when it matters.
+    private func showReviewFacts(_ item: ReviewHistoryItem, report: String?, files: [String]) {
+        let ids = reportLine("AGENTS:", in: report)
+        guard ids != nil || !files.isEmpty else {
+            return
+        }
+        addReviewDetail(textLabel("About this review", size: 13, weight: .semibold), spacingAfter: 8)
+        let choices = Set((item.execution ?? [:]).values.map { [$0.model, $0.effort].compactMap { $0 }.joined(separator: ", ") })
+        if let choice = choices.first, choices.count == 1, !choice.isEmpty {
+            addReviewDetail(reviewFactRow(title: "Model", value: choice, mono: false), spacingAfter: 6)
+        }
+        if let ids {
+            addReviewDetail(reviewFactRow(title: "Agents", value: ids, mono: false), spacingAfter: 6)
+        }
+        addReviewDetail(reviewFactRow(title: "Branch", value: item.worktreeBranch ?? item.worktreeID, mono: false), spacingAfter: 6)
+        if !files.isEmpty {
+            addReviewDetail(reviewFactRow(title: "Files", value: files.joined(separator: "\n"), mono: true), spacingAfter: 12)
+        }
+        if item.bundlePath != nil {
+            let open = ActionButton("Open what the agents were given", style: .quiet, target: self, action: #selector(openSelectedBundle))
+            let row = actionRow([open])
+            addReviewDetail(row)
+        }
+    }
+
+    /// The findings as text, ready to hand to whoever is fixing them.
+    @objc private func copyFindings() {
+        guard let item = shownReview, !shownFindings.isEmpty else {
+            return
+        }
+        let lines = shownFindings.map { finding in
+            let place = finding.location.isEmpty ? "" : "\(finding.location) "
+            return "[\(finding.score.map(String.init) ?? "no score")] \(place)(\(finding.category))\n\(finding.description)"
+        }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString((["\(item.subject) (\(item.shortSha))"] + lines).joined(separator: "\n\n"), forType: .string)
+        statusField.stringValue = lines.count == 1 ? "Copied 1 finding." : "Copied \(lines.count) findings."
     }
 
     /// A different review starts at its beginning, not wherever the last one was left.
@@ -9587,7 +9985,7 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         textView.delegate = self
         textView.autoresizingMask = [.width]
         textView.translatesAutoresizingMaskIntoConstraints = true
-        textView.font = Theme.text(12.5)
+        textView.font = Theme.text(13)
         textView.isRichText = false
         textView.smartInsertDeleteEnabled = false
         textView.isAutomaticTextReplacementEnabled = false
@@ -9657,7 +10055,7 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         minimumHeight: CGFloat,
         maximumHeight: CGFloat
     ) -> CGFloat {
-        let font = Theme.text(12.5)
+        let font = Theme.text(13)
         let drawingWidth = max(200, editorWidth - 26)
         let bounds = (text as NSString).boundingRect(
             with: NSSize(width: drawingWidth, height: .greatestFiniteMagnitude),
@@ -9986,8 +10384,8 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         statePathField.stringValue = config.statePath ?? ""
         pollIntervalField.stringValue = "\(config.pollIntervalSeconds)"
         sweepDepthField.stringValue = "\(config.reviewSweepDepth)"
-        retryFailedAfterField.stringValue = "\(config.failedReviewRetrySeconds)"
-        codexTimeoutField.stringValue = "\(config.codexRunTimeoutSeconds)"
+        retryFailedAfterField.stringValue = inUnits(config.failedReviewRetrySeconds, of: 60)
+        codexTimeoutField.stringValue = inUnits(config.codexRunTimeoutSeconds, of: 60)
         maxCodexRunCacheEntriesField.stringValue = "\(config.codexRunCacheEntryLimit)"
         maxBundleCacheEntriesField.stringValue = "\(config.bundleCacheEntryLimit)"
         instructionSetDefaultModelField.stringValue = instructionSetDraft
@@ -9997,9 +10395,9 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         maxParallelCommitReviewsField.stringValue = "\(config.commitReviewConcurrency)"
         maxParallelField.stringValue = "\(config.maxParallelReviews)"
         let profileMaxDiffBytes = (try? loadReviewProfile(config: config).maxDiffBytes) ?? config.reviewDiffByteLimit ?? 200_000
-        maxDiffBytesField.stringValue = "\(profileMaxDiffBytes)"
-        maxSnapshotField.stringValue = "\(config.snapshotByteLimit)"
-        maxPromptSnapshotField.stringValue = "\(config.promptSnapshotByteLimit)"
+        maxDiffBytesField.stringValue = inUnits(profileMaxDiffBytes, of: 1_000)
+        maxSnapshotField.stringValue = inUnits(config.snapshotByteLimit, of: 1_000)
+        maxPromptSnapshotField.stringValue = inUnits(config.promptSnapshotByteLimit, of: 1_000)
         startWatcherOnLaunchCheckbox.state = config.shouldStartWatcherOnLaunch ? .on : .off
         watchAllWorktreesCheckbox.state = config.shouldWatchAllWorktrees ? .on : .off
         hideDockIconCheckbox.state = config.shouldHideDockIcon ? .on : .off
@@ -10113,24 +10511,30 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private func fieldsConfig() -> (config: AppConfig, problems: [String]) {
         var problems: [String] = []
         let saved = savedConfig?.config ?? defaultConfig()
-        func number(_ field: NSTextField, _ name: String, saved: Int, atLeast minimum: Int) -> Int {
-            guard let value = Int(field.stringValue.trimmingCharacters(in: .whitespaces)), value >= minimum else {
-                problems.append("\(name) must be a whole number of \(minimum) or more")
+        /// `minimum` and the result are in seconds, bytes or whatever is saved; the field shows `unit` of those.
+        func number(_ field: NSTextField, _ name: String, saved: Int, atLeast minimum: Int, unit: Int = 1) -> Int {
+            let text = field.stringValue.trimmingCharacters(in: .whitespaces)
+            if text == inUnits(saved, of: unit) {
                 return saved
             }
-            return value
+            let typed = unit == 1 ? Int(text).map(Double.init) : Double(text.replacingOccurrences(of: ",", with: "."))
+            guard let value = typed.map({ ($0 * Double(unit)).rounded() }), value >= Double(minimum), value < 1e12 else {
+                problems.append("\(name) must be \(unit == 1 ? "a whole number" : "a number") of \(inUnits(minimum, of: unit)) or more")
+                return saved
+            }
+            return Int(value)
         }
-        let pollInterval = number(pollIntervalField, "Check every", saved: saved.pollIntervalSeconds, atLeast: 1)
-        let sweepDepth = number(sweepDepthField, "History depth", saved: saved.reviewSweepDepth, atLeast: 1)
-        let retryFailedAfter = number(retryFailedAfterField, "Retry failed after", saved: saved.failedReviewRetrySeconds, atLeast: 0)
-        let codexTimeout = number(codexTimeoutField, "Agent timeout", saved: saved.codexRunTimeoutSeconds, atLeast: 30)
+        let pollInterval = number(pollIntervalField, "Check for commits every", saved: saved.pollIntervalSeconds, atLeast: 1)
+        let sweepDepth = number(sweepDepthField, "Look back", saved: saved.reviewSweepDepth, atLeast: 1)
+        let retryFailedAfter = number(retryFailedAfterField, "Retry a failed review after", saved: saved.failedReviewRetrySeconds, atLeast: 0, unit: 60)
+        let codexTimeout = number(codexTimeoutField, "Stop an agent after", saved: saved.codexRunTimeoutSeconds, atLeast: 30, unit: 60)
         let maxConcurrentReviews = number(maxParallelCommitReviewsField, "Commits at once", saved: saved.commitReviewConcurrency, atLeast: 1)
         let maxParallel = number(maxParallelField, "Agents at once", saved: saved.maxParallelReviews, atLeast: 1)
-        let maxDiffBytes = number(maxDiffBytesField, "Largest diff", saved: saved.maxDiffBytes ?? 200_000, atLeast: 1)
-        let maxSnapshot = number(maxSnapshotField, "File snapshot size", saved: saved.snapshotByteLimit, atLeast: 1)
-        let maxPromptSnapshot = number(maxPromptSnapshotField, "Prompt snapshot size", saved: saved.promptSnapshotByteLimit, atLeast: 1)
-        let maxCodexRunCacheEntries = number(maxCodexRunCacheEntriesField, "Kept runs", saved: saved.codexRunCacheEntryLimit, atLeast: 0)
-        let maxBundleCacheEntries = number(maxBundleCacheEntriesField, "Kept bundles", saved: saved.bundleCacheEntryLimit, atLeast: 1)
+        let maxDiffBytes = number(maxDiffBytesField, "Largest diff", saved: saved.maxDiffBytes ?? 200_000, atLeast: 1, unit: 1_000)
+        let maxSnapshot = number(maxSnapshotField, "Each changed file", saved: saved.snapshotByteLimit, atLeast: 1, unit: 1_000)
+        let maxPromptSnapshot = number(maxPromptSnapshotField, "All files in one prompt", saved: saved.promptSnapshotByteLimit, atLeast: 1, unit: 1_000)
+        let maxCodexRunCacheEntries = number(maxCodexRunCacheEntriesField, "Scratch runs to keep", saved: saved.codexRunCacheEntryLimit, atLeast: 0)
+        let maxBundleCacheEntries = number(maxBundleCacheEntriesField, "Reviews to keep", saved: saved.bundleCacheEntryLimit, atLeast: 1)
 
         var profilePath: String? = reviewProfileField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         profilePath = profilePath?.isEmpty == true ? nil : profilePath
@@ -10342,7 +10746,7 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             reviewProfileField.stringValue = url.path
             if let config = try? activeReviewConfig(),
                let profile = try? loadReviewProfile(path: url.path, config: config) {
-                maxDiffBytesField.stringValue = "\(profile.maxDiffBytes ?? 200_000)"
+                maxDiffBytesField.stringValue = inUnits(profile.maxDiffBytes ?? 200_000, of: 1_000)
             }
         }
     }

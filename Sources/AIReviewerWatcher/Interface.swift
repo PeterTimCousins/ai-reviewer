@@ -1,7 +1,8 @@
 import AppKit
 
-// Shared look for the manager window: flat neutral surfaces a shade apart, hairline edges instead of shadows,
-// system type with mono reserved for code, and one cobalt accent. Every color adapts to light and dark.
+// Shared look for the window. Every page has the same three parts: where you are, a list that already answers the
+// usual question, and one thing in full. Cool grey surfaces a shade apart, hairlines instead of boxes and shadows,
+// system type with mono kept for code, and colour only for what needs a look. The score scale is the one ornament.
 
 @MainActor
 enum Theme {
@@ -20,25 +21,38 @@ enum Theme {
         )
     }
 
-    /// Main content background.
-    static let page = adaptive(light: hex(0xFCFCFC), dark: hex(0x0E0E0E))
-    /// Sidebar and status strip.
-    static let panel = adaptive(light: hex(0xF4F4F5), dark: hex(0x141414))
-    /// Cards, fields, and secondary buttons.
-    static let raised = adaptive(light: hex(0xFFFFFF), dark: hex(0x1B1B1D))
-    /// Text editors and code blocks set into a card.
-    static let inset = adaptive(light: hex(0xF7F7F8), dark: hex(0x111112))
-    static let hover = adaptive(light: hex(0x000000, alpha: 0.04), dark: hex(0xFFFFFF, alpha: 0.05))
-    static let selection = adaptive(light: hex(0x000000, alpha: 0.065), dark: hex(0xFFFFFF, alpha: 0.085))
-    static let edge = adaptive(light: hex(0xE4E4E7), dark: hex(0xFFFFFF, alpha: 0.09))
-    static let ink = adaptive(light: hex(0x18181B), dark: hex(0xF4F4F5))
-    static let inkMuted = adaptive(light: hex(0x5C5C66), dark: hex(0xAAAAB3))
-    static let inkSubtle = adaptive(light: hex(0x73737D), dark: hex(0x8E8E98))
-    static let accent = adaptive(light: hex(0x2F5BEA), dark: hex(0x6C93FF))
-    static let onAccent = adaptive(light: hex(0xFFFFFF), dark: hex(0x0B1229))
-    static let pass = adaptive(light: hex(0x0A7A54), dark: hex(0x34D399))
-    static let warn = adaptive(light: hex(0x9A5B00), dark: hex(0xFBBF24))
-    static let fail = adaptive(light: hex(0xDC2626), dark: hex(0xF87171))
+    /// The thing being read.
+    static let page = adaptive(light: hex(0xFFFFFF), dark: hex(0x1D2024))
+    static let panel = adaptive(light: hex(0xEEF0F3), dark: hex(0x272B31))
+    static let list = adaptive(light: hex(0xF8F9FA), dark: hex(0x212429))
+    /// Secondary buttons and messages.
+    static let raised = adaptive(light: hex(0xFFFFFF), dark: hex(0x2B3036))
+    /// Text editors, logs and code.
+    static let inset = adaptive(light: hex(0xF3F5F7), dark: hex(0x272C32))
+    static let code = adaptive(light: hex(0xEBEEF2), dark: hex(0x343A42))
+    static let hover = adaptive(light: hex(0x1B1F24, alpha: 0.05), dark: hex(0xFFFFFF, alpha: 0.05))
+    static let selection = adaptive(light: hex(0xDFE6F5), dark: hex(0x2F3D5E))
+    static let edge = adaptive(light: hex(0xDFE3E8), dark: hex(0x3A4048))
+    static let ink = adaptive(light: hex(0x1B1F24), dark: hex(0xECEFF3))
+    static let inkMuted = adaptive(light: hex(0x55606B), dark: hex(0xAEB7C2))
+    static let inkSubtle = adaptive(light: hex(0x5F6873), dark: hex(0xA0A9B5))
+    static let accent = adaptive(light: hex(0x2B56C6), dark: hex(0x8CAAF5))
+    static let onAccent = adaptive(light: hex(0xFFFFFF), dark: hex(0x10182B))
+    static let pass = adaptive(light: hex(0x1F6A43), dark: hex(0x6CC793))
+    static let warn = adaptive(light: hex(0x9C4F00), dark: hex(0xF0A64A))
+    static let fail = adaptive(light: hex(0xB4262A), dark: hex(0xFF8E8B))
+    /// Marks on the score scale for findings that are only notes, and the two zones that are more than that.
+    static let note = adaptive(light: hex(0x7D8794), dark: hex(0x8E98A5))
+    static let warnZone = adaptive(light: hex(0xFBECD9), dark: hex(0x46331A))
+    static let failZone = adaptive(light: hex(0xF9DFDF), dark: hex(0x4D2626))
+
+    /// The colour of a score, on the same thresholds as the verdict.
+    static func score(_ score: Int?, note: NSColor = Theme.note) -> NSColor {
+        guard let score, score >= ReviewScore.warn else {
+            return note
+        }
+        return score >= ReviewScore.fail ? fail : warn
+    }
 
     static func tint(_ color: NSColor, _ amount: CGFloat = 0.12) -> NSColor {
         NSColor(name: nil) { appearance in
@@ -58,9 +72,11 @@ enum Theme {
         .monospacedSystemFont(ofSize: size, weight: weight)
     }
 
-    static let sidebarWidth: CGFloat = 216
-    static let topBarHeight: CGFloat = 52
-    static let formLabelWidth: CGFloat = 200
+    static let sidebarWidth: CGFloat = 172
+    static let listWidth: CGFloat = 366
+    static let paneInset: CGFloat = 28
+    static let formLabelWidth: CGFloat = 176
+    static let formWidth: CGFloat = 680
 }
 
 /// A flat filled rectangle with an optional hairline border. Colors re-resolve when the appearance changes.
@@ -151,7 +167,7 @@ final class ActionButton: NSButton {
         isBordered = false
         setButtonType(.momentaryChange)
         wantsLayer = true
-        layer?.cornerRadius = 7
+        layer?.cornerRadius = 6
         layer?.cornerCurve = .continuous
         translatesAutoresizingMaskIntoConstraints = false
         setContentHuggingPriority(.required, for: .horizontal)
@@ -167,7 +183,12 @@ final class ActionButton: NSButton {
     override var isEnabled: Bool { didSet { refresh() } }
 
     override var intrinsicContentSize: NSSize {
-        NSSize(width: ceil(attributedTitle.size().width) + 24, height: 28)
+        NSSize(width: ceil(attributedTitle.size().width) + (style == .quiet ? 0 : 24), height: 26)
+    }
+
+    /// A quiet button is only text until the pointer is over it, so its text is what lines up with everything else.
+    override var alignmentRectInsets: NSEdgeInsets {
+        style == .quiet ? NSEdgeInsets(top: 0, left: 7, bottom: 0, right: 7) : NSEdgeInsets()
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -203,11 +224,11 @@ final class ActionButton: NSButton {
         case .secondary:
             textColor = Theme.ink
         case .quiet:
-            textColor = Theme.inkMuted
+            textColor = Theme.accent
         }
         title = label
         attributedTitle = NSAttributedString(string: label, attributes: [
-            .font: Theme.text(12.5, .medium),
+            .font: Theme.text(13, style == .primary ? .medium : .regular),
             .foregroundColor: textColor
         ])
         alphaValue = isEnabled ? 1 : 0.4
@@ -233,170 +254,6 @@ final class ActionButton: NSButton {
     }
 }
 
-/// A small on/off filter. Keeps `state` like a checkbox so existing logic can read it.
-final class ChipButton: NSButton {
-    private let label: String
-
-    init(_ label: String, target: AnyObject?, action: Selector?) {
-        self.label = label
-        super.init(frame: .zero)
-        self.target = target
-        self.action = action
-        title = label
-        isBordered = false
-        setButtonType(.onOff)
-        wantsLayer = true
-        layer?.cornerRadius = 12
-        layer?.cornerCurve = .continuous
-        translatesAutoresizingMaskIntoConstraints = false
-        setContentHuggingPriority(.required, for: .horizontal)
-        refresh()
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) is not supported")
-    }
-
-    override var state: NSControl.StateValue { didSet { refresh() } }
-
-    override var intrinsicContentSize: NSSize {
-        NSSize(width: ceil(attributedTitle.size().width) + 22, height: 24)
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        refresh()
-    }
-
-    override func sendAction(_ action: Selector?, to target: Any?) -> Bool {
-        refresh()
-        return super.sendAction(action, to: target)
-    }
-
-    private func refresh() {
-        let isOn = state == .on
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: Theme.text(12, .medium),
-            .foregroundColor: isOn ? Theme.accent : Theme.inkMuted
-        ]
-        attributedTitle = NSAttributedString(string: label, attributes: attributes)
-        attributedAlternateTitle = NSAttributedString(string: label, attributes: attributes)
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = (isOn ? Theme.tint(Theme.accent, 0.12) : NSColor.clear).cgColor
-            layer?.borderColor = (isOn ? Theme.tint(Theme.accent, 0.35) : Theme.edge).cgColor
-            layer?.borderWidth = 1
-        }
-    }
-}
-
-/// One destination in the sidebar.
-final class SidebarItem: NSView {
-    private let iconView = NSImageView()
-    private let titleLabel: NSTextField
-    private let background = SurfaceView(radius: 7)
-    private let onSelect: () -> Void
-    private var hovering = false
-    private var hoverArea: NSTrackingArea?
-
-    var isSelected = false {
-        didSet {
-            refresh()
-            setAccessibilitySelected(isSelected)
-        }
-    }
-
-    override var acceptsFirstResponder: Bool { true }
-    override var canBecomeKeyView: Bool { true }
-    override var focusRingMaskBounds: NSRect { bounds }
-
-    override func drawFocusRingMask() {
-        NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7).fill()
-    }
-
-    override func keyDown(with event: NSEvent) {
-        if event.charactersIgnoringModifiers == " " || event.charactersIgnoringModifiers == "\r" {
-            onSelect()
-        } else {
-            super.keyDown(with: event)
-        }
-    }
-
-    init(title: String, symbol: String, onSelect: @escaping () -> Void) {
-        self.onSelect = onSelect
-        titleLabel = textLabel(title, size: 13, weight: .medium, color: Theme.inkMuted)
-        super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = false
-        setAccessibilityElement(true)
-        setAccessibilityRole(.button)
-        setAccessibilityLabel(title)
-
-        iconView.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-        iconView.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
-        iconView.translatesAutoresizingMaskIntoConstraints = false
-
-        addSubview(background)
-        addSubview(iconView)
-        addSubview(titleLabel)
-        NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 30),
-            background.leadingAnchor.constraint(equalTo: leadingAnchor),
-            background.trailingAnchor.constraint(equalTo: trailingAnchor),
-            background.topAnchor.constraint(equalTo: topAnchor),
-            background.bottomAnchor.constraint(equalTo: bottomAnchor),
-            iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
-            iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
-            iconView.widthAnchor.constraint(equalToConstant: 18),
-            titleLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 8),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8),
-            titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor)
-        ])
-        refresh()
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) is not supported")
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let hoverArea {
-            removeTrackingArea(hoverArea)
-        }
-        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow], owner: self)
-        addTrackingArea(area)
-        hoverArea = area
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        hovering = true
-        refresh()
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        hovering = false
-        refresh()
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        onSelect()
-    }
-
-    override func accessibilityPerformPress() -> Bool {
-        onSelect()
-        return true
-    }
-
-    override var mouseDownCanMoveWindow: Bool { false }
-
-    private func refresh() {
-        background.fill = isSelected ? Theme.selection : (hovering ? Theme.hover : nil)
-        titleLabel.textColor = isSelected ? Theme.ink : Theme.inkMuted
-        iconView.contentTintColor = isSelected ? Theme.ink : Theme.inkMuted
-    }
-}
-
 /// A small filled circle used for watcher and engine state.
 final class StatusDot: SurfaceView {
     init(color: NSColor = Theme.inkSubtle) {
@@ -408,207 +265,53 @@ final class StatusDot: SurfaceView {
     }
 }
 
-/// Selection for list rows: a soft rounded fill that never turns the text white.
-final class ListRowView: NSTableRowView {
-    override var isEmphasized: Bool {
-        get { false }
-        set {}
-    }
-
-    override var interiorBackgroundStyle: NSView.BackgroundStyle { .normal }
-
-    override func drawSelection(in dirtyRect: NSRect) {
-        guard selectionHighlightStyle != .none else {
-            return
-        }
-        Theme.selection.setFill()
-        NSBezierPath(roundedRect: bounds.insetBy(dx: 8, dy: 1), xRadius: 7, yRadius: 7).fill()
-    }
-}
-
-/// What a commit row shows: the outcome a reader cares about, not just that a review ran.
-struct ReviewRowPresentation {
-    let symbol: String
-    let color: NSColor
-    let trailing: String
-    let dimmed: Bool
-}
-
-final class ReviewRowCell: NSTableCellView {
-    private let iconView = NSImageView()
-    private let subjectLabel = textLabel("", size: 13, weight: .medium)
-    private let metaLabel = textLabel("", size: 11.5, color: Theme.inkMuted)
-    private let trailingLabel = textLabel("", size: 11.5, weight: .medium)
-
-    init() {
-        super.init(frame: .zero)
-        iconView.translatesAutoresizingMaskIntoConstraints = false
-        iconView.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
-        trailingLabel.alignment = .right
-        trailingLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        trailingLabel.setContentHuggingPriority(.required, for: .horizontal)
-        metaLabel.maximumNumberOfLines = 1
-        metaLabel.cell?.usesSingleLineMode = true
-        metaLabel.lineBreakMode = .byTruncatingTail
-        metaLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        addSubview(iconView)
-        addSubview(subjectLabel)
-        addSubview(metaLabel)
-        addSubview(trailingLabel)
-        NSLayoutConstraint.activate([
-            iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20),
-            iconView.centerYAnchor.constraint(equalTo: subjectLabel.centerYAnchor),
-            iconView.widthAnchor.constraint(equalToConstant: 18),
-            subjectLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 8),
-            subjectLabel.topAnchor.constraint(equalTo: topAnchor, constant: 9),
-            subjectLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingLabel.leadingAnchor, constant: -10),
-            trailingLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20),
-            trailingLabel.firstBaselineAnchor.constraint(equalTo: subjectLabel.firstBaselineAnchor),
-            metaLabel.leadingAnchor.constraint(equalTo: subjectLabel.leadingAnchor),
-            metaLabel.topAnchor.constraint(equalTo: subjectLabel.bottomAnchor, constant: 3),
-            metaLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -20)
-        ])
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) is not supported")
-    }
-
-    func configure(subject: String, meta: NSAttributedString, presentation: ReviewRowPresentation) {
-        subjectLabel.stringValue = subject
-        subjectLabel.textColor = presentation.dimmed ? Theme.inkMuted : Theme.ink
-        subjectLabel.font = Theme.text(13, presentation.dimmed ? .regular : .medium)
-        metaLabel.attributedStringValue = meta
-        iconView.image = NSImage(systemSymbolName: presentation.symbol, accessibilityDescription: presentation.trailing)
-        iconView.contentTintColor = presentation.color
-        trailingLabel.stringValue = presentation.trailing
-        trailingLabel.textColor = presentation.dimmed ? Theme.inkSubtle : presentation.color
-    }
-}
-
-/// One parsed line of a review report: `[score|category] path:line - description`.
+/// One parsed line of a review report: `[score|category] path:line - description`. The path can be missing.
 struct ReviewFindingLine {
     let score: Int?
     let category: String
     let location: String
     let description: String
 
+    private static let pattern = try? NSRegularExpression(pattern: #"^\[([0-9]+)\|([^\]]*)\]\s+(?:(\S+)\s+-\s+)?(.*)$"#)
+
     init(_ line: String) {
-        let pattern = #"^\[([0-9]+)\|([^\]]*)\]\s+(\S+)\s+-\s+(.*)$"#
-        if let regex = try? NSRegularExpression(pattern: pattern),
-           let match = regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
-           match.numberOfRanges == 5 {
-            func group(_ index: Int) -> String {
-                Range(match.range(at: index), in: line).map { String(line[$0]) } ?? ""
-            }
-            score = Int(group(1))
-            category = group(2)
-            location = group(3)
-            description = group(4)
-        } else {
+        guard let match = Self.pattern?.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) else {
             score = nil
             category = ""
             location = ""
             description = line
+            return
         }
-    }
-
-    /// Matches the report verdict thresholds: 95 and above fails the commit, 80 and above warns.
-    @MainActor
-    var color: NSColor {
-        guard let score else {
-            return Theme.inkMuted
+        func group(_ index: Int) -> String {
+            Range(match.range(at: index), in: line).map { String(line[$0]) } ?? ""
         }
-        if score >= 95 {
-            return Theme.fail
-        }
-        return score >= 80 ? Theme.warn : Theme.inkMuted
+        score = Int(group(1))
+        category = group(2)
+        // Older reports name the reviewer's own copy of a file; the repository has it without that folder.
+        let file = group(3)
+        location = file.hasPrefix("snapshots/") ? String(file.dropFirst("snapshots/".count)) : file
+        description = group(4)
     }
 }
 
-final class FindingRowView: NSView {
-    init(_ finding: ReviewFindingLine) {
-        super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = false
-
-        let chip = SurfaceView(fill: Theme.tint(finding.color, 0.13), radius: 5)
-        let scoreLabel = textLabel(finding.score.map(String.init) ?? "–", size: 11, weight: .semibold, color: finding.color, mono: true)
-        scoreLabel.alignment = .center
-        chip.addSubview(scoreLabel)
-
-        let locationLabel = textLabel(finding.location, size: 11.5, color: Theme.inkMuted, mono: true)
-        locationLabel.lineBreakMode = .byTruncatingMiddle
-        locationLabel.isSelectable = true
-        let categoryLabel = textLabel(finding.category, size: 11.5, color: Theme.inkSubtle)
-        categoryLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        categoryLabel.setContentHuggingPriority(.required, for: .horizontal)
-        let descriptionLabel = textLabel(finding.description, size: 13, wraps: true)
-
-        addSubview(chip)
-        addSubview(locationLabel)
-        addSubview(categoryLabel)
-        addSubview(descriptionLabel)
-        NSLayoutConstraint.activate([
-            chip.leadingAnchor.constraint(equalTo: leadingAnchor),
-            chip.topAnchor.constraint(equalTo: topAnchor, constant: 12),
-            chip.widthAnchor.constraint(equalToConstant: 34),
-            chip.heightAnchor.constraint(equalToConstant: 20),
-            scoreLabel.centerXAnchor.constraint(equalTo: chip.centerXAnchor),
-            scoreLabel.centerYAnchor.constraint(equalTo: chip.centerYAnchor),
-            locationLabel.leadingAnchor.constraint(equalTo: chip.trailingAnchor, constant: 10),
-            locationLabel.centerYAnchor.constraint(equalTo: chip.centerYAnchor),
-            locationLabel.trailingAnchor.constraint(lessThanOrEqualTo: categoryLabel.leadingAnchor, constant: -10),
-            categoryLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
-            categoryLabel.centerYAnchor.constraint(equalTo: chip.centerYAnchor),
-            descriptionLabel.leadingAnchor.constraint(equalTo: locationLabel.leadingAnchor),
-            descriptionLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
-            descriptionLabel.topAnchor.constraint(equalTo: chip.bottomAnchor, constant: 6),
-            descriptionLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12)
-        ])
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) is not supported")
-    }
-}
-
-/// A rounded label such as "Fail" or "Ready".
-final class BadgeView: SurfaceView {
-    init(_ text: String, color: NSColor) {
-        super.init(fill: Theme.tint(color, 0.13), radius: 6)
-        let label = textLabel(text, size: 12, weight: .semibold, color: color)
-        addSubview(label)
-        NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 9),
-            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -9),
-            label.centerYAnchor.constraint(equalTo: centerYAnchor),
-            heightAnchor.constraint(equalToConstant: 24)
-        ])
-        setContentHuggingPriority(.required, for: .horizontal)
-        label.setContentCompressionResistancePriority(.required, for: .horizontal)
-    }
-}
-
-/// A group of settings: rows with a label on the left and a control on the right, split by hairlines.
-final class FormCard: SurfaceView {
+/// Settings that belong together: a label on the left, a control on the right, hairlines in between.
+final class FormSection: NSView {
     private let stack = NSStackView()
 
     init() {
-        super.init(fill: Theme.raised, stroke: Theme.edge, radius: 10)
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 0
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
-            stack.topAnchor.constraint(equalTo: topAnchor),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor)
-        ])
+        stack.pin(to: self)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
     }
 
     private func append(_ view: NSView) {
@@ -633,7 +336,7 @@ final class FormCard: SurfaceView {
         labels.translatesAutoresizingMaskIntoConstraints = false
         labels.addArrangedSubview(textLabel(title, size: 13))
         if let hint {
-            let hintLabel = textLabel(hint, size: 11.5, color: Theme.inkMuted, wraps: true)
+            let hintLabel = textLabel(hint, size: 12, color: Theme.inkMuted, wraps: true)
             hintLabel.isSelectable = false
             labels.addArrangedSubview(hintLabel)
             hintLabel.widthAnchor.constraint(lessThanOrEqualTo: labels.widthAnchor).isActive = true
@@ -659,17 +362,17 @@ final class FormCard: SurfaceView {
         row.addSubview(labels)
         row.addSubview(controlStack)
         var constraints = [
-            labels.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 16),
+            labels.leadingAnchor.constraint(equalTo: row.leadingAnchor),
             labels.centerYAnchor.constraint(equalTo: row.centerYAnchor),
-            labels.topAnchor.constraint(greaterThanOrEqualTo: row.topAnchor, constant: 10),
-            controlStack.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -16),
+            labels.topAnchor.constraint(greaterThanOrEqualTo: row.topAnchor, constant: 11),
+            controlStack.trailingAnchor.constraint(equalTo: row.trailingAnchor),
             controlStack.centerYAnchor.constraint(equalTo: row.centerYAnchor),
             controlStack.topAnchor.constraint(greaterThanOrEqualTo: row.topAnchor, constant: 9),
-            row.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+            row.heightAnchor.constraint(greaterThanOrEqualToConstant: 46),
+            controlStack.leadingAnchor.constraint(equalTo: labels.trailingAnchor, constant: 20)
         ]
-        constraints.append(controlStack.leadingAnchor.constraint(equalTo: labels.trailingAnchor, constant: 16))
         if stretch {
-            // The label keeps a fixed column so fields line up down the card.
+            // The label keeps a fixed column so fields line up down the page.
             constraints.append(labels.widthAnchor.constraint(equalToConstant: Theme.formLabelWidth))
         } else {
             // A switch or a short number: the label takes the row and the control sits at the end.
@@ -680,57 +383,52 @@ final class FormCard: SurfaceView {
         append(row)
     }
 
-    /// A block that spans the card, such as a prompt editor or a note.
-    func addBlock(_ view: NSView, insets: NSEdgeInsets = NSEdgeInsets(top: 12, left: 16, bottom: 14, right: 16)) {
+    /// Something that spans the section, such as a prompt editor or a line of status.
+    func addBlock(_ view: NSView, top: CGFloat = 12, bottom: CGFloat = 12) {
         let container = NSView()
         container.translatesAutoresizingMaskIntoConstraints = false
         view.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(view)
-        NSLayoutConstraint.activate([
-            view.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: insets.left),
-            view.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -insets.right),
-            view.topAnchor.constraint(equalTo: container.topAnchor, constant: insets.top),
-            view.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -insets.bottom)
-        ])
+        view.pin(to: container, NSEdgeInsets(top: top, left: 0, bottom: bottom, right: 0))
         append(container)
     }
 }
 
-/// "2 minutes ago" style time for commit rows, falling back to a short date after a week.
-func relativeReviewTime(_ isoDate: String, now: Date = Date()) -> String {
+func reviewDate(_ isoDate: String) -> Date? {
     let withFraction = ISO8601DateFormatter()
     withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    guard let date = ISO8601DateFormatter().date(from: isoDate) ?? withFraction.date(from: isoDate) else {
-        return String(isoDate.prefix(16)).replacingOccurrences(of: "T", with: " ")
+    return ISO8601DateFormatter().date(from: isoDate) ?? withFraction.date(from: isoDate)
+}
+
+/// "today", "yesterday" or "19 Dec", for use inside a sentence.
+func dayInWords(_ date: Date, now: Date = Date()) -> String {
+    let calendar = Calendar.current
+    if calendar.isDate(date, inSameDayAs: now) {
+        return "today"
     }
-    let seconds = now.timeIntervalSince(date)
-    if seconds < 60 {
-        return "just now"
-    }
-    if seconds < 3_600 {
-        return "\(Int(seconds / 60))m ago"
-    }
-    if seconds < 86_400 {
-        return "\(Int(seconds / 3_600))h ago"
-    }
-    if seconds < 7 * 86_400 {
-        return "\(Int(seconds / 86_400))d ago"
+    if let yesterday = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(date, inSameDayAs: yesterday) {
+        return "yesterday"
     }
     let formatter = DateFormatter()
-    formatter.dateFormat = Calendar.current.isDate(date, equalTo: now, toGranularity: .year) ? "d MMM" : "d MMM yyyy"
+    formatter.setLocalizedDateFormatFromTemplate(calendar.isDate(date, equalTo: now, toGranularity: .year) ? "d MMM" : "d MMM yyyy")
+    return "on \(formatter.string(from: date))"
+}
+
+func clockTime(_ date: Date) -> String {
+    let formatter = DateFormatter()
+    formatter.dateStyle = .none
+    formatter.timeStyle = .short
     return formatter.string(from: date)
 }
 
+/// "Today at 09:18", for the top of a review.
 func fullReviewTime(_ isoDate: String) -> String {
-    let withFraction = ISO8601DateFormatter()
-    withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    guard let date = ISO8601DateFormatter().date(from: isoDate) ?? withFraction.date(from: isoDate) else {
+    guard let date = reviewDate(isoDate) else {
         return isoDate
     }
-    let formatter = DateFormatter()
-    formatter.dateStyle = .medium
-    formatter.timeStyle = .short
-    return formatter.string(from: date)
+    let day = dayInWords(date)
+    let start = day.hasPrefix("on ") ? String(day.dropFirst(3)) : day.prefix(1).uppercased() + day.dropFirst()
+    return "\(start) at \(clockTime(date))"
 }
 
 /// A scroll view whose document always matches its width, so long prompts wrap instead of running off the edge.
@@ -754,6 +452,33 @@ final class WrappingScrollView: NSScrollView {
     }
 }
 
+/// One side of the split view. What it holds is given the pane's size and never the other way round, so a long line on
+/// one page cannot move the divider or keep the window from being made smaller.
+final class PaneView: NSView {
+    private let held: NSView
+
+    init(holding view: NSView) {
+        held = view
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        view.translatesAutoresizingMaskIntoConstraints = true
+        view.autoresizingMask = []
+        addSubview(view)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    override func layout() {
+        super.layout()
+        if held.frame != bounds, bounds.width > 0 {
+            held.frame = bounds
+        }
+    }
+}
+
 /// Empty chrome that moves the window when dragged and zooms it on a double click, like a title bar.
 final class WindowDragView: NSView {
     override func mouseDown(with event: NSEvent) {
@@ -762,5 +487,16 @@ final class WindowDragView: NSView {
         } else {
             window?.performDrag(with: event)
         }
+    }
+}
+
+extension NSView {
+    func pin(to other: NSView, _ insets: NSEdgeInsets = NSEdgeInsets()) {
+        NSLayoutConstraint.activate([
+            leadingAnchor.constraint(equalTo: other.leadingAnchor, constant: insets.left),
+            trailingAnchor.constraint(equalTo: other.trailingAnchor, constant: -insets.right),
+            topAnchor.constraint(equalTo: other.topAnchor, constant: insets.top),
+            bottomAnchor.constraint(equalTo: other.bottomAnchor, constant: -insets.bottom)
+        ])
     }
 }

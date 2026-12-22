@@ -32,4 +32,4 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-settings-") as temporary:
     assert result.returncode == 0, result.stdout + result.stderr
     assert not (support / "watcher.lock").exists() or "watching" not in result.stdout
 
-print("Settings checks passed (no silent changes, single edits, bad values, engine switch, reload, unreadable file, icon).")
+print("Settings checks passed (no silent changes, single edits, bad values, units, discard, resizing, engine switch, reload, unreadable file, icon).")

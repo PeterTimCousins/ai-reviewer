@@ -516,8 +516,8 @@ Open the manager window with:
 open build/AI\ Reviewer.app
 ```
 
-Use **Start** and **Stop** in the manager window to run the watcher inside the
-app process. Closing the window leaves an active watcher running; reopen the
+Use **Start watching** in the sidebar to run the watcher inside the app process,
+and the pause button there to stop it. Closing the window leaves an active watcher running; reopen the
 window from the app menu, status item, or Dock icon
 when the Dock icon is enabled.
 
@@ -535,7 +535,7 @@ page:
 Orange and red stay until the cause is gone or you clear the errors, and the menu
 says what it is. Blue covers orange while a review runs, but never red.
 
-Enable **Watch all local worktrees for this repository** to have the watcher
+Turn on **Watch every worktree** under Settings to have the watcher
 poll every checkout returned by `git worktree list` for the configured
 repository. Worktrees are local-only checkout directories; the review ledger is
 still shared by commit SHA, so the same commit is not reviewed twice if it
@@ -544,10 +544,10 @@ its worktree switches branch or is removed; it is let go only when no branch
 contains it any more. A worktree Git cannot read is reported, and the others
 carry on.
 
-Enable **Launch AI Reviewer at login** to register the app with macOS Login
-Items. **Start watching when app opens** is enabled by default so the watcher
+Turn on **Open at login** to register the app with macOS Login
+Items. **Start watching when the app opens** is enabled by default so the watcher
 resumes automatically when the app is opened manually or by macOS at login.
-**Hide Dock icon** is also enabled by default so the app behaves like a menu-bar
+**Hide the Dock icon** is also enabled by default so the app behaves like a menu-bar
 utility. If no repository is configured yet, the settings window opens instead
 of failing invisibly in the background.
 
@@ -790,15 +790,21 @@ many whole commit reviews may run at once; the default is `1`. `maxParallelRevie
 controls how many specialist agents may run at once inside one commit
 review.
 
-The window has a sidebar with five pages, and the watcher's state and its
-Start/Stop button stay visible at the bottom of the sidebar on every page.
+The window has a sidebar with five pages. The watcher's state, the engine and
+model it uses, and the button that starts or stops it stay at the bottom of the
+sidebar on every page. Each page is a list on the left that already answers the
+usual question, and one thing in full on the right.
 
-**Reviews** lists commits with their verdict and finding count. Selecting one
-shows the findings sorted by score, each with its file, line, and category,
-followed by the profile, agents, and files the review covered. A failed run
-shows the recorded error and the end of its run log.
+**Reviews** lists commits by day and branch, each with its outcome and a small
+scale of its findings, from 10 to 100. Findings of 80 or more need a look and
+95 or more need a fix; anything lower is a note. **Needs a look** and **Not
+reviewed** narrow the list. Selecting a commit shows the scale in full, the
+findings that need a look, and the notes as one line each that opens when
+clicked. A finding's file and line opens in VS Code, Cursor or Zed, or in Finder
+when none of them is installed. **Copy findings** copies them as text for whoever
+fixes them. A failed run shows the recorded error and the end of its run log.
 
-**Activity** answers three questions at the top of the page:
+**Activity** answers three questions on the left:
 
 - **Reviewing:** the commit being reviewed right now, where, since when, and
   how many of its agents have finished
@@ -806,34 +812,32 @@ shows the recorded error and the end of its run log.
   appears once with a count
 - **Watching:** how many worktrees are covered, and since when
 
-Below that is what the reviewer did, newest first, one row per commit with its
-verdict, taken from the review ledger. **Errors only** and **Hide skipped**
-filter the list. The Errors row leads with whether anything needs doing: an
-error that cleared on its own is listed in grey with "Nothing to do", a failed
-review says how to rerun it, and only something that stops every review turns
-the row red. **Clear errors** empties it. Watcher starts and stops are not listed; the raw status log is
-still at `~/Library/Logs/com.ai-reviewer/watcher.log` (**Open logs folder**),
-and it now records "Watching N worktrees" when that first happens or the number
-changes rather than after every check.
+On the right is what the reviewer did, newest first, one row per commit with its
+outcome, taken from the review ledger; **Reviews** and **Errors** narrow it.
+Errors lead with whether anything needs doing: an error that cleared on its own
+is listed in grey with "Nothing to do", a failed review says how to rerun it, and
+only something that stops every review turns red. **Clear errors** empties it.
+Watcher starts and stops are not listed; the raw status log is still at
+`~/Library/Logs/com.ai-reviewer/watcher.log` (the folder button), and it records
+"Watching N worktrees" when that first happens or the number changes.
 
 **Agents** holds everything about how a review is run:
 
-- the review engine (Codex, Cursor, OpenRouter, Claude Code, or Antigravity)
-  and whether it is ready to run
-- the default model and effort, and the shared instructions added to every
-  agent's prompt
-- one card per agent with its model, effort, and prompt
+- **Shared by every agent:** the review engine, the default model and effort, and
+  the instructions added to every agent's own
+- each agent: what it has found in the last 200 reviews on the same scale, which
+  commits it looks at, a model of its own if it needs one, and its instructions
 
-**Providers** has one card per engine, with the one that runs your reviews
-first:
+**Providers** lists the engines, with the one that runs your reviews first and
+whether each is ready. Selecting one shows:
 
 - whether its command line tool is installed, where, and which version
-- whether a newer version is published, with an **Update** button
+- whether a newer version is published, with a button to update to it
 - whether it is signed in and how (plan login, token, or API key), with a
   **Sign in** button
 - the fields that engine needs: Codex home, Cursor API key and home, OpenRouter
   API key, Claude subscription token and API key; Antigravity needs none
-- **Use for reviews**, which switches the review engine
+- **Use for reviews**, which switches the review engine once this one is ready
 
 Install, sign-in, and update open in Terminal and run the tool's own command
 (`codex login`, `agent update`, `claude setup-token`, `agy login`,
@@ -842,22 +846,25 @@ sign-in pages behave as usual. The page checks again when you come back to the
 app. Looking for updates fetches the newest version number from the npm
 registry (Codex, Claude Code), the Homebrew cask API (Antigravity), and
 cursor.com's installer (Cursor Agent); the request carries nothing about you
-or your repository. It runs when the page opens and from **Check again**.
+or your repository. It runs when the page opens and from the refresh button.
 
-**Settings** covers the project and the automation:
+**Settings** is in groups, each listed with what it is set to now:
 
-- watched repository, reports folder, and review profile
-- reviews at once and agents per review
-- start watching when the app opens, watch every worktree, hide the Dock icon,
-  open at login
-- behind **Show advanced settings**: cache folder, state file, cache retention,
-  polling, history depth, retry, timeout, diff and snapshot limits, the engine's
-  fallback model, and the materialize/review bundle developer tools
+- **Project:** watched repository, reports folder, and review profile
+- **Watching:** which worktrees, how often, how far back, and when it starts
+- **Reviewing:** commits and agents at once, the agent time limit and the retry
+  delay (in minutes; the config file holds seconds), and the fallback model
+- **App:** the Dock icon and opening at login
+- **Size limits:** the largest diff and file sizes (in KB; the config file holds
+  bytes)
+- **Storage:** cache folder, state file, and how much is kept
+- **Developer tools:** prepare or review the latest commit by hand
 
 `ai-reviewer-watcher ui-snapshot <directory>` renders every page to PNG files in
 light and dark from a private copy of the settings, without starting the
 watcher. It is there to check the interface after a change.
 
+A bar with **Save changes** and **Discard** appears once something is changed.
 Each page saves only what you changed on it, when you press **Save changes** or
 leave the page, on top of whatever the config file holds at that moment. So a
 setting changed in Terminal while the window is open is kept. A value that makes
