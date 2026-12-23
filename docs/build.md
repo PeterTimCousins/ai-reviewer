@@ -47,6 +47,9 @@ been verified. `scripts/check.sh` is the CI/local release gate: it checks shell
 syntax and tracked JSON, creates a release app bundle, verifies its plist and
 signature, and exercises the binary's help entry point.
 
+`scripts/release.sh` makes `build/AI-Reviewer.zip` for Apple and Intel Macs, which `scripts/get.sh` installs from the
+latest GitHub release. The version is in `scripts/build.sh`.
+
 Launch the app with:
 
 ```bash

@@ -24,8 +24,13 @@ esac
 
 mkdir -p "$build_root"
 
-swift build -c "$build_configuration"
-binary_path=$(swift build -c "$build_configuration" --show-bin-path)
+build_options=(-c "$build_configuration")
+if [[ "${AI_REVIEWER_UNIVERSAL:-}" == 1 ]]; then
+  # For Apple and Intel Macs alike. Only a release needs it, and it takes twice as long.
+  build_options+=(--arch arm64 --arch x86_64)
+fi
+swift build "${build_options[@]}"
+binary_path=$(swift build "${build_options[@]}" --show-bin-path)
 
 if [[ -e "$app_root" ]]; then
   rm -rf -- "$app_root"
@@ -43,6 +48,8 @@ mkdir -p "$app_root/Contents/Resources/profiles"
 cp "$repo_root"/profiles/*.json "$app_root/Contents/Resources/profiles/"
 cp -R "$repo_root/window" "$app_root/Contents/Resources/window"
 cp "$repo_root/Assets/AppIcon.icns" "$app_root/Contents/Resources/AppIcon.icns"
+# Whoever gets the app has to get its terms too.
+cp "$repo_root/LICENSE.md" "$app_root/Contents/Resources/LICENSE.md"
 
 cat > "$app_root/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

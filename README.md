@@ -63,16 +63,16 @@ and tells you what could go wrong, where, and how to fix it.
 
 ## Quick start
 
-You need **macOS 14** or newer, **Xcode 16** or its command line tools, and an account with one of the
-[providers](docs/providers.md). To install Codex or Antigravity from the app you also need [Homebrew](https://brew.sh). There is no ready-made download yet, so you build the app yourself with one command.
+You need **macOS 14** or newer, Git, and an account with one of the [providers](docs/providers.md). To install Codex or
+Antigravity from the app you also need [Homebrew](https://brew.sh). Paste this into Terminal:
 
 ```bash
-git clone https://github.com/PeterTimCousins/ai-reviewer.git
-cd ai-reviewer
-mkdir -p ~/.local/bin   # where the short `ai-reviewer` command goes
-scripts/install.sh
-open ~/Applications/AI\ Reviewer.app
+curl -fsSL https://raw.githubusercontent.com/PeterTimCousins/ai-reviewer/main/scripts/get.sh | bash
 ```
+
+It downloads the [latest release](https://github.com/PeterTimCousins/ai-reviewer/releases/latest), puts the app in the
+Applications folder of your home folder, and opens it. You can [read the script](scripts/get.sh) first, download the zip
+yourself, or [build the app from source](docs/install.md#build-it-yourself).
 
 Then, in the app:
 
