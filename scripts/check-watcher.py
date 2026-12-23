@@ -36,6 +36,7 @@ case "$mode" in
   hang) (exec -a "@MARK@" sleep 300) & cat > /dev/null; wait ;;
   stubborn) (trap '' TERM; exec -a "@MARK@" /bin/bash -c 'while :; do sleep 1; done') & cat > /dev/null; wait ;;
   slow*) cat > /dev/null; sleep "${mode#slow}"; result false NO_ISSUES ;;
+  busy) cat > /dev/null; result true "API Error: 529 overloaded_error, request $RANDOM$RANDOM" ;;
   limit) cat > /dev/null; result true "You've hit your session limit, resets 5pm" ;;
   unsure) cat > /dev/null; result false 'I could not read the diff.\nNO_ISSUES' ;;
   blurts) echo "using $CLAUDE_CODE_OAUTH_TOKEN"; echo "with $CLAUDE_CODE_OAUTH_TOKEN" >&2; tell blurted; (exec -a "@MARK@" sleep 300) & cat > /dev/null; wait ;;
@@ -294,6 +295,32 @@ def usage_limit(home):
     s.mode("ok")
     for sha in shas + [s.git("rev-parse", "HEAD~4")]:
         s.reviewed(sha, 60)
+    s.until("health to recover", lambda: s.activity()["health"] == "ok")
+
+
+def busy_for_a_moment(home):
+    """The provider is too busy twice. Whoever waits for the review gets it without doing anything, and so does the next commit."""
+    s = Setup(home, retryFailedAfterSeconds=5)
+    s.mode("busy", "two")
+    sha = s.commit("0")
+    s.start()
+    waiting = subprocess.Popen(
+        [binary, "reviews", "wait", sha, "--timeout", "60"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, env=s.environment, cwd=s.repo,
+    )
+    first = s.failed(sha)
+    report = s.activity()
+    assert report["health"] == "attention" and report["willReviewNewCommits"] and report["heldUpBy"]["retryAt"], report
+    s.until("a second try", lambda: s.of("failed", sha) and s.of("failed", sha)[0]["failedAt"] != first["failedAt"])
+    assert s.of("failed", sha)[0]["busySince"] == first["failedAt"], s.of("failed", sha)
+    following = s.commit("1")
+    s.mode("ok", "two")
+    s.reviewed(sha)
+    s.reviewed(following)
+    output, progress = waiting.communicate(timeout=30)
+    assert waiting.returncode == 0 and output.startswith("finished: "), (waiting.returncode, output, progress)
+    assert "held up. Claude is too busy at the moment. Tried again at" in progress, progress
+    assert s.calls(sha) == {"one": 1, "two": 3, "three": 1}, s.calls(sha)
     s.until("health to recover", lambda: s.activity()["health"] == "ok")
 
 
@@ -1077,7 +1104,7 @@ scenarios = [
     waiting_commit_whose_branch_moves, waiting_commit_after_a_restart, result_that_cannot_be_saved, outage_with_docs_commits, what_the_model_says,
     commit_nobody_reads, cursor_sign_in, asked_for_and_failed, cursor_takes_its_time, first_start_with_worktrees, fresh_start_with_damaged_project,
     asked_for_in_a_worktree_that_went, sign_in_renewed_while_running, sign_in_that_ends_soon, failed_again, key_printed_before_a_hang, provider_that_repeats_a_key, interrupted_command, helper_that_will_not_stop, renamed_branch, damaged_worktree, repaired_worktree, unreadable_ledger,
-    incomplete_review, unusable_answer, engine_quits_early, engine_hangs, usage_limit, moved_to_another_engine, agents_on_two_engines, shared_commit,
+    incomplete_review, unusable_answer, engine_quits_early, engine_hangs, usage_limit, busy_for_a_moment, moved_to_another_engine, agents_on_two_engines, shared_commit,
     stopped_midway, removed_worktree, commits_during_a_review, quiet_when_idle,
 ]
 if len(sys.argv) > 2:

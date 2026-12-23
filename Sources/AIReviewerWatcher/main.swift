@@ -64,7 +64,7 @@ if CommandLine.arguments.count == 1 {
     )
 } else if CommandLine.arguments.count == 4 && CommandLine.arguments[1] == "review-again" {
     runReviewAgain(configPath: CommandLine.arguments[2], commit: CommandLine.arguments[3])
-} else if CommandLine.arguments.count == 2 && ["--help", "-h", "help"].contains(CommandLine.arguments[1]) {
+} else if CommandLine.arguments.dropFirst().first == "help" || CommandLine.arguments.contains("--help") || CommandLine.arguments.last == "-h" {
     print(usage())
 } else {
     // Engines run in groups of their own, so Ctrl-C does not reach them by itself. `watch` has its own handling.

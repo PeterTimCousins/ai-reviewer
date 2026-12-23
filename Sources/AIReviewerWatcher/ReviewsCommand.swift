@@ -227,8 +227,8 @@ func reviewItemJSONObject(config: AppConfig, item: ReviewHistoryItem) -> [String
         "status": item.status.rawValue.lowercased(),
         "detail": item.detail,
         "execution": item.execution?.mapValues(\.json) as Any? ?? NSNull(),
-        "failure": reviewFailureJSONObject(item: item),
-        "laterRun": laterRunJSONObject(item: item),
+        "failure": reviewFailureJSONObject(item: item, config: config),
+        "laterRun": laterRunJSONObject(item: item, config: config),
         "detailsIncluded": true,
         "artifactReady": item.status == .completed && artifact.text != nil,
         "artifactChecked": true,
@@ -241,31 +241,41 @@ func reviewItemJSONObject(config: AppConfig, item: ReviewHistoryItem) -> [String
     ]
 }
 
-/// For a failed review: whether it is noise, one commit to rerun, or a sign that no review can run.
-func reviewFailureJSONObject(item: ReviewHistoryItem) -> Any {
-    guard item.status == .failed else {
+/// For a failed review: why, whether it is one commit or a sign that no review can run, and how it is tried again.
+func reviewFailureJSONObject(item: ReviewHistoryItem, config: AppConfig) -> Any {
+    guard let outlook = failureOutlook(of: item, config: config) else {
         return NSNull()
     }
-    let diagnosis = diagnoseReviewerError(item.detail, sha: item.sha)
     return [
-        "kind": diagnosis.kind,
-        "severity": diagnosis.severity.rawValue,
-        "advice": diagnosis.advice
+        "kind": outlook.kind,
+        "severity": outlook.severity.rawValue,
+        "reason": outlook.reason,
+        "advice": outlook.advice,
+        "retryAt": jsonNullable(outlook.retryAt?.ISO8601Format()),
+        "rerun": rerunCommand(item.sha)
+    ] as [String: Any]
+}
+
+/// The same in words, for `reviews show` and `reviews wait`.
+func failureLines(_ outlook: FailureOutlook, sha: String) -> [String] {
+    [
+        "failure: \(outlook.kind) (\(outlook.severity.rawValue)). \(outlook.reason) \(outlook.advice)",
+        "to try now: `\(rerunCommand(sha))`"
     ]
 }
 
 /// For a completed review that was done again without a new report: what came of that.
-func laterRunJSONObject(item: ReviewHistoryItem) -> Any {
+func laterRunJSONObject(item: ReviewHistoryItem, config: AppConfig) -> Any {
     item.laterRun.map { run in
         [
             "status": run.status.rawValue.lowercased(),
             "detail": run.detail,
-            "failure": reviewFailureJSONObject(item: item.lastTry)
+            "failure": reviewFailureJSONObject(item: item.lastTry, config: config)
         ] as [String: Any]
     } ?? NSNull()
 }
 
-func reviewListItemJSONObject(item: ReviewHistoryItem) -> [String: Any] {
+func reviewListItemJSONObject(config: AppConfig, item: ReviewHistoryItem) -> [String: Any] {
     let artifactSource: String?
     if let reviewPath = item.reviewPath {
         artifactSource = reviewPath == item.localReviewPath ? "cached" : "copied"
@@ -285,8 +295,8 @@ func reviewListItemJSONObject(item: ReviewHistoryItem) -> [String: Any] {
         "subject": item.subject,
         "status": item.status.rawValue.lowercased(),
         "detail": item.detail,
-        "failure": reviewFailureJSONObject(item: item),
-        "laterRun": laterRunJSONObject(item: item),
+        "failure": reviewFailureJSONObject(item: item, config: config),
+        "laterRun": laterRunJSONObject(item: item, config: config),
         "detailsIncluded": false,
         "artifactReady": item.status == .completed && item.reviewPath != nil,
         "artifactChecked": false,
@@ -412,7 +422,7 @@ func runReviewsCLI(config: AppConfig, arguments: [String]) throws {
         if jsonOutput {
             let objects = options.details
                 ? page.map { reviewItemJSONObject(config: config, item: $0) }
-                : page.map(reviewListItemJSONObject)
+                : page.map { reviewListItemJSONObject(config: config, item: $0) }
             print(try jsonText(objects))
         } else {
             for item in page {
@@ -444,9 +454,8 @@ func runReviewsCLI(config: AppConfig, arguments: [String]) throws {
             if let run = item.laterRun {
                 print("Reviewed again: \(run.status.rawValue.lowercased()), so this is the review from before. \(run.detail)")
             }
-            if item.status == .failed {
-                let diagnosis = diagnoseReviewerError(item.detail, sha: item.sha)
-                print("Failure: \(diagnosis.kind) (\(diagnosis.severity.rawValue)). \(diagnosis.advice)")
+            if let outlook = failureOutlook(of: item, config: config) {
+                failureLines(outlook, sha: item.sha).forEach { print($0.prefix(1).uppercased() + $0.dropFirst()) }
             }
             let artifact = reviewArtifactInfo(for: item)
             print("Artifact: \(artifact.text == nil ? "Not ready" : "\(artifact.source ?? "available") at \(artifact.path ?? "unknown path")")")

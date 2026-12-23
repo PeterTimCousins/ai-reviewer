@@ -1,5 +1,6 @@
 """Exercise the `activity` command: how errors are classified, counted, resolved and cleared."""
 from datetime import datetime, timedelta, timezone
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -48,7 +49,8 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-activity-") as temporary:
             } for sha, minutes in reviewed},
             "failed": {sha: {
                 "sha": sha, "shortSha": sha[:9], "worktreeID": "main", "failedAt": stamp(minutes), "error": error,
-            } for sha, minutes, error in failed},
+                "busySince": stamp(*since) if since else None,
+            } for sha, minutes, error, *since in failed},
             "skipped": {},
         }))
 
@@ -84,7 +86,7 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-activity-") as temporary:
     assert report["health"] == "ok", report
     [error] = report["errors"]
     assert (error["kind"], error["severity"], error["count"], error["needsAction"]) == ("worktree-removed", "transient", 3, False), error
-    assert report["errorCounts"] == {"blocking": 0, "needsAction": 0, "transient": 3, "resolved": 0}, report
+    assert report["errorCounts"] == {"blocking": 0, "needsAction": 0, "waiting": 0, "transient": 3, "resolved": 0}, report
 
     # One review that did not finish asks for a rerun and names the commit; everything else carries on.
     write_log()
@@ -184,11 +186,39 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-activity-") as temporary:
     assert report["health"] == "blocked" and "moved away" in report["summary"] and not report["willReviewNewCommits"], report
     config_path.write_text(saved)
 
-    # Being busy for a moment holds reviews up like a limit does, and is not called one.
-    for error in ("Claude is overloaded; the review will be retried later.\nAPI Error: 529", "ERROR: 529 overloaded_error"):
-        write_state(reviewed=[(shas[0], 500)], failed=[(shas[1], 1, error)])
-        report = activity(expected_exit=20)
-        assert report["errors"][0]["kind"] == "overloaded" and "limit" not in report["errors"][0]["advice"], report
+    # Being busy for a moment holds reviews up, but they carry on by themselves: say why and when, and do not call it blocked.
+    # The log still has an earlier try, in other words.
+    busy = "Claude is overloaded; the review will be retried later.\nAPI Error: 529"
+    lock = os.open(home / "Library/Application Support/com.ai-reviewer/watcher.lock", os.O_RDWR | os.O_CREAT)
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    write_log((-1, "Review failed", "Claude is overloaded; the review will be retried later. Ray 1"))
+    for error in (busy, "ERROR: 529 overloaded_error"):
+        write_state(reviewed=[(shas[0], 500)], failed=[(shas[1], 0, error)])
+        report = activity(expected_exit=10)
+        [error, earlier] = report["errors"]
+        assert (error["kind"], error["severity"], error["needsAction"]) == ("overloaded", "waiting", False), error
+        assert "limit" not in error["advice"] and earlier["severity"] == "transient", report
+        held = report["heldUpBy"]
+        assert report["willReviewNewCommits"] and held["passing"] and "too busy" in held["reason"], report
+        assert (held["retryAt"], held["rerun"]) == (stamp(-1), f"reviews rerun {shas[1][:12]} --wait"), held
+    # Three at once are still one moment.
+    write_state(failed=[(sha, 0, busy) for sha in shas[1:]])
+    assert activity(expected_exit=10)["consecutiveFailedReviews"] == 0
+    # The longer it lasts the longer the wait, and after ten minutes it is out of order.
+    write_state(reviewed=[(shas[0], 500)], failed=[(shas[1], 1, busy, 5)])
+    held = activity(expected_exit=10)["heldUpBy"]
+    assert (held["since"], held["retryAt"]) == (stamp(5), stamp(-3)), held
+    write_state(reviewed=[(shas[0], 500)], failed=[(shas[1], 1, busy, 12)])
+    report = activity(expected_exit=20)
+    assert report["health"] == "blocked" and not report["willReviewNewCommits"] and not report["heldUpBy"]["passing"], report
+    assert report["heldUpBy"]["retryAt"] == stamp(-10) and "too busy" in report["summary"], report
+    # Any other reason is named as well.
+    write_state(reviewed=[(shas[0], 500)], failed=[(shas[1], 1, "Claude usage limit reached; the review will be retried later.")])
+    held = activity(expected_exit=20)["heldUpBy"]
+    assert (held["kind"], held["retryAt"]) == ("usage-limit", stamp(-14)) and "reached its limit" in held["reason"], held
+    os.close(lock)
+    assert activity(expected_exit=20)["heldUpBy"]["kind"] == "watcher-stopped"
+    write_log()
 
     # What holds up every review cannot be cleared away while it is still going on.
     limit = "Claude usage limit reached; the review will be retried later."

@@ -93,6 +93,13 @@ struct ReviewWaitResult {
     var waited: TimeInterval
     var snapshot: ActivitySnapshot
     var watcherRunning: Bool
+    /// The failed ones, by commit.
+    var failures: [String: FailureOutlook]
+
+    /// Those whose engine is only busy for a moment, so that they still get a result by themselves.
+    var heldUp: [FailureOutlook] {
+        items.compactMap { failures[$0.sha] }.filter { $0.severity == .waiting }
+    }
 }
 
 private func reviewIsOver(_ status: ReviewHistoryStatus) -> Bool {
@@ -110,7 +117,7 @@ func waitForReviews(
 ) throws -> ReviewWaitResult {
     let started = Date()
     let deadline = started.addingTimeInterval(timeout)
-    var announced: [String: ReviewHistoryStatus] = [:]
+    var announced: [String: String] = [:]
     var found = false
     var lastSeen: [ReviewHistoryItem] = []
     var watcherSeenStopped = false
@@ -121,8 +128,16 @@ func waitForReviews(
             items: items,
             waited: Date().timeIntervalSince(started),
             snapshot: buildActivitySnapshot(config: config),
-            watcherRunning: watching
+            watcherRunning: watching,
+            failures: Dictionary(items.compactMap { item in
+                failureOutlook(of: item, config: config).map { (item.sha, $0) }
+            }) { first, _ in first }
         )
+    }
+    /// The watcher tries it again within minutes, so the failure is not the result yet. Whoever asked for one run of its
+    /// own is told how that ended.
+    func isHeldUp(_ item: ReviewHistoryItem) -> Bool {
+        command == nil && failureOutlook(of: item, config: config)?.severity == .waiting
     }
 
     while true {
@@ -142,32 +157,36 @@ func waitForReviews(
         found = true
         lastSeen = items
 
-        let waiting = items.filter { !reviewIsOver($0.status) || (command != nil && $0.requestID != command?.id) }
+        let waiting = items.filter {
+            !reviewIsOver($0.status) || (command != nil && $0.requestID != command?.id) || isHeldUp($0)
+        }
         if !waiting.isEmpty, let error = command?.rejection {
             throw AIReviewerError.commandFailed(error)
         }
 
         if progress {
-            for item in waiting where announced[item.sha] != item.status {
-                announced[item.sha] = item.status
-                let state = command != nil && item.status != .running ? "review requested" : item.status.rawValue.lowercased()
-                fputs("waiting for \(item.shortSha) in \(item.worktreeID): \(state)\n", stderr)
+            for item in waiting {
+                var state = item.status.rawValue.lowercased()
+                if command != nil, item.status != .running {
+                    state = "review requested"
+                } else if let outlook = failureOutlook(of: item, config: config) {
+                    state = "held up. \(outlook.reason) Tried again \(retryTime(outlook.retryAt ?? Date(), now: .distantPast))"
+                }
+                if announced[item.sha] != state {
+                    announced[item.sha] = state
+                    fputs("waiting for \(item.shortSha) in \(item.worktreeID): \(state)\n", stderr)
+                }
             }
         }
 
         let watching = watcherIsRunningSomewhere()
         if waiting.isEmpty {
-            let outcome: ReviewWaitOutcome
             if items.contains(where: { $0.status == .failed }) {
-                let finished = result(.failed, items, watching: watching)
-                outcome = finished.snapshot.health == .blocked ? .blocked : .failed
-                return ReviewWaitResult(
-                    outcome: outcome,
-                    items: items,
-                    waited: finished.waited,
-                    snapshot: finished.snapshot,
-                    watcherRunning: watching
-                )
+                var finished = result(.failed, items, watching: watching)
+                if finished.snapshot.health == .blocked {
+                    finished.outcome = .blocked
+                }
+                return finished
             }
             return result(.finished, items, watching: watching)
         }
@@ -258,10 +277,10 @@ private func reviewWaitSummary(_ result: ReviewWaitResult) -> (summary: String, 
         return (summary, "Nothing to deal with.")
     case .failed:
         let failed = items.filter { $0.status == .failed }
-        let first = failed.first.map { diagnoseReviewerError($0.detail, sha: $0.sha).advice } ?? ""
+        let first = failed.first.flatMap { result.failures[$0.sha] }.map { "\($0.reason) \($0.advice)" } ?? ""
         return ("\(failed.count) of \(total) failed without a report.", first)
     case .blocked:
-        if !result.watcherRunning && items.contains(where: { !reviewIsOver($0.status) }) {
+        if !result.watcherRunning && (items.contains { !reviewIsOver($0.status) } || !result.heldUp.isEmpty) {
             return (
                 "The watcher is not running, so these commits will not be reviewed.",
                 "Stop waiting and tell the user. `watcher start` starts it again."
@@ -269,9 +288,18 @@ private func reviewWaitSummary(_ result: ReviewWaitResult) -> (summary: String, 
         }
         return (
             result.snapshot.healthSummary,
-            "Stop and tell the user. Reviews will keep failing until this is fixed; `activity` has the details."
+            result.snapshot.heldUpBy?.retryAt == nil
+                ? "Stop and tell the user why. Reviews will keep failing until this is fixed; `activity` has the details."
+                : "Stop and tell the user why. The watcher keeps trying by itself, so do not rerun it before the cause is gone."
         )
     case .timeout:
+        let heldUp = result.heldUp
+        if let first = heldUp.first {
+            return (
+                "\(heldUp.count) of \(total) held up after \(Int(result.waited)) seconds. \(first.reason)",
+                "Not a failure. The watcher tries again \(retryTime(first.retryAt ?? Date())); run the same command again to keep waiting."
+            )
+        }
         let waiting = items.filter { !reviewIsOver($0.status) }
         let running = waiting.filter { $0.status == .running }.count
         let state = running == waiting.count
@@ -311,7 +339,8 @@ func reviewWaitJSONObject(_ result: ReviewWaitResult, config: AppConfig) -> [Str
             "health": result.snapshot.health.rawValue,
             "summary": result.snapshot.healthSummary,
             "watcherRunning": result.watcherRunning,
-            "willReviewNewCommits": result.watcherRunning && result.snapshot.health != .blocked
+            "willReviewNewCommits": result.watcherRunning && result.snapshot.health != .blocked,
+            "heldUpBy": holdUpJSONObject(result.snapshot, watcherRunning: result.watcherRunning)
         ] as [String: Any]
     ]
 }
@@ -346,10 +375,9 @@ func reviewWaitText(_ result: ReviewWaitResult, config: AppConfig) -> String {
                 lines.append("  reviewed again: \(run.status.rawValue.lowercased()), so this is the review from before")
             }
         case .failed:
-            let diagnosis = diagnoseReviewerError(item.detail, sha: item.sha)
             let message = item.detail.components(separatedBy: "\n").first { !$0.trimmingCharacters(in: .whitespaces).isEmpty } ?? item.detail
             lines.append("  error: \(message)")
-            lines.append("  failure: \(diagnosis.kind) (\(diagnosis.severity.rawValue)). \(diagnosis.advice)")
+            lines.append(contentsOf: (result.failures[item.sha].map { failureLines($0, sha: item.sha) } ?? []).map { "  \($0)" })
         case .skipped:
             lines.append("  reason: \(item.detail)")
         case .running:

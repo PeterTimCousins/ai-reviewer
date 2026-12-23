@@ -33,7 +33,10 @@ func usage() -> String {
         ai-reviewer-watcher reviews wait
       Exit 0 the review finished (read the verdict), 10 it failed, 20 the reviewer cannot
       review right now, 30 still running when --timeout ran out (default 1800 seconds).
+      A provider that is only busy for a moment is waited out: the review is tried again by itself.
       Is the reviewer itself healthy: ai-reviewer-watcher activity --check (0 ok, 10 attention, 20 blocked).
+      Without --check it says why reviews are held up and when the next try is.
+      To try a failed review again at once: ai-reviewer-watcher reviews rerun <commit> --wait
 
       ai-reviewer-watcher ui-snapshot <output-directory>
       ai-reviewer-watcher window-check <config> <script.js> [light|dark] [<width>x<height>]
