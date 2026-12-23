@@ -167,6 +167,28 @@ with tempfile.TemporaryDirectory(prefix="ai-reviewer-agent-cli-") as temporary:
     assert report["outcome"] == "blocked" and report["reviewer"]["health"] == "blocked", report
     assert "tell the user" in report["advice"], report
 
+    # Busy for a moment is not a result: the wait goes on, and everything says why, when it is tried again and how to do that now.
+    busy = "Claude is overloaded; the review will be retried later.\nAPI Error: 529"
+    write_state(failed=[(head, 0, "main", busy)])
+    report = wait("--timeout", "0", expected_exit=30)
+    assert report["outcome"] == "timeout" and "held up" in report["summary"] and "too busy" in report["summary"], report
+    assert report["reviewer"]["willReviewNewCommits"] and report["reviewer"]["heldUpBy"]["passing"], report
+    failure = json.loads(run("reviews", "show", "--json").stdout)["failure"]
+    assert (failure["severity"], failure["retryAt"]) == ("waiting", stamp(-1)), failure
+    assert failure["rerun"] == f"reviews rerun {head[:12]} --wait" and "no need to rerun" in failure["advice"], failure
+    text = run("reviews", "show").stdout
+    assert "too busy" in text and f"To try now: `reviews rerun {head[:12]} --wait`" in text, text
+    text = run("activity").stdout
+    assert "held up by: overloaded" in text and "next try: " in text and "to try now: " in text, text
+    os.close(watcher)
+    report = wait("--timeout", "20", expected_exit=20)
+    assert "watcher is not running" in report["summary"] and report["reviewer"]["heldUpBy"]["kind"] == "watcher-stopped", report
+    watcher = hold(support / "watcher.lock")
+
+    # Help is there wherever it is asked for.
+    for asked in (["--help"], ["reviews", "--help"], ["reviews", "wait", "-h"], ["activity", "--help"]):
+        assert run(*asked).stdout.startswith("Usage:"), asked
+
     # An older commit has the date it was committed, as in the window, not the one it was first written.
     dated = {**os.environ, "GIT_AUTHOR_DATE": "2025-01-02T03:04:05Z", "GIT_COMMITTER_DATE": "2025-06-07T08:09:10Z"}
     old = subprocess.run([*git, "commit-tree", "-m", "feat: old", f"{head}^{{tree}}"], check=True, capture_output=True, text=True, env=dated).stdout.strip()

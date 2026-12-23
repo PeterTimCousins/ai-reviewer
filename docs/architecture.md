@@ -58,7 +58,8 @@ all see the same, and what they can reach is decided in one place and not by the
 6. The result is recorded in the ledger as reviewed, skipped or failed.
 
 A failed review is tried again after `retryFailedAfterSeconds`. When a provider cannot be used at all, such as when it is
-signed out or has reached its limit, its reviews wait until that is put right.
+signed out or has reached its limit, its reviews wait until that is put right. One that is only too busy is tried again
+within a minute or so, and is not reported as blocked until that has gone on for ten minutes.
 
 Asking for a review again puts the commit in a queue. The earlier report stays until there is a new one; if the new review
 fails or is skipped, both are shown.

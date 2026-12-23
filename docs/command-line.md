@@ -20,7 +20,7 @@ Two things keep commands short:
 - A commit can be a sha, a short sha, or anything Git resolves from the current
   directory (`HEAD`, `HEAD~1`, a branch). Left out, it means `HEAD`.
 
-Run `ai-reviewer --help` for the complete command list. Common operations:
+Run `ai-reviewer --help` for the complete command list; `--help` after any command shows it too. Common operations:
 
 ```bash
 ai-reviewer reviews wait
@@ -96,6 +96,14 @@ The first word and the exit code say which of four things happened:
 | `blocked` | 20 | The reviewer cannot review: the watcher is stopped, or reviews are failing for a reason that affects all of them (signed out, plan limit, three failures in a row). | Stop waiting and tell the user. |
 | `timeout` | 30 | Still running, or not started yet, when `--timeout` ran out. Not a failure. | Run the same command again. |
 
+A provider that is only too busy for a moment is not a result. `reviews wait` stays, says on standard error why the review is
+held up and when it is tried again, and ends with the review itself. Only when that lasts longer than ten minutes does it
+end as `blocked`. There is no need to rerun anything by hand.
+
+A review that failed says so in three parts: `failure` (what kind, why, and what to do), when the watcher tries it again by
+itself, and `to try now`, the command that does it at once. With `--json` those are `failure.reason`, `failure.advice`,
+`failure.retryAt` and `failure.rerun`, in `reviews show`, `reviews list` and `reviews wait` alike.
+
 Exit 1 is a mistake in the command: an unknown commit, a commit that was
 amended or rebased away while being waited for, or a directory that is not the
 reviewed repository.
@@ -123,7 +131,7 @@ is.
     "reportPath": "...", "failure": null, "progress": null,
     "worktree": { "id": "feature-checkout", "path": "...", "branch": "..." }
   }],
-  "reviewer": { "health": "ok", "summary": "...", "watcherRunning": true, "willReviewNewCommits": true }
+  "reviewer": { "health": "ok", "summary": "...", "watcherRunning": true, "willReviewNewCommits": true, "heldUpBy": null }
 }
 ```
 
@@ -193,14 +201,15 @@ worktrees, and the errors from the last 7 days with a verdict on each.
   "health": "ok",
   "summary": "Nothing needs attention. 3 errors in the last 7 days cleared on their own.",
   "willReviewNewCommits": true,
+  "heldUpBy": null,
   "watcher": { "running": true, "worktrees": 4, "repository": "my-repo", "since": "..." },
   "reviewing": [{ "sha": "...", "subject": "...", "worktree": "...", "agentsStarted": 7, "agentsFinished": 4 }],
   "errors": [{
     "kind": "worktree-removed", "severity": "transient", "needsAction": false, "resolved": false,
     "title": "...", "message": "...", "advice": "Nothing to do. ...",
-    "count": 3, "firstSeen": "...", "lastSeen": "...", "sha": null, "worktree": null
+    "count": 3, "firstSeen": "...", "lastSeen": "...", "retryAt": null, "sha": null, "worktree": null
   }],
-  "errorCounts": { "blocking": 0, "needsAction": 0, "transient": 3, "resolved": 0 },
+  "errorCounts": { "blocking": 0, "needsAction": 0, "waiting": 0, "transient": 3, "resolved": 0 },
   "consecutiveFailedReviews": 0,
   "lastSuccessfulReviewAt": "..."
 }
@@ -211,24 +220,42 @@ worktrees, and the errors from the last 7 days with a verdict on each.
 | `health` | Meaning | `--check` exit |
 | --- | --- | --- |
 | `ok` | Nothing to do. Any errors listed are `transient` or `resolved`. | 0 |
-| `attention` | One or more reviews did not finish and can be rerun. Other commits are still reviewed. | 10 |
+| `attention` | One or more reviews did not finish and can be rerun, or the provider is too busy for a moment and reviews carry on by themselves. Other commits are still reviewed. | 10 |
 | `blocked` | No review can finish until something is fixed, or the last three reviews all failed. Do not wait for a review; report it. | 20 |
 
 Each error carries a `severity` and an `advice` sentence saying what to do:
 
 - `transient`: cleared on its own, such as a worktree deleted while it was
   being checked. Never a reason to stop.
+- `waiting`: the provider is too busy for a moment. Reviews are held up and carry on by themselves at `retryAt`. Nothing to do.
 - `attention`: one commit's review did not finish (the engine exited or timed
   out). `advice` gives the `reviews rerun <sha> --wait` command.
 - `blocking`: the engine is signed out or missing, its plan limit is reached,
   the Xcode license is not accepted, or a setting is invalid. A blocking error
   that is followed by a successful review is marked `resolved` and stops
-  counting.
+  counting. Being too busy for more than ten minutes counts as blocking too.
+
+When something is in the way of every review, `heldUpBy` says what. It is `null` otherwise.
+
+```json
+{
+  "kind": "overloaded",
+  "reason": "Claude is too busy at the moment.",
+  "passing": true,
+  "advice": "Nothing to fix, and no need to rerun it. The watcher tries it again at 02:43. ...",
+  "since": "...", "retryAt": "...",
+  "rerun": "reviews rerun 0a1b2c3d4e5f --wait"
+}
+```
+
+`passing` is true when it is expected to clear by itself within minutes. `kind` is that of the error, or `watcher-stopped`,
+`repeated-failures` or `unreadable` (the project or the record of reviews). In words, `activity` prints the same as `held up by`,
+`next try` and `to try now`.
 
 `willReviewNewCommits` is false when the watcher is stopped or health is
 `blocked`. `status` shows the same `health` line, and a failed review in
 `reviews show --json` or `reviews list --json` carries a `failure` object with
-the same `kind`, `severity`, and `advice`.
+the same `kind`, `severity`, `advice` and `retryAt`, with the `reason` and the `rerun` command.
 
 `activity dismiss-errors` (or **Ignore** under **Not reviewed**) hides every
 error recorded so far from the window and from `activity`. Nothing is deleted:

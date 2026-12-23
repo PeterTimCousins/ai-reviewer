@@ -25,6 +25,8 @@ struct ActivityRunningAgent: Sendable, Equatable {
 enum ActivitySeverity: String, Sendable, Equatable {
     /// Cleared on its own. Nothing to do.
     case transient
+    /// Reviews are held up for a moment and carry on by themselves. Nothing to do.
+    case waiting
     /// One review did not finish. The rest carry on; this one can be rerun.
     case attention
     /// No review can finish until this is fixed.
@@ -59,8 +61,20 @@ struct ActivityProblem: Sendable, Equatable {
     var keepsReview = false
 
     var needsAction: Bool {
-        severity != .transient && !resolved
+        severity != .transient && severity != .waiting && !resolved
     }
+}
+
+/// Why no review can be done at the moment.
+struct ActivityHoldUp: Sendable, Equatable {
+    var kind: String
+    var reason: String
+    /// It is expected to pass by itself.
+    var passing = false
+    var advice: String
+    var since: Date?
+    var retryAt: Date?
+    var sha: String?
 }
 
 struct ActivitySnapshot: Sendable, Equatable {
@@ -70,6 +84,7 @@ struct ActivitySnapshot: Sendable, Equatable {
     var newestOlderFailure: Date?
     var health = ActivityHealth.ok
     var healthSummary = ""
+    var heldUpBy: ActivityHoldUp?
     /// Reviews that failed one after another, with no success in between, up to now.
     var consecutiveFailures = 0
     var lastSuccess: Date?
@@ -183,7 +198,7 @@ func diagnoseReviewerError(_ message: String, sha: String?) -> ActivityDiagnosis
         return ActivityDiagnosis(
             kind: "overloaded",
             severity: .blocking,
-            advice: "The engine has too much to do at the moment. Nothing to fix; it is tried again every few minutes."
+            advice: "The engine has too much to do at the moment. There is nothing to fix here; it is tried again by itself."
         )
     }
     if has("invalid config", "is not a git worktree", "numeric settings must be") {
@@ -621,53 +636,29 @@ func buildActivitySnapshot(config: AppConfig, targets listed: Result<[WorktreeTa
             }
             continue
         }
-        var diagnosis = diagnoseReviewerError(failure.note, sha: failure.sha)
-        let failedOn = failure.engines?.first ?? engine
-        let workedSince = (try? ledgerIndexes(config: config))?.lastSuccess(of: failedOn).flatMap { isoDate($0) }
-        if diagnosis.severity == .blocking, !inUse.contains(failedOn) {
-            diagnosis.severity = .attention
-            diagnosis.advice = "This was on \(providerDisplayName(failedOn)), which is no longer the review engine. "
-                + "`reviews rerun \(failure.sha.prefix(12))` reviews it on \(providerDisplayName(engine))."
-        } else if diagnosis.severity == .blocking, EnginePauses.shared.wasFixed(failedOn, since: date) {
-            diagnosis.severity = .attention
-            diagnosis.advice = "\(providerDisplayName(failedOn)) has been put right since."
-        } else if diagnosis.severity == .blocking, let workedSince, workedSince > date {
-            // Reviews have worked since, so the cause is gone; only this commit is left unreviewed.
-            diagnosis.severity = .attention
-            diagnosis.advice = "The cause looks fixed, because reviews have succeeded since. "
-                + "Rerun this one with `reviews rerun \(failure.sha.prefix(12))`."
+        guard let record = failure.failure else {
+            continue
         }
+        let outlook = failureOutlook(
+            record, hasReview: failure.hasReview, config: config, index: try? ledgerIndexes(config: config), now: now
+        )
+        let holdsUpAll = outlook.severity == .blocking || outlook.severity == .waiting
         // What holds up every review is tried again every few minutes. While that keeps failing it cannot be cleared away.
-        if dismissed(date), diagnosis.severity != .blocking || now.timeIntervalSince(date) > TimeInterval(engineRetrySeconds + 300) {
+        if dismissed(date), !holdsUpAll || now.timeIntervalSince(date) > TimeInterval(engineRetrySeconds + 300) {
             continue
         }
         let subject = ActivityCache.shared.subject(of: failure.sha, repoPath: repoPath) ?? "commit \(failure.sha.prefix(9))"
-        var retryAt: Date?
-        if failure.hasReview {
-            diagnosis.advice += " The review from before is kept."
-        } else if let record = failure.failure {
-            switch retryDecision(record, retryAfterSeconds: config.failedReviewRetrySeconds, inUse: inUse, now: now) {
-            case .at(let due) where due <= now:
-                retryAt = due
-                diagnosis.advice += " The watcher tries it again at its next check."
-            case .at(let due):
-                retryAt = due
-                diagnosis.advice += " The watcher tries it again at \(due.formatted(date: .omitted, time: .shortened))."
-            case .never:
-                diagnosis.advice += " It has failed too often to be tried again by itself."
-            }
-        }
         problems.append(ActivityProblem(
             date: date,
-            firstSeen: date,
+            firstSeen: outlook.since,
             title: "Review failed: \(subject)",
             message: failure.note,
-            kind: diagnosis.kind,
-            severity: diagnosis.severity,
-            advice: diagnosis.advice,
+            kind: outlook.kind,
+            severity: outlook.severity,
+            advice: outlook.advice,
             sha: failure.sha,
             place: failure.place.isEmpty ? nil : failure.place,
-            engine: failedOn, retryAt: retryAt, resolved: failure.hasReview && diagnosis.severity != .blocking,
+            engine: failure.engines?.first ?? engine, retryAt: outlook.retryAt, resolved: failure.hasReview && !holdsUpAll,
             keepsReview: failure.hasReview
         ))
     }
@@ -690,7 +681,12 @@ func buildActivitySnapshot(config: AppConfig, targets listed: Result<[WorktreeTa
             }
             grouped[key] = existing
         } else {
-            let diagnosis = diagnoseReviewerError(entry.message, sha: nil)
+            var diagnosis = diagnoseReviewerError(entry.message, sha: nil)
+            if diagnosis.kind == "overloaded" {
+                // While it is still going on the ledger says so, in the words of the latest try.
+                diagnosis.severity = .transient
+                diagnosis.advice = "Nothing to do. It was tried again since."
+            }
             grouped[key] = ActivityProblem(
                 date: entry.date,
                 firstSeen: entry.date,
@@ -717,25 +713,51 @@ func buildActivitySnapshot(config: AppConfig, targets listed: Result<[WorktreeTa
     // What needs doing first, then newest first.
     func rank(_ problem: ActivityProblem) -> Int {
         guard problem.needsAction else {
-            return 2
+            return problem.severity == .waiting ? 1 : 3
         }
-        return problem.severity == .blocking ? 0 : 1
+        return problem.severity == .blocking ? 0 : 2
     }
     snapshot.problems = problems.sorted { (rank($0), $1.date) < (rank($1), $0.date) }
 
     let blocking = snapshot.problems.filter { $0.needsAction && $0.severity == .blocking }
     let needingAction = snapshot.problems.filter(\.needsAction)
-    let harmless = snapshot.problems.filter { !$0.needsAction }.reduce(0) { $0 + $1.count }
-    if let first = blocking.first {
+    let waiting = snapshot.problems.filter { $0.severity == .waiting }
+    let harmless = snapshot.problems.filter { !$0.needsAction && $0.severity != .waiting }.reduce(0) { $0 + $1.count }
+    // Being busy for a moment says nothing about whether the engine works.
+    snapshot.consecutiveFailures = max(0, snapshot.consecutiveFailures - waiting.filter { !$0.keepsReview }.count)
+    func holdUp(_ problems: [ActivityProblem], passing: Bool) -> ActivityHoldUp? {
+        problems.first.map { first in
+            ActivityHoldUp(
+                kind: first.kind, reason: plainProblem(first.kind, engine: first.engine, message: first.message), passing: passing,
+                advice: first.advice, since: problems.map(\.firstSeen).min(), retryAt: problems.compactMap(\.retryAt).min(), sha: first.sha
+            )
+        }
+    }
+    if let holdUp = holdUp(blocking, passing: false) {
         snapshot.health = .blocked
-        snapshot.healthSummary = "Reviews are blocked: \(first.title). \(first.advice)"
+        snapshot.healthSummary = "Reviews are blocked: \(holdUp.reason) \(holdUp.advice)"
+        snapshot.heldUpBy = holdUp
     } else if let error = snapshot.worktreeError ?? snapshot.ledgerError {
         snapshot.health = .blocked
         snapshot.healthSummary = "Reviews are blocked. \(error)"
+        snapshot.heldUpBy = ActivityHoldUp(
+            kind: "unreadable", reason: error, advice: "Nothing can be reviewed until this can be read again. Tell the user."
+        )
     } else if snapshot.consecutiveFailures >= 3 {
         snapshot.health = .blocked
         snapshot.healthSummary = "The last \(snapshot.consecutiveFailures) reviews all failed, so the review engine is "
             + "probably not working. Check the providers and the newest error before relying on reviews."
+        snapshot.heldUpBy = ActivityHoldUp(
+            kind: "repeated-failures", reason: "The last \(snapshot.consecutiveFailures) reviews all failed.",
+            advice: "Read the newest error. New commits are still tried, but do not count on a result.",
+            since: needingAction.compactMap { $0.sha == nil ? nil : $0.date }.min(),
+            retryAt: needingAction.compactMap(\.retryAt).min(), sha: needingAction.first { $0.sha != nil }?.sha
+        )
+    } else if let holdUp = holdUp(waiting, passing: true) {
+        snapshot.health = .attention
+        snapshot.healthSummary = "Reviews are held up for a moment: \(holdUp.reason) Nothing to fix. "
+            + "They carry on by themselves; the next try is \(retryTime(holdUp.retryAt ?? now, now: now))."
+        snapshot.heldUpBy = holdUp
     } else if !needingAction.isEmpty {
         snapshot.health = .attention
         let count = needingAction.count
@@ -771,6 +793,29 @@ func watcherIsRunningSomewhere() -> Bool {
     return errno == EWOULDBLOCK || errno == EAGAIN
 }
 
+/// Why reviews are not being done now, a stopped watcher included, and how to carry on. Nil when nothing is in the way.
+func holdUp(_ snapshot: ActivitySnapshot, watcherRunning: Bool) -> ActivityHoldUp? {
+    watcherRunning ? snapshot.heldUpBy : ActivityHoldUp(
+        kind: "watcher-stopped", reason: "The watcher is not running, so new commits are not reviewed.",
+        advice: "Tell the user. `watcher start` starts it again."
+    )
+}
+
+func holdUpJSONObject(_ snapshot: ActivitySnapshot, watcherRunning: Bool) -> Any {
+    guard let held = holdUp(snapshot, watcherRunning: watcherRunning) else {
+        return NSNull()
+    }
+    return [
+        "kind": held.kind,
+        "reason": held.reason,
+        "passing": held.passing,
+        "advice": held.advice,
+        "since": jsonNullable(held.since?.ISO8601Format()),
+        "retryAt": jsonNullable(held.retryAt?.ISO8601Format()),
+        "rerun": jsonNullable(held.sha.map(rerunCommand))
+    ] as [String: Any]
+}
+
 /// The same as data, for agents and scripts deciding whether to carry on.
 func activityJSONObject(snapshot: ActivitySnapshot, watcherRunning: Bool) -> [String: Any] {
     func stamp(_ date: Date?) -> Any {
@@ -788,6 +833,7 @@ func activityJSONObject(snapshot: ActivitySnapshot, watcherRunning: Bool) -> [St
             "count": problem.count,
             "firstSeen": problem.firstSeen.ISO8601Format(),
             "lastSeen": problem.date.ISO8601Format(),
+            "retryAt": stamp(problem.retryAt),
             "sha": problem.sha.map { $0 as Any } ?? NSNull(),
             "worktree": problem.place.map { $0 as Any } ?? NSNull()
         ]
@@ -809,6 +855,7 @@ func activityJSONObject(snapshot: ActivitySnapshot, watcherRunning: Bool) -> [St
         "health": snapshot.health.rawValue,
         "summary": snapshot.healthSummary,
         "willReviewNewCommits": watcherRunning && snapshot.health != .blocked,
+        "heldUpBy": holdUpJSONObject(snapshot, watcherRunning: watcherRunning),
         "watcher": [
             "running": watcherRunning,
             "since": watcherRunning ? stamp(snapshot.watchingSince) : NSNull(),
@@ -822,6 +869,7 @@ func activityJSONObject(snapshot: ActivitySnapshot, watcherRunning: Bool) -> [St
         "errorCounts": [
             "blocking": total { $0.needsAction && $0.severity == .blocking },
             "needsAction": total { $0.needsAction },
+            "waiting": total { $0.severity == .waiting },
             "transient": total { $0.severity == .transient },
             "resolved": total { $0.resolved }
         ],
@@ -843,6 +891,16 @@ func activityText(snapshot: ActivitySnapshot, watcherRunning: Bool) -> String {
         lines.append("watcher: running, \(covered)\(since)")
     } else {
         lines.append("watcher: stopped (it would cover \(covered)); new commits are not being reviewed")
+    }
+
+    if watcherRunning, let held = snapshot.heldUpBy {
+        lines.append("held up by: \(held.kind). \(held.reason)")
+        if let retryAt = held.retryAt {
+            lines.append("next try: \(retryTime(retryAt)), by itself")
+        }
+        if let sha = held.sha {
+            lines.append("to try now: `\(rerunCommand(sha))`")
+        }
     }
 
     if snapshot.running.isEmpty {

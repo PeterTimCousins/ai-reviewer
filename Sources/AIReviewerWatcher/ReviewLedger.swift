@@ -224,10 +224,37 @@ enum RetryDecision: Equatable {
     case never
 }
 
-/// How long to wait after a failure that is about the engine rather than about one commit.
+/// The longest wait after a failure that is about the engine rather than about one commit.
 let engineRetrySeconds = 900
+/// An engine that is too busy for longer than this is reported as out of order.
+let passingTroubleSeconds: TimeInterval = 600
 let automaticReviewAttempts = 5
 let automaticRetryWindow: TimeInterval = 7 * 86_400
+
+/// How long an engine is left alone after a failure. Being too busy mostly passes within a minute, so that is tried
+/// again soon, and then each time after as long as it has lasted.
+func engineWait(after failure: ReviewFailureRecord) -> TimeInterval {
+    guard diagnoseReviewerError(failure.error, sha: failure.sha).kind == "overloaded" else {
+        return TimeInterval(engineRetrySeconds)
+    }
+    guard let since = failure.busySince.flatMap(isoDate), let failedAt = isoDate(failure.failedAt) else {
+        return 60
+    }
+    return min(max(60, failedAt.timeIntervalSince(since)), TimeInterval(engineRetrySeconds))
+}
+
+/// Since when an engine that is too busy now has been so without a break, whichever commits found out.
+func busySince(_ engine: AIProvider, error: String, index: ReviewLedgerIndexes, now: Date = Date()) -> String? {
+    guard diagnoseReviewerError(error, sha: "").kind == "overloaded" else {
+        return nil
+    }
+    // Tries are never further apart than this. What is older is another time that it was busy.
+    let recent = now.addingTimeInterval(-2 * TimeInterval(engineRetrySeconds)).ISO8601Format()
+    let after = max(recent, index.lastSuccess(of: engine) ?? "")
+    return index.failedByCommit.values.filter {
+        $0.engine == engine && $0.failedAt > after && diagnoseReviewerError($0.error, sha: $0.sha).kind == "overloaded"
+    }.map { $0.busySince ?? $0.failedAt }.min()
+}
 
 /// When a failed review is tried again. Each failure doubles the wait, and it stops after a few, so a commit
 /// that can never be reviewed does not use up the plan. A usage limit or a missing sign-in clears for every
@@ -247,7 +274,7 @@ func retryDecision(
         if let engine = failure.engine, !inUse.contains(engine) || EnginePauses.shared.wasFixed(engine, since: failedAt) {
             return .at(failedAt)
         }
-        return .at(failedAt.addingTimeInterval(TimeInterval(min(base, engineRetrySeconds))))
+        return .at(failedAt.addingTimeInterval(min(TimeInterval(base), engineWait(after: failure))))
     }
     return .at(failedAt.addingTimeInterval(TimeInterval(base) * pow(2, Double(attempts - 1))))
 }
@@ -265,6 +292,94 @@ func nextAttempt(after previous: ReviewFailureRecord?, engineLastWorked: (AIProv
         return attempts
     }
     return attempts + 1
+}
+
+// MARK: What a failure means now
+
+/// A failed review as things stand: why it failed, whether that is still in the way, and how it carries on.
+struct FailureOutlook {
+    var kind: String
+    var severity: ActivitySeverity
+    /// Why, in one sentence.
+    var reason: String
+    /// What to do about it, or why nothing needs doing.
+    var advice: String
+    /// When it, or else the next new commit, is tried again by itself. Nil when it is not.
+    var retryAt: Date?
+    var since: Date
+}
+
+func failureOutlook(
+    _ failure: ReviewFailureRecord, hasReview: Bool, config: AppConfig, index: ReviewLedgerIndexes?, now: Date = Date()
+) -> FailureOutlook {
+    let failedAt = isoDate(failure.failedAt) ?? now
+    let current = config.resolvedAIProvider
+    let engine = failure.engine ?? failure.execution?.values.first?.provider ?? current
+    let inUse = config.enginesInUse()
+    let short = failure.sha.prefix(12)
+    let diagnosis = diagnoseReviewerError(failure.error, sha: failure.sha)
+    let since = failure.busySince.flatMap(isoDate) ?? failedAt
+    var outlook = FailureOutlook(
+        kind: diagnosis.kind, severity: diagnosis.severity,
+        reason: plainProblem(diagnosis.kind, engine: engine, message: failure.error), advice: diagnosis.advice, since: since
+    )
+    if diagnosis.severity == .blocking {
+        if !inUse.contains(engine) {
+            outlook.severity = .attention
+            outlook.advice = "This was on \(providerDisplayName(engine)), which is no longer the review engine. "
+                + "`reviews rerun \(short)` reviews it on \(providerDisplayName(current))."
+        } else if EnginePauses.shared.wasFixed(engine, since: failedAt) {
+            outlook.severity = .attention
+            outlook.advice = "\(providerDisplayName(engine)) has been put right since."
+        } else if let worked = index?.lastSuccess(of: engine).flatMap(isoDate), worked > failedAt {
+            // Reviews have worked since, so the cause is gone; only this commit is left unreviewed.
+            outlook.severity = .attention
+            outlook.advice = "The cause looks fixed, because reviews have succeeded since. "
+                + "Rerun this one with `reviews rerun \(short)`."
+        } else if diagnosis.kind == "overloaded", now.timeIntervalSince(since) < passingTroubleSeconds {
+            outlook.severity = .waiting
+            outlook.advice = "Nothing to fix, and no need to rerun it."
+        }
+    }
+    if hasReview {
+        outlook.advice += " The review from before is kept."
+        if outlook.severity == .waiting {
+            outlook.retryAt = failedAt.addingTimeInterval(min(TimeInterval(config.failedReviewRetrySeconds), engineWait(after: failure)))
+        }
+        return outlook
+    }
+    switch retryDecision(failure, retryAfterSeconds: config.failedReviewRetrySeconds, inUse: inUse, now: now) {
+    case .at(let due):
+        outlook.retryAt = due
+        outlook.advice += " The watcher tries it again \(retryTime(due, now: now))."
+        if outlook.severity == .waiting {
+            outlook.advice += " `reviews wait \(short)` waits for that."
+        }
+    case .never:
+        outlook.advice += " It has failed too often to be tried again by itself."
+    }
+    return outlook
+}
+
+func retryTime(_ due: Date, now: Date = Date()) -> String {
+    due <= now ? "at its next check" : "at \(due.formatted(date: .omitted, time: .shortened))"
+}
+
+/// The same for a commit in the list. Nil when its last try did not fail.
+func failureOutlook(of item: ReviewHistoryItem, config: AppConfig) -> FailureOutlook? {
+    guard item.status == .failed else {
+        return nil
+    }
+    let index = try? ledgerIndexes(config: config)
+    let record = index?.failedByCommit[item.sha] ?? ReviewFailureRecord(
+        sha: item.sha, shortSha: item.shortSha, failedAt: item.date, error: item.detail, execution: item.execution
+    )
+    return failureOutlook(record, hasReview: index?.reviewedByCommit[item.sha] != nil, config: config, index: index)
+}
+
+/// The command that tries a commit again at once.
+func rerunCommand(_ sha: String) -> String {
+    "reviews rerun \(sha.prefix(12)) --wait"
 }
 
 // MARK: What still needs a review

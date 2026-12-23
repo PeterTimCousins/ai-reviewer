@@ -58,6 +58,8 @@ struct ReviewFailureRecord: Codable, Sendable {
     var engine: AIProvider?
     /// How many times in a row this commit has failed. Older records leave it out.
     var attempts: Int?
+    /// Since when the engine has been too busy, when that did not start with this failure.
+    var busySince: String?
 }
 
 struct ReviewState: Codable, Sendable {

@@ -23,9 +23,9 @@ final class EnginePauses: @unchecked Sendable {
         return engines.compactMap { pauses[$0] }.filter { $0.until > now }.max { $0.until < $1.until }
     }
 
-    fileprivate func noteFailure(_ provider: AIProvider, error: String, retryAfterSeconds: Int) {
+    fileprivate func noteFailure(_ provider: AIProvider, _ failure: ReviewFailureRecord, retryAfterSeconds: Int) {
         let reason: String
-        switch diagnoseReviewerError(error, sha: "").kind {
+        switch diagnoseReviewerError(failure.error, sha: "").kind {
         case "usage-limit": reason = "usage limit reached"
         case "overloaded": reason = "too busy at the moment"
         case "sign-in": reason = "not signed in"
@@ -36,7 +36,7 @@ final class EnginePauses: @unchecked Sendable {
         }
         lock.lock()
         pauses[provider] = Pause(
-            until: Date().addingTimeInterval(TimeInterval(min(max(1, retryAfterSeconds), engineRetrySeconds))),
+            until: Date().addingTimeInterval(min(TimeInterval(max(1, retryAfterSeconds)), engineWait(after: failure))),
             reason: "\(providerDisplayName(provider)): \(reason)"
         )
         lock.unlock()
@@ -208,16 +208,19 @@ func reviewCommit(
         if case AIReviewerError.engineFailed(let engine?, _) = error {
             provider = engine
         }
-        EnginePauses.shared.noteFailure(provider, error: message, retryAfterSeconds: config.failedReviewRetrySeconds)
+        let failure = ReviewFailureRecord(
+            sha: resolvedCommit, shortSha: shortCommit,
+            worktreeID: worktreeID, worktreePath: worktreePath, worktreeBranch: worktreeBranch,
+            failedAt: isoNow(), error: message, bundlePath: bundleURL?.path, localReviewPath: reviewURL?.path,
+            requestID: manual?.command?.id, execution: execution, engine: provider,
+            attempts: manual == nil
+                ? nextAttempt(after: known.failedByCommit[resolvedCommit], engineLastWorked: known.lastSuccess(of:)) : 1,
+            // Read again, because other reviews can have ended while this one ran.
+            busySince: busySince(provider, error: message, index: (try? ledgerIndexes(config: config)) ?? known)
+        )
+        EnginePauses.shared.noteFailure(provider, failure, retryAfterSeconds: config.failedReviewRetrySeconds)
         try record { state in
-            state.failed[ledgerKey] = ReviewFailureRecord(
-                sha: resolvedCommit, shortSha: shortCommit,
-                worktreeID: worktreeID, worktreePath: worktreePath, worktreeBranch: worktreeBranch,
-                failedAt: isoNow(), error: message, bundlePath: bundleURL?.path, localReviewPath: reviewURL?.path,
-                requestID: manual?.command?.id, execution: execution, engine: provider,
-                attempts: manual == nil
-                    ? nextAttempt(after: known.failedByCommit[resolvedCommit], engineLastWorked: known.lastSuccess(of:)) : 1
-            )
+            state.failed[ledgerKey] = failure
         }
         throw error
     }
