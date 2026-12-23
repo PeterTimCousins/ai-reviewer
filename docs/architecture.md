@@ -1,6 +1,6 @@
 # Architecture
 
-How the app is put together, and why. The [README](../README.md) says how to use it and lists every setting.
+How the app is put together, and why. The [README](../README.md) says what it does, and links to the pages on how to use it.
 
 ## Goals
 
