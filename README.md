@@ -35,14 +35,6 @@ and tells you what could go wrong, where, and how to fix it.
 
 ## How it works
 
-```mermaid
-flowchart LR
-    A["You commit"] --> B["AI Reviewer takes<br>a clean copy"]
-    B --> C["Specialist agents<br>read the change"]
-    C --> D["One report,<br>worst first"]
-    D --> E["You, or your<br>coding agent, fix it"]
-```
-
 1. The app notices a new commit in the project you chose.
 2. It copies the project out of Git as it was at that commit. Unfinished work, ignored files and secrets that are not
    committed are not in it.
@@ -109,7 +101,7 @@ next: Read the findings and deal with them, highest score first. Each review nam
 To make it a habit, add a line like this to your project's `AGENTS.md` or `CLAUDE.md`:
 
 ```text
-After every commit, run `ai-reviewer reviews wait` and deal with the findings before you carry on.
+After every commit, run `ai-reviewer reviews wait` and deal with what it finds.
 ```
 
 The app puts the short command `ai-reviewer` in `~/.local/bin`, which a new Mac does not search. If your terminal
