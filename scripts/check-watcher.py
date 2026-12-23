@@ -1108,6 +1108,8 @@ def attempt(scenario):
             for setup in created:
                 setup.stop(signal.SIGKILL)
                 subprocess.run(["pkill", "-9", "-f", setup.mark])
+            # A pretend engine that a scenario writes itself has no mark, but does run from this folder.
+            subprocess.run(["pkill", "-9", "-f", f"{Path(home).name}/"])
 
 
 with ThreadPoolExecutor(len(scenarios)) as pool:
