@@ -5,8 +5,8 @@ What you need, how to install, and where the app keeps things. The short version
 ## Requirements
 
 - macOS 14 or newer
-- Xcode 16 or newer, or matching Xcode Command Line Tools, providing Swift 6
-- Git
+- Git, which comes with the Xcode Command Line Tools: `xcode-select --install`
+- Xcode 16 or newer, or matching Command Line Tools, only to build the app yourself. It needs Swift 6.
 - one configured review provider:
   - **Codex:** install and authenticate the Codex CLI
   - **Cursor:** install and authenticate Cursor Agent (`agent`), or provide a
@@ -22,7 +22,27 @@ The app has no third-party Swift package dependencies. Build-time tools come
 from Xcode/macOS, and provider CLIs are runtime dependencies only for the
 provider you select.
 
-## Fresh-machine installation
+## Install the latest release
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/PeterTimCousins/ai-reviewer/main/scripts/get.sh | bash
+```
+
+This puts the app in `~/Applications` and the short `ai-reviewer` command in `~/.local/bin`, and opens the app.
+Run it again to update: your settings and reviews stay as they are.
+
+### Download it yourself
+
+Get `AI-Reviewer.zip` from the [latest release](https://github.com/PeterTimCousins/ai-reviewer/releases/latest), open it
+and move the app to an Applications folder. The app is not signed with a paid Apple developer account, so macOS stops it the
+first time you open a copy that a browser downloaded. To allow it, open **System Settings**, **Privacy & Security**, scroll
+down and choose **Open Anyway**. The command above does not need this, because macOS only does it for downloads from
+a browser and apps like it.
+
+Some commands on these pages use `ai-reviewer`, which the zip does not install. The full path always works; see
+[Command line](command-line.md#the-basics).
+
+## Build it yourself
 
 ```bash
 git clone https://github.com/PeterTimCousins/ai-reviewer.git
